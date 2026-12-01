@@ -1951,20 +1951,24 @@ final class EditorModel: ObservableObject {
     }
 
     /// Renders a frame of any version of the project (an agent's Magic draft, say).
-    func snapshot(of p: Project, at time: Double, maxDimension: CGFloat = 640, whiteMatte: Bool = false) async -> NSImage? {
+    func snapshot(of p: Project, at time: Double, maxDimension: CGFloat = 640) async -> NSImage? {
+        guard let generator = frameGenerator(for: p, maxDimension: maxDimension) else { return nil }
+        let t = min(max(0, time), max(0, p.duration - 1 / p.fps))
+        guard let cg = try? await generator.image(at: CompositionBuilder.time(t)).image else { return nil }
+        return NSImage(cgImage: cg, size: .zero)
+    }
+
+    func frameGenerator(for p: Project, maxDimension: CGFloat) -> AVAssetImageGenerator? {
         let scale = min(1, maxDimension / CGFloat(max(p.width, p.height)))
         let size = CGSize(width: max(2, (CGFloat(p.width) * scale / 2).rounded() * 2),
                           height: max(2, (CGFloat(p.height) * scale / 2).rounded() * 2))
-        guard let built = CompositionBuilder.build(project: p, media: media, renderSize: size, includeAudio: false, whiteMatte: whiteMatte) else { return nil }
+        guard let built = CompositionBuilder.build(project: p, media: media, renderSize: size, includeAudio: false) else { return nil }
         let generator = AVAssetImageGenerator(asset: built.composition)
         generator.videoComposition = built.videoComposition
         generator.requestedTimeToleranceBefore = .zero
         generator.requestedTimeToleranceAfter = .zero
-        // An HDR project's frame as SDR: these go to AI apps and images, which expect it.
         if p.isHDR, #available(macOS 15, *) { generator.dynamicRangePolicy = .forceSDR }
-        let t = min(max(0, time), max(0, built.duration - 1 / p.fps))
-        guard let cg = try? await generator.image(at: CompositionBuilder.time(t)).image else { return nil }
-        return NSImage(cgImage: cg, size: .zero)
+        return generator
     }
 
     /// A click on a Media panel item. `order` is the items as shown, for ⇧-click ranges.

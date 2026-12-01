@@ -60,6 +60,8 @@ with tempfile.TemporaryDirectory(dir=folder) as work:
         ET.SubElement(item, "description").text = "课堂画面收回过强美白。在支持的 Mac 上，放大的课堂镜头自动使用本机超分辨率，改善眉眼和嘴型的清晰度。"
     if version == "0.1.21":
         ET.SubElement(item, "description").text = "封面设计支持点击预览后用左右方向键逐帧挑选表情。长按可连续选帧。"
+    if version == "0.1.22":
+        ET.SubElement(item, "description").text = "封面选帧沿用正片的课堂调色和清晰度。可直接左右拖动画面或用触控板横滑选表情，全屏也支持。保存时保留预览中的亮度。"
     for key, value in [("version", build), ("shortVersionString", version), ("minimumSystemVersion", info["LSMinimumSystemVersion"])]:
         ET.SubElement(item, f"{{{namespace}}}{key}").text = value
     ET.SubElement(item, "enclosure", {"url": archive.name, "length": str(archive.stat().st_size),

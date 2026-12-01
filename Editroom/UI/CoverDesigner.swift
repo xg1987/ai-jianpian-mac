@@ -1,6 +1,7 @@
 import SwiftUI
 import UniformTypeIdentifiers
 import ImageIO
+import AVFoundation
 
 struct FirstFrameCover: Codable, Equatable {
     var id = UUID()
@@ -14,6 +15,7 @@ struct FirstFrameCover: Codable, Equatable {
     var classroomPlate: Data?
     var titleStyle: CoverTitleStyle?
     var edgeFilled: Bool?
+    var pictureMatchesPreview: Bool?
 
     /// Old covers stored the composited first frame separately from the editable image.
     mutating func upgradeClassroomEdges() {
@@ -177,10 +179,14 @@ private struct CoverLettering {
 private enum CoverArtwork {
     static func jpeg(_ image: NSImage, canvas: CGSize, title: String = "", template: CoverTemplate = .plain, style: CoverTitleStyle = CoverTitleStyle(), classroom: Bool = false, plateOnly: Bool = false) -> Data? {
         let w = Int(canvas.width), h = Int(canvas.height)
-        guard w > 0, h > 0, image.size.width > 0, image.size.height > 0,
-              let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: w, pixelsHigh: h, bitsPerSample: 8,
-                samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0),
-              let context = NSGraphicsContext(bitmapImageRep: bitmap) else { return nil }
+        // Keep the sampled frame's transfer curve. AVFoundation's tagged HDTV images
+        // and the generic Rec.709 drawing space do not encode midtones identically.
+        let sourceSpace = image.cgImage(forProposedRect: nil, context: nil, hints: nil)?.colorSpace
+        let rgb = sourceSpace?.model == .rgb ? sourceSpace : CGColorSpace(name: CGColorSpace.sRGB)
+        guard w > 0, h > 0, image.size.width > 0, image.size.height > 0, let rgb,
+              let drawing = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                    space: rgb, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        let context = NSGraphicsContext(cgContext: drawing, flipped: false)
         NSGraphicsContext.saveGraphicsState()
         NSGraphicsContext.current = context
         let rect = CGRect(origin: .zero, size: canvas)
@@ -206,7 +212,8 @@ private enum CoverArtwork {
         let box = CGRect(x: layout.box.minX, y: canvas.height - layout.box.maxY, width: layout.box.width, height: layout.box.height)
         draw(layout, in: box, palette: style.palette, context: context)
         NSGraphicsContext.restoreGraphicsState()
-        return bitmap.representation(using: .jpeg, properties: [.compressionFactor: 0.94])
+        guard let result = drawing.makeImage() else { return nil }
+        return NSBitmapImageRep(cgImage: result).representation(using: .jpeg, properties: [.compressionFactor: 0.94])
     }
 
     static let samples: [CoverPalette: NSImage] = Dictionary(uniqueKeysWithValues: CoverPalette.allCases.map { palette in
@@ -252,12 +259,76 @@ private enum CoverArtwork {
     }
 }
 
+private struct CoverScrubber: NSViewRepresentable {
+    let focus: () -> Void
+    let scrub: (Int) -> Void
+
+    final class Surface: NSView {
+        var focus: () -> Void = {}
+        var scrub: (Int) -> Void = { _ in }
+        private var lastX: CGFloat = 0
+        private var residual: CGFloat = 0
+
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+        override func mouseDown(with event: NSEvent) {
+            focus()
+            lastX = event.locationInWindow.x
+            residual = 0
+        }
+        override func mouseDragged(with event: NSEvent) {
+            let x = event.locationInWindow.x
+            advance(x - lastX)
+            lastX = x
+        }
+        override func scrollWheel(with event: NSEvent) {
+            guard abs(event.scrollingDeltaX) > abs(event.scrollingDeltaY) else { super.scrollWheel(with: event); return }
+            if event.phase == .began { focus(); residual = 0 }
+            guard event.momentumPhase.isEmpty else { return }
+            advance(event.scrollingDeltaX * (event.hasPreciseScrollingDeltas ? 1 : 8))
+        }
+        private func advance(_ points: CGFloat) {
+            residual += points
+            let frames = Int(residual / 6)
+            if frames != 0 { residual -= CGFloat(frames) * 6; scrub(frames) }
+        }
+    }
+    func makeNSView(context: Context) -> Surface { Surface() }
+    func updateNSView(_ view: Surface, context: Context) { view.focus = focus; view.scrub = scrub }
+}
+
 @MainActor
 private final class CoverPreviewPanel: NSPanel {
+    private final class Preview: ObservableObject {
+        @Published var image: NSImage
+        init(_ image: NSImage) { self.image = image }
+    }
+    private struct Picture: View {
+        @ObservedObject var preview: Preview
+        let scrub: (Int) -> Void
+        var body: some View {
+            Image(nsImage: preview.image).resizable().scaledToFit()
+                .overlay { CoverScrubber(focus: {}, scrub: scrub).accessibilityHidden(true) }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .accessibilityLabel("完整封面")
+        }
+    }
+    private let preview: Preview
+    private let step: (Int, Bool) -> Void
+    func display(_ image: NSImage) { preview.image = image }
+
+    override func keyDown(with event: NSEvent) {
+        if [123, 124].contains(event.keyCode),
+           event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty {
+            step(event.keyCode == 124 ? 1 : -1, event.isARepeat)
+        } else { super.keyDown(with: event) }
+    }
+
     private let previousPresentation: NSApplication.PresentationOptions
     override var canBecomeKey: Bool { true }
 
-    init(image: NSImage, parent: NSWindow, screen: NSScreen) {
+    init(image: NSImage, parent: NSWindow, screen: NSScreen, step: @escaping (Int, Bool) -> Void) {
+        preview = Preview(image)
+        self.step = step
         previousPresentation = NSApp.presentationOptions
         super.init(contentRect: screen.frame, styleMask: [.borderless], backing: .buffered, defer: false)
         title = "封面全屏预览"
@@ -269,8 +340,7 @@ private final class CoverPreviewPanel: NSPanel {
         collectionBehavior = [.fullScreenAuxiliary, .moveToActiveSpace]
         contentView = NSHostingView(rootView: ZStack(alignment: .bottomTrailing) {
             Color.black
-            Image(nsImage: image).resizable().scaledToFit().frame(maxWidth: .infinity, maxHeight: .infinity)
-                .accessibilityLabel("完整封面")
+            Picture(preview: preview, scrub: { step($0, false) })
             Button { [weak self] in self?.close() } label: {
                 Label("退出全屏", systemImage: "arrow.down.right.and.arrow.up.left")
             }
@@ -388,6 +458,9 @@ struct CoverDesigner: View {
     private let savedTemplate: CoverTemplate?
     @State private var sourceTime: Double?
     @State private var frameRequest: Double?
+    @State private var generator: AVAssetImageGenerator?
+    @State private var samplingTask: Task<Void, Never>?
+    @State private var generatorClassroom: Bool?
     @State private var working = false
     @State private var error = ""
     @State private var rendered: NSImage?
@@ -400,7 +473,7 @@ struct CoverDesigner: View {
         _classroom = State(initialValue: usePaper)
         let t = cover?.sourceTime ?? 0
         _time = State(initialValue: t)
-        _frameRequest = State(initialValue: cover == nil ? t : (cover?.excludesCaptions == true ? nil : cover?.sourceTime))
+        _frameRequest = State(initialValue: cover == nil ? t : cover?.sourceTime)
         _base = State(initialValue: cover?.base)
         _title = State(initialValue: cover?.title ?? "")
         var initialStyle = cover?.titleStyle ?? CoverTitleStyle()
@@ -452,6 +525,11 @@ struct CoverDesigner: View {
         frameRequest = selected
     }
 
+    private func stepFrame(_ delta: Int, repeating: Bool) {
+        guard model.project.duration > 0, !(repeating && working) else { return }
+        selectFrame(Int((time * model.project.fps).rounded()) + delta)
+    }
+
     private func canvas(limit: CGFloat) -> CGSize {
         let w = CGFloat(model.project.width), h = CGFloat(model.project.height)
         let s = min(1, limit / max(w,h))
@@ -480,6 +558,9 @@ struct CoverDesigner: View {
     private func refreshPreview() {
         rendered = previewBase.flatMap { CoverArtwork.jpeg($0, canvas: canvas(limit: 640), title: title,
             template: template, style: style, classroom: classroom) }.flatMap(NSImage.init(data:))
+        if let panel = fullScreenPanel, panel.isVisible, let screen = panel.screen,
+           let data = compose(limit: min(4096, max(screen.frame.width, screen.frame.height) * screen.backingScaleFactor)),
+           let image = NSImage(data: data) { panel.display(image) }
     }
 
     private func titleHandle(in size: CGSize) -> some View {
@@ -560,6 +641,10 @@ struct CoverDesigner: View {
                         if let rendered {
                             Image(nsImage: rendered).resizable().scaledToFit()
                                 .overlay {
+                                    CoverScrubber(focus: { previewFocused = true }, scrub: { stepFrame($0, repeating: false) })
+                                        .accessibilityHidden(true)
+                                }
+                                .overlay {
                                     if !title.isEmpty {
                                         GeometryReader { geometry in titleHandle(in: geometry.size) }
                                     }
@@ -575,18 +660,16 @@ struct CoverDesigner: View {
                     .onKeyPress(keys: [.leftArrow, .rightArrow], phases: [.down, .repeat]) { key in
                         guard model.project.duration > 0,
                               key.modifiers.intersection([.command, .control, .option, .shift]).isEmpty else { return .ignored }
-                        if key.phase == .repeat && working { return .handled }
-                        let index = Int((time * model.project.fps).rounded())
-                        selectFrame(index + (key.key == .rightArrow ? 1 : -1))
+                        stepFrame(key.key == .rightArrow ? 1 : -1, repeating: key.phase == .repeat)
                         return .handled
                     }
-                    .help("点画面后，按 ← 或 → 逐帧选择封面")
+                    .help("左右拖动画面或在触控板上横滑选帧，按 ← 或 → 微调一帧")
                     .overlay(alignment: .bottomTrailing) {
                         Button {
                             guard let owner = NSApp.keyWindow, let screen = owner.screen,
                                   let data = compose(limit: min(4096, max(screen.frame.width, screen.frame.height) * screen.backingScaleFactor)),
                                   let picture = NSImage(data: data) else { return }
-                            fullScreenPanel = CoverPreviewPanel(image: picture, parent: owner, screen: screen)
+                            fullScreenPanel = CoverPreviewPanel(image: picture, parent: owner, screen: screen, step: stepFrame)
                         } label: {
                             Label("全屏预览", systemImage: "arrow.up.left.and.arrow.down.right")
                         }
@@ -600,7 +683,7 @@ struct CoverDesigner: View {
                         }), in: 0...Double(max(1, lastFrameIndex)) / model.project.fps)
                         .disabled(lastFrameIndex == 0)
                         .accessibilityLabel("选择视频帧")
-                        Text(String(format: "%.2f 秒", time))
+                        Text(String(format: "%.2f 秒", sourceTime ?? time))
                     }
                     if !error.isEmpty { Text(error).foregroundStyle(.orange) }
                 }
@@ -616,34 +699,63 @@ struct CoverDesigner: View {
             }
         }
         .font(EditingLibrary.directoryFont).padding(18).frame(width: 750, height: 490)
-        .task(id: [frameRequest, classroom ? 1 : 0]) {
-            guard let t = frameRequest else { return }
-            working = true
-            error = ""
-            var original = model.project
-            original.firstFrameCover = nil
-            original.classroomBackground = false
-            original.removeCaptionTrack()
-            try? await Task.sleep(for: .milliseconds(100))
-            guard !Task.isCancelled else { return }
-            let size = canvas(limit: 4096)
-            if classroom { original.height = Int(ClassroomLayout.window(CGSize(width: original.width, height: original.height)).height) }
-            let frame = await model.snapshot(of: original, at: t, maxDimension: max(size.width, size.height), whiteMatte: classroom)
-            guard !Task.isCancelled, frameRequest == t else { return }
-            if let frame, let data = CoverArtwork.jpeg(frame, canvas: frame.size) { base = data; sourceTime = t }
-            else { error = "这个位置的画面读取失败，可以重新选帧或添加本地图片。" }
-            working = false
+        .onAppear { reloadPreviewBase(); sampleSelection() }
+        .onDisappear {
+            samplingTask?.cancel()
+            samplingTask = nil
+            titlePanel?.close(); titlePanel = nil
+            fullScreenPanel?.close(); fullScreenPanel = nil
         }
-        .onAppear { reloadPreviewBase() }
-        .onDisappear { titlePanel?.close(); titlePanel = nil; fullScreenPanel?.close(); fullScreenPanel = nil }
+        .onChange(of: frameRequest) { _, _ in sampleSelection() }
         .onChange(of: classroom) { _, on in
             style.center = on ? ClassroomLayout.titleCenter : CGPoint(x: 0.5, y: 0.5)
-            if let t = sourceTime { frameRequest = t; time = t }
+            if sourceTime != nil || frameRequest != nil { frameRequest = time; sampleSelection() }
             refreshPreview()
         }
         .onChange(of: base) { _, _ in reloadPreviewBase() }
         .onChange(of: style) { _, _ in refreshPreview() }
         .onChange(of: title) { _, _ in refreshPreview() }
+    }
+
+    @MainActor
+    private func sampleSelection() {
+        guard frameRequest != nil, samplingTask == nil else { return }
+        working = true
+        error = ""
+        samplingTask = Task { @MainActor in
+            while let t = frameRequest, !Task.isCancelled {
+                let usePaper = classroom
+                if generator == nil || generatorClassroom != usePaper {
+                    var original = model.project
+                    original.firstFrameCover = nil
+                    original.classroomBackground = usePaper
+                    original.removeCaptionTrack()
+                    generator = model.frameGenerator(for: original, maxDimension: 4096)
+                    generatorClassroom = usePaper
+                }
+                let sampled = try? await generator?.image(at: CompositionBuilder.time(t))
+                guard !Task.isCancelled else { return }
+                guard frameRequest != nil, classroom == usePaper else { continue }
+                if let cg = sampled?.image {
+                    let size = CGSize(width: cg.width, height: cg.height)
+                    var region = CGRect(origin: .zero, size: size)
+                    if usePaper {
+                        let window = ClassroomLayout.window(size)
+                        region = CGRect(x: window.minX, y: size.height - window.maxY, width: window.width, height: window.height)
+                    }
+                    if let pixels = cg.cropping(to: region),
+                       let data = NSBitmapImageRep(cgImage: pixels).representation(using: .png, properties: [:]) {
+                        base = data
+                        sourceTime = t
+                    } else { error = "无法读取所选画面。" }
+                } else { error = "这个位置的画面读取失败，可以重新选帧或添加本地图片。" }
+                if frameRequest == t { break }
+                error = ""
+            }
+            guard !Task.isCancelled else { return }
+            working = false
+            samplingTask = nil
+        }
     }
 
     private func loadImage() {
@@ -665,7 +777,7 @@ struct CoverDesigner: View {
         let plate = classroom ? compose(limit: 4096, plateOnly: true) : nil
         guard !classroom || plate != nil else { return }
         let cover = FirstFrameCover(sourceTime: sourceTime, excludesCaptions: sourceTime != nil, base: base, title: title, template: template,
-                                   picture: picture, thumbnail: thumbnail, classroomPlate: plate, titleStyle: style, edgeFilled: true)
+                                   picture: picture, thumbnail: thumbnail, classroomPlate: plate, titleStyle: style, edgeFilled: true, pictureMatchesPreview: true)
         model.mutate { $0.firstFrameCover = cover; $0.classroomBackground = classroom }
         model.seek(to: 0)
         dismiss()
