@@ -671,7 +671,7 @@ final class EditorModel: ObservableObject {
     /// Unsaved work on an untitled project is kept here, and reopened on the next launch (one for each tab).
     var recoveryURL: URL {
         let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("Editroom/Recovery", isDirectory: true)
+            .appendingPathComponent("AIJianpianMac/Recovery", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         // Test launches (`--open`, `--selftest`) keep theirs apart, so they never touch a real tab's.
         let args = CommandLine.arguments
@@ -2342,7 +2342,7 @@ final class EditorModel: ObservableObject {
     }
 
     /// Clip › Add Captions, or Remove Captions when the picked clips have them.
-    var captionsMenuTitle: String { !selection.isEmpty && hasCaptions(selection) ? "Remove Captions" : "Add Captions" }
+    var captionsMenuTitle: String { !selection.isEmpty && hasCaptions(selection) ? "移除字幕" : "识别并添加字幕" }
 
     func captionsFromMenu() {
         if !selection.isEmpty, hasCaptions(selection) { return removeCaptions() }

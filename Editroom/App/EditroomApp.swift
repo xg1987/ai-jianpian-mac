@@ -80,7 +80,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
             }
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { Updates.shared.start() }
         NotificationCenter.default.addObserver(forName: NSMenu.didAddItemNotification, object: nil, queue: .main) { note in
             // Tidied once SwiftUI has finished updating the menus, never in the middle of it.
             MainActor.assumeIsolated { MenuCleanup.scheduleTidy() }
@@ -179,7 +178,9 @@ enum AboutPanel {
             if let link { attributes[.link] = URL(string: link) }
             credits.append(NSAttributedString(string: text, attributes: attributes))
         }
-        add("Uses ")
+        add("基于 ")
+        add("Editroom", link: "https://github.com/robbietilton/Editroom")
+        add("（MIT）\n使用 ")
         add("FFmpeg", link: "https://ffmpeg.org")
         add(", licensed under the ")
         add("LGPL 2.1", link: "https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html")
@@ -207,33 +208,13 @@ struct EditroomApp: App {
     init() {
         // `--mcp`: a go-between for an AI agent, with no window. Never returns.
         MCPBridge.runIfRequested()
-        Self.carryOverFromCutAndPlay()
+        UserDefaults.standard.register(defaults: ["speechLanguage": "zh_CN"])
         SelfTest.runIfRequested()
         FormatCheck.runIfRequested()
     }
 
-    /// The app used to be called Cut and Play. Its settings and its Application Support folder
-    /// (recovery file, converted and reversed media) move over once, the first time Editroom runs.
-    private static func carryOverFromCutAndPlay() {
-        let defaults = UserDefaults.standard
-        if let id = Bundle.main.bundleIdentifier,
-           defaults.persistentDomain(forName: id)?.isEmpty ?? true,
-           let old = defaults.persistentDomain(forName: "com.wonderassembly.CutAndPlay"), !old.isEmpty {
-            defaults.setPersistentDomain(old, forName: id)
-        }
-        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        let old = support.appendingPathComponent("CutAndPlay", isDirectory: true)
-        let new = support.appendingPathComponent("Editroom", isDirectory: true)
-        if FileManager.default.fileExists(atPath: old.path), !FileManager.default.fileExists(atPath: new.path) {
-            try? FileManager.default.moveItem(at: old, to: new)
-            let recovery = new.appendingPathComponent("Recovery")
-            try? FileManager.default.moveItem(at: recovery.appendingPathComponent("Untitled.cutplay"),
-                                              to: recovery.appendingPathComponent("Untitled.room"))
-        }
-    }
-
     var body: some Scene {
-        Window("Editroom", id: "main") {
+        Window("AI剪片 Mac", id: "main") {
             WindowRoot(workspace: workspace)
                 .frame(minWidth: 1080, minHeight: 680)
         }
@@ -241,12 +222,11 @@ struct EditroomApp: App {
         .windowToolbarStyle(.unified(showsTitle: false))
         .commands {
             CommandGroup(replacing: .appInfo) {
-                Button("About Editroom") { AboutPanel.show() }
-                Button("Check for Updates…") { Updates.shared.check() }
+                Button("关于 AI剪片 Mac") { AboutPanel.show() }
             }
             CommandGroup(replacing: .newItem) {
-                Button("New") { model.newProject() }.keyboardShortcut(keys.menu(.new))
-                Button("Open…") { model.openProject() }.keyboardShortcut(keys.menu(.open))
+                Button("新建工程") { model.newProject() }.keyboardShortcut(keys.menu(.new))
+                Button("打开工程…") { model.openProject() }.keyboardShortcut(keys.menu(.open))
                 Menu("Open Recent") {
                     ForEach(model.recentProjects, id: \.self) { url in
                         Button(url.deletingPathExtension().lastPathComponent) { model.openRecent(url) }
@@ -256,11 +236,11 @@ struct EditroomApp: App {
                         .disabled(model.recentProjects.isEmpty)
                 }
                 Divider()
-                Button("Save") { model.save() }.keyboardShortcut(keys.menu(.save))
-                Button("Save As…") { model.saveAs() }.keyboardShortcut(keys.menu(.saveAs))
+                Button("保存") { model.save() }.keyboardShortcut(keys.menu(.save))
+                Button("另存为…") { model.saveAs() }.keyboardShortcut(keys.menu(.saveAs))
                 Divider()
-                Button("Import Media…") { model.showImportPanel() }.keyboardShortcut(keys.menu(.importMedia))
-                Button("Export…") { model.showExport = true }.keyboardShortcut(keys.menu(.export))
+                Button("导入素材…") { model.showImportPanel() }.keyboardShortcut(keys.menu(.importMedia))
+                Button("导出…") { model.showExport = true }.keyboardShortcut(keys.menu(.export))
                 Divider()
                 // Always on: with Settings in front it closes Settings.
                 Button("Close") { workspace.closeActive() }.keyboardShortcut(keys.menu(.closeTab))
@@ -269,11 +249,11 @@ struct EditroomApp: App {
                 Button("Undo") { model.undo() }.keyboardShortcut(keys.menu(.undo))
                 Button("Redo") { model.redo() }.keyboardShortcut(keys.menu(.redo))
             }
-            CommandMenu("Clip") {
-                Button("Split at Playhead") { model.splitAtPlayhead() }.keyboardShortcut(keys.menu(.split))
+            CommandMenu("剪辑") {
+                Button("在播放头处分割") { model.splitAtPlayhead() }.keyboardShortcut(keys.menu(.split))
                 Button("Add Dissolve") { model.addTransitionAtPlayhead() }.keyboardShortcut(keys.menu(.addDissolve))
                     .disabled(!model.canAddDissolve)
-                Button("Even Out Audio Levels") { model.evenOutLevels() }
+                Button("均衡音量") { model.evenOutLevels() }
                 Button("Detach Audio") { model.detachAudio() }.keyboardShortcut(keys.menu(.detachAudio))
                     .disabled(!model.selectionIsLinked)
                 Button("Duplicate") { model.duplicateSelection() }.keyboardShortcut(keys.menu(.duplicate))
@@ -311,13 +291,15 @@ struct EditroomApp: App {
                     .disabled(!model.canRippleTrim)
                 Button("Close All Gaps") { model.closeAllGaps() }
                 Divider()
-                Button("Add Text") { model.addAtPlayhead(.text) }.keyboardShortcut(keys.menu(.addText))
+                Button("添加标题") { model.addAtPlayhead(.text) }.keyboardShortcut(keys.menu(.addText))
                 Button("Add Solid") { model.addAtPlayhead(.solid) }
+                Button("自动剪停顿") { LocalMagic.run("去停顿", model: model) }
+                    .disabled(!Transcripts.available || !model.project.clips.contains { $0.kind == .video })
                 Button(model.captionsMenuTitle) { model.captionsFromMenu() }
                     .disabled(!model.canCaption)
                 Divider()
-                Button("Add Video Track") { model.addTrack(.video) }
-                Button("Add Audio Track") { model.addTrack(.audio) }
+                Button("添加视频轨") { model.addTrack(.video) }
+                Button("添加音轨") { model.addTrack(.audio) }
             }
             // Plain-key shortcuts (M, I, O, ⇧X) are run by the editor window first (KeyCommands), and
             // typed as text in a text field.

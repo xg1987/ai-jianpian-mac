@@ -12,7 +12,7 @@ extension EditorModel {
     static var heldMediaFolder: URL {
         if let t = heldMediaFolderForTests { return t }
         return FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Application Support/Editroom/From Photos", isDirectory: true)
+            .appendingPathComponent("Library/Application Support/AIJianpianMac/From Photos", isDirectory: true)
     }
 
     /// Where promised files go now: beside the project once it's saved.

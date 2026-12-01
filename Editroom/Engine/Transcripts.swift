@@ -278,7 +278,7 @@ final class Transcripts: ObservableObject {
 
     nonisolated static var folder: URL {
         let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("Editroom/Transcripts", isDirectory: true)
+            .appendingPathComponent("AIJianpianMac/Transcripts", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
     }

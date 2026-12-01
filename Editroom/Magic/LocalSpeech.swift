@@ -8,7 +8,7 @@ enum LocalSpeech {
     /// "Cut the pauses", "remove the dead space", "tighten the talking", "take out the ums".
     static func asks(_ request: String) -> Bool {
         let t = request.lowercased()
-        return ["dead space", "dead air", "pause", "silence", "silent", " um", "ums", "uhs", "filler", "jump cut", "jumpcut",
+        return ["去停顿", "删除停顿", "剪掉停顿", "去水词", "去除静音", "dead space", "dead air", "pause", "silence", "silent", " um", "ums", "uhs", "filler", "jump cut", "jumpcut",
                 "tighten the talk", "tighten the speech", "tighten what"].contains { t.contains($0) }
     }
 

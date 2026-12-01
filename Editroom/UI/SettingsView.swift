@@ -6,7 +6,7 @@ struct SettingsView: View {
     @ObservedObject var model: EditorModel
 
     enum Tab: String, CaseIterable, Identifiable {
-        case general = "General", shortcuts = "Shortcuts", magic = "Magic", updates = "Updates"
+        case general = "General", shortcuts = "Shortcuts", magic = "Magic", updates = "版本"
         var id: Self { self }
         var symbol: String {
             switch self {
@@ -689,11 +689,11 @@ private struct OwnAgentRow: View {
     @State private var copied = false
 
     private var prompt: String {
-        let launcher = Bundle.main.executablePath ?? "/Applications/Editroom.app/Contents/MacOS/Editroom"
+        let launcher = Bundle.main.executablePath ?? "/Applications/AI剪片 Mac.app/Contents/MacOS/Editroom"
         return """
         Connect to Editroom, the video editor on my Mac, and edit only through its MCP tools (never screenshots or clicks). \
         Its MCP server runs as the command "\(launcher)" with the argument --mcp (stdio; it opens Editroom when needed), \
-        or at \(MCPServer.endpoint) (Streamable HTTP) while Editroom is open. Add it to your MCP settings as "editroom" \
+        or at \(MCPServer.endpoint) (Streamable HTTP) while Editroom is open. Add it to your MCP settings as "ai_jianpian_mac" \
         (or use the entry if it's already there). Until its tools appear in a new session, call the address directly. \
         Then call get_project and list_media, and follow the instructions Editroom sends when you connect.
         """
@@ -850,53 +850,16 @@ private struct AppRow: View {
 private struct UpdateSettings: View {
     private var version: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "Development" }
     private var build: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "—" }
-    @ObservedObject private var updates = Updates.shared
-    private var checked: String {
-        guard let d = updates.lastCheck else { return "Never" }
-        return d.formatted(date: .abbreviated, time: .shortened)
-    }
-
     var body: some View {
-        ScrollView {
-          VStack(alignment: .leading, spacing: 0) {
-            PageTitle("Updates")
-            VStack(alignment: .leading, spacing: 16) {
-                Card(title: "Software Update") {
-                    VStack(alignment: .leading, spacing: 12) {
-                        Row(name: "Installed version", value: "\(version) (\(build))")
-                        Row(name: "Last checked", value: checked)
-                        Divider().overlay(Theme.stroke)
-                        Toggle("Check for updates automatically", isOn: Binding(get: { updates.automatic }, set: { updates.automatic = $0 }))
-                            .toggleStyle(.checkbox)
-                            // The grey it's always had: the accent is lighter on Light, for alerts' main buttons.
-                            .tint(Color(red: 0.557, green: 0.557, blue: 0.541))
-                            .font(.system(size: 12))
-                            .disabled(!updates.running)
-                        PillButton(title: "Check for Updates…", prominent: false) { updates.check() }
-                            .disabled(!updates.canCheck)
-                        if !updates.running {
-                            Text("This build doesn't check for updates.")
-                                .font(.system(size: 11))
-                                .foregroundStyle(Theme.textFaint)
-                        }
-                    }
-                }
-                Card(title: "Release Notes") {
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text("Each update lists what's new before you install it. Every version's notes are on GitHub.")
-                            .font(.system(size: 12))
-                            .foregroundStyle(Theme.textDim)
-                            .fixedSize(horizontal: false, vertical: true)
-                        PillButton(title: "View GitHub Releases", prominent: false) {
-                            NSWorkspace.shared.open(URL(string: "https://github.com/robbietilton/Editroom/releases")!)
-                        }
-                    }
-                }
+        VStack(alignment: .leading, spacing: 16) {
+            PageTitle("AI剪片 Mac")
+            Card(title: "本机版本") {
+                Row(name: "软件版本", value: "\(version) (\(build))")
+                Row(name: "基于", value: "Editroom 1.2.2 · MIT")
             }
-          }
-          .padding(.horizontal, 24)
-          .padding(.vertical, 16)
+            Spacer()
         }
+        .padding(24)
     }
 
     private struct Card<Content: View>: View {

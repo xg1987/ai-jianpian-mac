@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import AVFoundation
+import VideoToolbox
 
 /// Headless engine check: `Editroom --selftest <mediaDir> <outDir>`.
 /// Imports every file in mediaDir, builds a small multi-track edit, and exports MP4 + WAV.
@@ -2815,10 +2816,10 @@ enum SelfTest {
             [mcp_servers.other]
             command = "other"
 
-            [mcp_servers.editroom]
+            [mcp_servers.ai_jianpian_mac]
             command = "old"
 
-            [mcp_servers.editroom.env]
+            [mcp_servers.ai_jianpian_mac.env]
             A = "1"
 
             [features]
@@ -2839,11 +2840,11 @@ enum SelfTest {
                 let sections = on.components(separatedBy: "\n").filter { $0.hasPrefix("[") }
                 let codexOK = c.codexConnected && on.contains("command = \"other\"") && on.contains("js_repl = false")
                     && !on.contains("\"old\"") && !on.contains("A = \"1\"")
-                    && sections == ["[mcp_servers.other]", "[features]", "[mcp_servers.editroom]"]
+                    && sections == ["[mcp_servers.other]", "[features]", "[mcp_servers.ai_jianpian_mac]"]
                 try c.disconnectCodex()
                 let off = try String(contentsOf: config, encoding: .utf8)
                 let offOK = !c.codexConnected && off.contains("[mcp_servers.other]") && off.contains("[features]")
-                let backupOK = fm.fileExists(atPath: fake.appendingPathComponent(".codex/config.toml.before-editroom").path)
+                let backupOK = fm.fileExists(atPath: fake.appendingPathComponent(".codex/config.toml.before-ai-jianpian-mac").path)
 
                 let mcpb = try c.makeClaudeExtension()
                 let unzip = Process()
@@ -2856,7 +2857,7 @@ enum SelfTest {
                 let server = manifest["server"] as? [String: Any]
                 let launcher = out.appendingPathComponent("server/editroom-mcp")
                 let script = (try? String(contentsOf: launcher, encoding: .utf8)) ?? ""
-                let claudeOK = manifest["name"] as? String == "editroom" && manifest["manifest_version"] as? String == "0.3"
+                let claudeOK = manifest["name"] as? String == "ai_jianpian_mac" && manifest["manifest_version"] as? String == "0.3"
                     && server?["type"] as? String == "binary" && (manifest["tools"] as? [Any])?.count == MCPTools.definitions.count
                     && script.contains("--mcp") && fm.isExecutableFile(atPath: launcher.path)
                     && fm.fileExists(atPath: out.appendingPathComponent("icon.png").path)

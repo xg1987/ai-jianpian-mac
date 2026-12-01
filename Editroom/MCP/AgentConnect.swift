@@ -35,7 +35,7 @@ enum AgentApp: String, CaseIterable, Identifiable {
 ///
 /// - Claude: Editroom makes a Claude extension (an .mcpb file) and opens it in Claude, which asks the
 ///   person to install it.
-/// - ChatGPT: adds an `[mcp_servers.editroom]` section to Codex's settings (~/.codex/config.toml),
+/// - ChatGPT: adds an `[mcp_servers.ai_jianpian_mac]` section to Codex's settings (~/.codex/config.toml),
 ///   used by Codex in the ChatGPT app.
 /// - Claude Code: runs `claude mcp add` for this user.
 ///
@@ -62,7 +62,7 @@ final class AgentConnect: ObservableObject {
 
     static let claudeBundleID = "com.anthropic.claudefordesktop"
     static let chatgptBundleIDs = ["com.openai.codex", "com.openai.chat"]
-    static let editroomBundleID = Bundle.main.bundleIdentifier ?? "com.wonderassembly.Editroom"
+    static let editroomBundleID = Bundle.main.bundleIdentifier ?? "cn.yishangyuan.aijianpian.mac"
 
     private var watch: Timer?
 
@@ -116,7 +116,7 @@ final class AgentConnect: ObservableObject {
                     // Installed already (and only turned off here): nothing more to do.
                     if !claudeExtensionInstalled { try connectClaude() }
                 case .chatgpt: try connectCodex()
-                case .claudeCode: try await runClaudeCLI(["mcp", "add", "--scope", "user", "--transport", "http", "editroom", MCPServer.endpoint])
+                case .claudeCode: try await runClaudeCLI(["mcp", "add", "--scope", "user", "--transport", "http", "ai_jianpian_mac", MCPServer.endpoint])
                 }
                 if app == .claude, openInClaude, !claudeExtensionInstalled {
                     states[app] = .waiting
@@ -139,7 +139,7 @@ final class AgentConnect: ObservableObject {
                     // Claude keeps its own list of extensions; Editroom stops answering this one.
                     claudeAppOff = true
                 case .chatgpt: try disconnectCodex()
-                case .claudeCode: try await runClaudeCLI(["mcp", "remove", "--scope", "user", "editroom"])
+                case .claudeCode: try await runClaudeCLI(["mcp", "remove", "--scope", "user", "ai_jianpian_mac"])
                 }
                 states[app] = status(of: app)
             } catch {
@@ -184,13 +184,13 @@ final class AgentConnect: ObservableObject {
     // MARK: The program each app starts
 
     private var supportFolder: URL {
-        home.appendingPathComponent("Library/Application Support/Editroom/Agents", isDirectory: true)
+        home.appendingPathComponent("Library/Application Support/AIJianpianMac/Agents", isDirectory: true)
     }
 
     /// A small script that starts Editroom's connection program, finding Editroom even if it has moved.
     /// `from` tells Editroom which app is calling (so a disconnected one can be turned away).
     static func launcherScript(from: String = "") -> String {
-        let binary = Bundle.main.executableURL?.path ?? "/Applications/Editroom.app/Contents/MacOS/Editroom"
+        let binary = Bundle.main.executableURL?.path ?? "/Applications/AI剪片 Mac.app/Contents/MacOS/Editroom"
         return """
         #!/bin/sh
         # Starts Editroom's connection for AI apps (Claude, ChatGPT's Codex).
@@ -199,7 +199,7 @@ final class AgentConnect: ObservableObject {
           found=$(/usr/bin/mdfind 'kMDItemCFBundleIdentifier == "\(editroomBundleID)"' | /usr/bin/head -n 1)
           [ -n "$found" ] && app="$found/Contents/MacOS/Editroom"
         fi
-        [ -x "$app" ] || app="/Applications/Editroom.app/Contents/MacOS/Editroom"
+        [ -x "$app" ] || app="/Applications/AI剪片 Mac.app/Contents/MacOS/Editroom"
         exec "$app" --mcp\(from.isEmpty ? "" : " --from \(from)")
 
         """
@@ -231,7 +231,7 @@ final class AgentConnect: ObservableObject {
         for item in (try? fm.contentsOfDirectory(at: extensions, includingPropertiesForKeys: nil)) ?? [] {
             if let data = try? Data(contentsOf: item.appendingPathComponent("manifest.json")),
                let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-               json["name"] as? String == "editroom" {
+               json["name"] as? String == "ai_jianpian_mac" {
                 launchers.append((item.appendingPathComponent("server/editroom-mcp"), "claude-app"))
             }
         }
@@ -255,13 +255,13 @@ final class AgentConnect: ObservableObject {
             let manifest = item.appendingPathComponent("manifest.json")
             if let data = try? Data(contentsOf: manifest),
                let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-               json["name"] as? String == "editroom" { return true }
+               json["name"] as? String == "ai_jianpian_mac" { return true }
         }
         // Set up by hand in Claude's settings file.
         let config = claudeSupport.appendingPathComponent("claude_desktop_config.json")
         if let data = try? Data(contentsOf: config),
            let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-           (json["mcpServers"] as? [String: Any])?["editroom"] != nil { return true }
+           (json["mcpServers"] as? [String: Any])?["ai_jianpian_mac"] != nil { return true }
         return false
     }
 
@@ -287,8 +287,8 @@ final class AgentConnect: ObservableObject {
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0"
         var manifest: [String: Any] = [
             "manifest_version": "0.3",
-            "name": "editroom",
-            "display_name": "Editroom",
+            "name": "ai_jianpian_mac",
+            "display_name": "AI剪片 Mac",
             "version": Self.semver(version),
             "description": "Edit your videos in Editroom: cut, trim, arrange, grade, add titles and music.",
             "long_description": "Lets Claude edit in Editroom, the video editor on your Mac. Claude gets its own cursor in Editroom, so you can watch every edit, and each one can be undone. Editroom opens by itself when Claude needs it.",
@@ -299,7 +299,7 @@ final class AgentConnect: ObservableObject {
                 "mcp_config": ["command": "/bin/sh", "args": ["${__dirname}/server/editroom-mcp"]],
             ],
             "tools": tools,
-            "keywords": ["video", "editing", "editroom"],
+            "keywords": ["video", "editing", "ai_jianpian_mac"],
             "compatibility": ["platforms": ["darwin"]],
         ]
         if fm.fileExists(atPath: stage.appendingPathComponent("icon.png").path) { manifest["icon"] = "icon.png" }
@@ -351,14 +351,14 @@ final class AgentConnect: ObservableObject {
 
     var codexHome: URL { home.appendingPathComponent(".codex", isDirectory: true) }
     private var codexConfig: URL { codexHome.appendingPathComponent("config.toml") }
-    private static let codexHeader = "[mcp_servers.editroom]"
+    private static let codexHeader = "[mcp_servers.ai_jianpian_mac]"
 
     var codexConnected: Bool {
         guard let text = try? String(contentsOf: codexConfig, encoding: .utf8) else { return false }
         return text.components(separatedBy: .newlines).contains { $0.trimmingCharacters(in: .whitespaces) == Self.codexHeader }
     }
 
-    /// The config with Editroom's section (and any `[mcp_servers.editroom.*]` under it) taken out.
+    /// The config with Editroom's section (and any `[mcp_servers.ai_jianpian_mac.*]` under it) taken out.
     /// Every other line is left exactly as it was.
     static func removingEditroom(from text: String) -> String {
         var out: [String] = []
@@ -366,7 +366,7 @@ final class AgentConnect: ObservableObject {
         for line in text.components(separatedBy: "\n") {
             let t = line.trimmingCharacters(in: .whitespaces)
             if t.hasPrefix("[") {
-                skipping = t == codexHeader || t.hasPrefix("[mcp_servers.editroom.")
+                skipping = t == codexHeader || t.hasPrefix("[mcp_servers.ai_jianpian_mac.")
             }
             if !skipping { out.append(line) }
         }
@@ -382,7 +382,7 @@ final class AgentConnect: ObservableObject {
         let existing = (try? String(contentsOf: codexConfig, encoding: .utf8)) ?? ""
         if !existing.isEmpty {
             // A copy of their settings as they were, just in case.
-            let backup = codexHome.appendingPathComponent("config.toml.before-editroom")
+            let backup = codexHome.appendingPathComponent("config.toml.before-ai-jianpian-mac")
             if !fm.fileExists(atPath: backup.path) { try existing.write(to: backup, atomically: true, encoding: .utf8) }
         }
         var text = Self.removingEditroom(from: existing)
@@ -413,7 +413,7 @@ final class AgentConnect: ObservableObject {
         let file = home.appendingPathComponent(".claude.json")
         guard let data = try? Data(contentsOf: file),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return false }
-        return (json["mcpServers"] as? [String: Any])?["editroom"] != nil
+        return (json["mcpServers"] as? [String: Any])?["ai_jianpian_mac"] != nil
     }
 
     /// The `codex` program: the one the ChatGPT app ships, or one installed on its own.

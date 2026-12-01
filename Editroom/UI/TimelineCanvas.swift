@@ -1173,7 +1173,7 @@ final class TimelineCanvas: NSView {
                     model.captionEditRequest = b.id
                 })
                 menu.addItem(ActionItem(model.captionSelection.count > 1 ? "Delete Captions" : "Delete Caption") { model.deleteSelectedCaptions() })
-                menu.addItem(ActionItem("Remove Captions from Clip") { model.removeCaptions(from: [b.clipID]) })
+                menu.addItem(ActionItem("移除此片段的字幕") { model.removeCaptions(from: [b.clipID]) })
                 menu.addItem(.separator())
             }
             let hidden = model.project.captions?.hidden ?? false
@@ -1230,9 +1230,9 @@ final class TimelineCanvas: NSView {
             // Captions from what's said in the clip's sound.
             if !model.project.captionTargets(model.selection).isEmpty {
                 if model.hasCaptions(model.selection) {
-                    menu.addItem(ActionItem("Remove Captions") { model.removeCaptions() })
+                    menu.addItem(ActionItem("移除字幕") { model.removeCaptions() })
                 } else {
-                    menu.addItem(ActionItem("Add Captions", enabled: Transcripts.available) { model.addCaptions() })
+                    menu.addItem(ActionItem("识别并添加字幕", enabled: Transcripts.available) { model.addCaptions() })
                 }
             }
             if h.clip.fadeIn > 0 || h.clip.fadeOut > 0 {

@@ -82,7 +82,7 @@ final class ScrubStrips {
 
     nonisolated static var folder: URL {
         let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("Editroom/Scrub", isDirectory: true)
+            .appendingPathComponent("AIJianpianMac/Scrub", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
     }

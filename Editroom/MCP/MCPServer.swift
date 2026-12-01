@@ -9,7 +9,7 @@ import Network
 @MainActor
 final class MCPServer: ObservableObject {
     static let shared = MCPServer()
-    nonisolated static let port: UInt16 = 47920
+    nonisolated static let port: UInt16 = 47921
     nonisolated static var endpoint: String { "http://127.0.0.1:\(port)/mcp" }
 
     struct Client: Identifiable {
@@ -239,7 +239,7 @@ enum MCPHandler {
             return ok([
                 "protocolVersion": versions.contains(asked) ? asked : versions[0],
                 "capabilities": ["tools": ["listChanged": false]],
-                "serverInfo": ["name": "editroom", "title": "Editroom", "version": "1.0"],
+                "serverInfo": ["name": "editroom", "title": "AI剪片 Mac", "version": Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "Development"],
                 "instructions": MCPTools.instructions,
             ])
         case "ping":

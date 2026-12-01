@@ -15,7 +15,7 @@ enum MediaDownload {
             return project.deletingLastPathComponent().appendingPathComponent("Downloaded Music", isDirectory: true)
         }
         return FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Application Support/Editroom/Downloaded Music", isDirectory: true)
+            .appendingPathComponent("Library/Application Support/AIJianpianMac/Downloaded Music", isDirectory: true)
     }
 
     /// Downloads `url` into `folder`, checks it's playable audio, and notes its source and licence.

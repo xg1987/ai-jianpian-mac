@@ -391,7 +391,8 @@ enum LocalBrain {
             "only"; to take them out, "remove". Naming files isn't something to put in cannotDo.
             """)
             do {
-                let out = try await session.respond(to: request, generating: RecipeOut.self).content
+                let content = try await session.respond(to: request, schema: RecipeOut.schema).content
+                let out = try JSONDecoder().decode(RecipeOut.self, from: Data(content.jsonString.utf8))
                 var r = LocalRecipe()
                 r.seconds = out.seconds > 0 ? Double(out.seconds) : nil
                 r.pace = LocalRecipe.Pace(rawValue: out.pace) ?? .unchanged
@@ -419,23 +420,24 @@ enum LocalBrain {
 
 #if canImport(FoundationModels)
 @available(macOS 26, *)
-@Generable(description: "Settings for editing a video, from the person's request")
-struct RecipeOut {
-    @Guide(description: "How long the video should be, in seconds; 0 if they didn't say", .range(0...900))
-    var seconds: Int
-    @Guide(description: "Pacing: calm (longer, slower shots), fast (short, punchy shots), or unchanged", .anyOf(["unchanged", "calm", "fast"]))
-    var pace: String
-    @Guide(description: "One color look for every shot, none to take looks off, or unchanged",
-           .anyOf(["unchanged", "none", "Warm film", "Golden hour", "Film print", "Teal and orange", "Pastel", "Bleach bypass", "Mono", "Cool night", "Faded"]))
-    var look: String
-    @Guide(description: "Music: off to remove it, add to put a song from their library under it, or unchanged", .anyOf(["unchanged", "off", "add"]))
-    var music: String
-    @Guide(description: "Frame shape: vertical (for phones, Reels, TikTok, Shorts), horizontal, square, or unchanged",
-           .anyOf(["unchanged", "vertical", "horizontal", "square"]))
-    var frame: String
-    @Guide(description: "What they asked for that these settings can't do, in a few plain words; empty if nothing")
-    var cannotDo: String
-    @Guide(description: "If they name media files: only (use just those), remove (take those out), or unchanged", .anyOf(["unchanged", "only", "remove"]))
-    var mediaAction: String
+private struct RecipeOut: Decodable {
+    let seconds: Int
+    let pace: String
+    let look: String
+    let music: String
+    let frame: String
+    let cannotDo: String
+    let mediaAction: String
+
+    static let schema = GenerationSchema(
+        type: GeneratedContent.self, description: "Settings for editing a video from the request", properties: [
+            .init(name: "seconds", description: "How long the video should be, in seconds; 0 if they didn't say", type: Int.self, guides: [.range(0...900)]),
+            .init(name: "pace", description: "Pacing: calm (longer, slower shots), fast (short, punchy shots), or unchanged", type: String.self, guides: [.anyOf(["unchanged", "calm", "fast"])]),
+            .init(name: "look", description: "One color look for every shot, none to take looks off, or unchanged", type: String.self, guides: [.anyOf(["unchanged", "none", "Warm film", "Golden hour", "Film print", "Teal and orange", "Pastel", "Bleach bypass", "Mono", "Cool night", "Faded"])]),
+            .init(name: "music", description: "Music: off to remove it, add to put a song from their library under it, or unchanged", type: String.self, guides: [.anyOf(["unchanged", "off", "add"])]),
+            .init(name: "frame", description: "Frame shape: vertical (for phones, Reels, TikTok, Shorts), horizontal, square, or unchanged", type: String.self, guides: [.anyOf(["unchanged", "vertical", "horizontal", "square"])]),
+            .init(name: "cannotDo", description: "What they asked for that these settings can't do, in a few plain words; empty if nothing", type: String.self),
+            .init(name: "mediaAction", description: "If they name media files: only (use just those), remove (take those out), or unchanged", type: String.self, guides: [.anyOf(["unchanged", "only", "remove"])])
+        ])
 }
 #endif

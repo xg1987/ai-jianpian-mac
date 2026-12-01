@@ -1,3 +1,11 @@
+# AI剪片 Mac 个人版
+
+针对 Apple 芯片 Mac 的本地剪辑器，基于 Editroom 源码开发。新工程默认 9:16，语音识别默认使用简体中文。各台 Mac 独立保存工程和缓存。
+
+运行 `scripts/build-personal.sh` 构建个人版，产物为 `build/AI剪片 Mac.app`。本地脚本使用 Swift 和 macOS 26.5 SDK，采用临时签名。将应用复制到个人应用程序目录即可运行，原项目的发布脚本只适用于上游。打开工程后，在“剪辑”菜单使用“识别并添加字幕”或“自动剪停顿”。
+
+## 上游项目说明
+
 <p align="center"><img src="docs/icon.png" width="128" alt="Editroom icon"></p>
 
 # Editroom

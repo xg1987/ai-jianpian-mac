@@ -812,7 +812,7 @@ final class PlaybackEngine {
     private var lastTaken = 0.0
     private var seekLanded = 0.0
     private var lastHeal = 0.0
-    private static let log = Logger(subsystem: "com.wonderassembly.Editroom", category: "playback")
+    private static let log = Logger(subsystem: "cn.yishangyuan.aijianpian.mac", category: "playback")
 
     /// Now and then (rarely, after quick jumps made while playing) the frame output stops handing out frames: the
     /// player plays on and the playhead moves, but the viewer keeps the last picture. Seen as the playhead getting

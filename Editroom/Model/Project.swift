@@ -488,13 +488,13 @@ enum TrackToken {
 struct Project: Codable, Equatable {
     var isHDR: Bool { hdr == true }
 
-    var width = 1920
-    var height = 1080
+    var width = 1080
+    var height = 1920
     var fps: Double = 30
     /// HDR (HLG, Rec.2020, 10-bit): HDR footage keeps its range in the viewer and the export, SDR sits at
     /// standard white within it. Nil is SDR (Rec.709), as every project was before.
     var hdr: Bool?
-    var settingsLocked = false
+    var settingsLocked = true
     /// Index 0 is the bottom-most video track (V1).
     var videoTracks: [Track] = [Track(kind: .video), Track(kind: .video)]
     /// Index 0 is the top-most audio track (A1).
