@@ -376,6 +376,7 @@ struct CoverDesigner: View {
     @ObservedObject var model: EditorModel
     @Environment(\.dismiss) private var dismiss
     @State private var time: Double
+    @FocusState private var previewFocused: Bool
     @State private var base: Data?
     @State private var title: String
     @State private var style: CoverTitleStyle
@@ -439,6 +440,16 @@ struct CoverDesigner: View {
                 .accessibilityAddTraits(chosen ? .isSelected : [])
             }
         }
+    }
+
+    private var lastFrameIndex: Int {
+        max(0, Int(ceil(model.project.duration * model.project.fps - 0.000001)) - 1)
+    }
+
+    private func selectFrame(_ index: Int) {
+        let selected = Double(min(lastFrameIndex, max(0, index))) / model.project.fps
+        time = selected
+        frameRequest = selected
     }
 
     private func canvas(limit: CGFloat) -> CGSize {
@@ -556,6 +567,20 @@ struct CoverDesigner: View {
                         }
                         if working { ProgressView() }
                     }.frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .contentShape(Rectangle())
+                    .focusable()
+                    .focused($previewFocused)
+                    .focusEffectDisabled()
+                    .simultaneousGesture(TapGesture().onEnded { previewFocused = true })
+                    .onKeyPress(keys: [.leftArrow, .rightArrow], phases: [.down, .repeat]) { key in
+                        guard model.project.duration > 0,
+                              key.modifiers.intersection([.command, .control, .option, .shift]).isEmpty else { return .ignored }
+                        if key.phase == .repeat && working { return .handled }
+                        let index = Int((time * model.project.fps).rounded())
+                        selectFrame(index + (key.key == .rightArrow ? 1 : -1))
+                        return .handled
+                    }
+                    .help("点画面后，按 ← 或 → 逐帧选择封面")
                     .overlay(alignment: .bottomTrailing) {
                         Button {
                             guard let owner = NSApp.keyWindow, let screen = owner.screen,
@@ -571,8 +596,9 @@ struct CoverDesigner: View {
                         Button("添加本地封面") { loadImage() }
                         Text("视频选帧")
                         Slider(value: Binding(get: { time }, set: { t in
-                            time = model.project.snapFrame(t); frameRequest = time
-                        }), in: 0...max(1 / model.project.fps, model.project.duration - 1 / model.project.fps))
+                            selectFrame(Int((t * model.project.fps).rounded()))
+                        }), in: 0...Double(max(1, lastFrameIndex)) / model.project.fps)
+                        .disabled(lastFrameIndex == 0)
                         .accessibilityLabel("选择视频帧")
                         Text(String(format: "%.2f 秒", time))
                     }

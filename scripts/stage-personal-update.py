@@ -58,6 +58,8 @@ with tempfile.TemporaryDirectory(dir=folder) as work:
         ET.SubElement(item, "description").text = "保留原字幕时重新识别会在上方新增一行。自动剪停顿检测原声，识别结果显示字幕条数及裁剪量。"
     if version == "0.1.20":
         ET.SubElement(item, "description").text = "课堂画面收回过强美白。在支持的 Mac 上，放大的课堂镜头自动使用本机超分辨率，改善眉眼和嘴型的清晰度。"
+    if version == "0.1.21":
+        ET.SubElement(item, "description").text = "封面设计支持点击预览后用左右方向键逐帧挑选表情。长按可连续选帧。"
     for key, value in [("version", build), ("shortVersionString", version), ("minimumSystemVersion", info["LSMinimumSystemVersion"])]:
         ET.SubElement(item, f"{{{namespace}}}{key}").text = value
     ET.SubElement(item, "enclosure", {"url": archive.name, "length": str(archive.stat().st_size),
