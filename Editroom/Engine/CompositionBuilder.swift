@@ -395,11 +395,11 @@ enum CompositionBuilder {
         if includeVideo {
             for pass in project.savedCaptionTracks ?? [] where !pass.track.hidden {
                 let saved = project.captionProject(for: pass)
-                captions += CaptionRenderer.layers(CaptionLayout.blocks(saved) { media.transcript($0.id) }, style: pass.track.style)
+                captions += CaptionRenderer.layers(CaptionLayout.blocks(saved) { media.transcript($0.id) }, style: pass.track.style, output: plate == nil ? renderSize : canvas)
             }
         }
         if includeVideo, let track = project.captions, !track.hidden {
-            captions += CaptionRenderer.layers(CaptionLayout.blocks(project) { media.transcript($0.id) }, style: track.style)
+            captions += CaptionRenderer.layers(CaptionLayout.blocks(project) { media.transcript($0.id) }, style: track.style, output: plate == nil ? renderSize : canvas)
         }
         let fullInstruction = TimelineInstruction(timeRange: range, layers: layers, trackIDs: requiredTracks, canvas: fullCanvas, offset: offset,
                                                   classroomPlate: plate, whiteMatte: whiteMatte || plate != nil, captions: captions, cover: includeVideo ? project.firstFrameCover.flatMap { saved in

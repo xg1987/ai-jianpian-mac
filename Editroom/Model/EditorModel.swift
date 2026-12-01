@@ -508,7 +508,7 @@ final class EditorModel: ObservableObject {
                             for b in blocks { log += String(format: "  %.2f-%.2f  ", b.start, b.end) + b.text + "\n" }
                             if let b = blocks.dropFirst().first ?? blocks.first, let track = self.project.captions {
                                 let size = CGSize(width: 1920, height: 1080)
-                                let layers = CaptionRenderer.layers([b], style: track.style)
+                                let layers = CaptionRenderer.layers([b], style: track.style, output: size)
                                 let t = b.words.count > 1 ? (b.words[1].start + b.words[1].end) / 2 : (b.start + b.end) / 2
                                 let grey = CIImage(color: CIColor(red: 0.45, green: 0.5, blue: 0.55)).cropped(to: CGRect(origin: .zero, size: size))
                                 let image = layers.first { t >= $0.start && t < $0.end }?.image(output: size).map { $0.composited(over: grey) } ?? grey

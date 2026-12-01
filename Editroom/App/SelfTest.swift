@@ -3326,7 +3326,7 @@ enum SelfTest {
             // Drawn: white text at the captions' height, the word being said in yellow.
             var drawn = false
             if let track = p.captions {
-                let layers = CaptionRenderer.layers(CaptionLayout.blocks(p, transcript: heard), style: track.style)
+                let layers = CaptionRenderer.layers(CaptionLayout.blocks(p, transcript: heard), style: track.style, output: p.size)
                 let instruction = TimelineInstruction(timeRange: CMTimeRange(start: .zero, duration: CMTime(value: 10, timescale: 1)),
                                                       layers: [], trackIDs: [], canvas: p.size, captions: layers)
                 let frame = TimelineCompositor.compose(instruction, at: 7.05, output: p.size) { _, _ in nil }
