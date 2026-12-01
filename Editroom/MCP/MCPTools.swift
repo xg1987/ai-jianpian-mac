@@ -1102,6 +1102,7 @@ extension MCPTools {
             let shows = (args["shows"] as? String)?.trimmingCharacters(in: .whitespaces).lowercased() ?? ""
             let said = (args["said"] as? String)?.trimmingCharacters(in: .whitespaces) ?? ""
             guard !shows.isEmpty || !said.isEmpty else { throw MCPToolError("Give shows and/or said.") }
+            model.media.prepareSearch(p.assets, picture: !shows.isEmpty, speech: !said.isEmpty)
             let words = shows.split(separator: " ").map(String.init).filter { !["a", "an", "the", "of", "in", "on", "at", "with"].contains($0) }
             var found: [[String: Any]] = []
             var unseen = 0, unheard = 0

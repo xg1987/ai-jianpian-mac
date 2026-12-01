@@ -94,6 +94,7 @@ final class MediaStore: ObservableObject {
     /// Files whose sound is being split for Voice Isolation, and how far along (0...1).
     @Published private(set) var enhanceProgress: [UUID: Double] = [:]
     /// Called when a file's enhanced sound is ready, so the timeline can be rebuilt with it.
+    var onAudioReady: ((UUID, URL) -> Void)?
     var onEnhanceReady: (() -> Void)?
     /// Frames made ahead for hover-scrubbing Media items.
     private let strips = ScrubStrips()
@@ -268,7 +269,6 @@ final class MediaStore: ObservableObject {
         for url in Set([original, asset.url]) {
             SceneTagStore.shared.forget(url)
             Transcripts.shared.forget(url)
-            AnalysisWarmer.shared.forget(url)
         }
         reverseJobs[asset.id]?.cancel()
         reverseJobs[asset.id] = nil
@@ -283,6 +283,18 @@ final class MediaStore: ObservableObject {
 
     /// What a library item shows ("pool", "beach"), once it's been seen.
     func sceneTags(_ id: UUID) -> SceneTags? { tagURLs[id].flatMap { SceneTagStore.shared.tags(for: $0) } }
+
+    /// Index only the media relevant to an explicit content search.
+    func prepareSearch(_ assets: [MediaAsset], picture: Bool, speech: Bool) {
+        for asset in assets {
+            if picture, let url = tagURLs[asset.id] {
+                SceneTagStore.shared.make(url, isVideo: asset.kind == .video, duration: asset.duration)
+            }
+            if speech, let url = soundURL(asset.id) {
+                Transcripts.shared.make(url)
+            }
+        }
+    }
 
     /// The file a library item's sound is read from (its converted copy, if it has one).
     func soundURL(_ id: UUID) -> URL? { runtimes[id]?.audioTrack != nil ? runtimes[id]?.asset.url : nil }
@@ -318,20 +330,13 @@ final class MediaStore: ObservableObject {
             // The background work (all of it reading the file) waits a moment, so the poster and the
             // timeline's frames, which someone is looking at, come first.
             later { [weak self] in
-                // What it shows, for Media search and Magic: once, in the background.
-                SceneTagStore.shared.make(rt.asset.url, isVideo: true, duration: asset.duration)
-                // Its best moments, as Magic scores them: ready before Magic needs them.
-                AnalysisWarmer.shared.warm(asset.url, kind: asset.kind, song: false)
                 self?.strips.make(asset.id, rt, duration: asset.duration)
                 if rt.sourceColor.isStandard { self?.scrubCache.make(asset.id, url: rt.asset.url, duration: asset.duration) }
             }
         }
         if rt.audioTrack != nil {
             makeWaveform(asset.id, rt)
-            // A song (sound only, 8 seconds or more): its tempo and beats, ready for Magic.
-            if rt.videoTrack == nil, asset.duration >= 8 { AnalysisWarmer.shared.warm(asset.url, kind: asset.kind, song: true) }
-            // What's said in it, for Magic and Media search: made once, in the background.
-            later { Transcripts.shared.make(rt.asset.url) }
+            onAudioReady?(asset.id, rt.asset.url)
         }
     }
 
@@ -412,8 +417,6 @@ final class MediaStore: ObservableObject {
         let id = asset.id
         stamps[id] = FileStamp(asset.path)
         tagURLs[id] = url
-        SceneTagStore.shared.make(url, isVideo: false, duration: 0)
-        AnalysisWarmer.shared.warm(url, kind: .image, song: false)
         Task.detached(priority: .userInitiated) {
             let opts: [CFString: Any] = [
                 kCGImageSourceCreateThumbnailFromImageAlways: true,

@@ -241,6 +241,11 @@ final class EditorModel: ObservableObject {
                 self.setNeedsRebuild()
             }
         }
+        media.onAudioReady = { [weak self] id, url in
+            if self?.project.captionedClips.contains(where: { $0.assetID == id }) == true {
+                Transcripts.shared.make(url)
+            }
+        }
         media.onStillLoaded = { [weak self] in self?.setNeedsRebuild() }
         media.onReverseReady = { [weak self] in self?.setNeedsRebuild() }
         media.onEnhanceReady = { [weak self] in self?.setNeedsRebuild() }

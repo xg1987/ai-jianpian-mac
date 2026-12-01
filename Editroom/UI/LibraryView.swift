@@ -205,6 +205,16 @@ struct LibraryView: View {
             }
             }
         }
+        .task(id: search) {
+            let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !query.isEmpty else { return }
+            do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
+            let assets = folder.map { tree.assets(under: $0, of: model.project.assets) } ?? model.project.assets
+            let picture = query.range(of: #"["“”][^"“”]*["“”]?"#, options: .regularExpression).map {
+                !query.replacingCharacters(in: $0, with: "").trimmingCharacters(in: .whitespaces).isEmpty
+            } ?? true
+            media.prepareSearch(assets, picture: picture, speech: !phrases.isEmpty)
+        }
         .background(Theme.panel)
         .background(GeometryReader { g in
             Color.clear
