@@ -7,13 +7,25 @@ resources="$contents/Resources"
 mkdir -p "$contents/MacOS" "$resources" build/AppIcon.iconset
 sources=()
 while IFS= read -r -d '' file; do sources+=("$file"); done < <(find Editroom -name '*.swift' -print0)
-sdk="${SDKROOT:-$(xcrun --sdk macosx26.5 --show-sdk-path 2>/dev/null || xcrun --show-sdk-path)}"
-sdkflags=()
+sdk="${SDKROOT:-$(xcrun --sdk macosx26.5 --show-sdk-path)}"
+sdkflags=(-swift-version 5)
 if [[ "$sdk" == *26*.sdk ]]; then sdkflags+=(-D PERSONAL_SDK26); fi
-xcrun swiftc "${sdkflags[@]}" -swift-version 5 -O -whole-module-optimization -num-threads 6 -parse-as-library \
+xcrun swiftc -swift-version 5 -O -parse-as-library -D PERSONAL_VISION_TOOL \
+  -target arm64-apple-macos27.0 -sdk "$(xcrun --sdk macosx27.0 --show-sdk-path)" \
+  Editroom/Engine/FrameKeywords.swift -o "$contents/MacOS/FrameKeywords"
+codesign --force --sign - "$contents/MacOS/FrameKeywords"
+scripts/prepare-sparkle.sh
+frameworks="build/sparkle/Sparkle.xcframework/macos-arm64_x86_64"
+mkdir -p "$contents/Frameworks"
+ditto "$frameworks/Sparkle.framework" "$contents/Frameworks/Sparkle.framework"
+cp build/sparkle/LICENSE "$resources/Sparkle-LICENSE.txt"
+xcrun swiftc -F "$frameworks" -framework Sparkle -Xlinker -rpath -Xlinker @executable_path/../Frameworks "${sdkflags[@]}" -O -whole-module-optimization -num-threads 6 -parse-as-library \
   -target arm64-apple-macos14.0 -sdk "$sdk" -module-name Editroom \
   "${sources[@]}" -o "$contents/MacOS/Editroom"
-cp Editroom/Resources/Base.mp4 "$resources/"
+ditto Editroom/Resources/zh-Hans.lproj "$resources/zh-Hans.lproj"
+ditto Editroom/Resources/AudioLibrary "$resources/AudioLibrary"
+cp Editroom/Resources/Base.mp4 Editroom/Resources/ClassroomGold.png "$resources/"
+scripts/bundle-picture-runtime.sh "$resources/VisionRuntime"
 cp LICENSE "$resources/Editroom-LICENSE.txt"
 cp Vendor/ffmpeg/README.md "$resources/FFmpeg-NOTICE.md"
 cp scripts/build-ffmpeg.sh "$resources/"
@@ -27,13 +39,19 @@ for size in 16 32 128 256 512; do
 done
 iconutil -c icns build/AppIcon.iconset -o "$resources/AppIcon.icns"
 python3 - "$contents/Info.plist" <<'PY'
-import plistlib,sys
+import plistlib,re,sys
 from pathlib import Path
 info=plistlib.loads(Path('Info.plist').read_bytes())
+settings=Path('Editroom.xcodeproj/project.pbxproj').read_text()
+def project_setting(name):
+    values=set(re.findall(r'^\s*' + name + r' = ([0-9.]+);', settings, re.MULTILINE))
+    if len(values) != 1:
+        raise ValueError(f'工程版本不一致 {name}')
+    return values.pop()
 info.update(CFBundleIdentifier='cn.yishangyuan.aijianpian.mac',CFBundleName='AI剪片 Mac',
             CFBundleDisplayName='AI剪片 Mac',CFBundleExecutable='Editroom',CFBundleIconFile='AppIcon',
-            CFBundleShortVersionString='0.1.2',CFBundleVersion='3',LSMinimumSystemVersion='14.0',
-            CFBundlePackageType='APPL',CFBundleDevelopmentRegion='en',NSHighResolutionCapable=True,
+            CFBundleShortVersionString=project_setting('MARKETING_VERSION'),CFBundleVersion=project_setting('CURRENT_PROJECT_VERSION'),LSMinimumSystemVersion='14.0',
+            CFBundlePackageType='APPL',CFBundleDevelopmentRegion='zh-Hans',CFBundleLocalizations=['zh-Hans'],NSHighResolutionCapable=True,
             LSApplicationCategoryType='public.app-category.video')
 Path(sys.argv[1]).write_bytes(plistlib.dumps(info,sort_keys=False))
 PY

@@ -202,7 +202,7 @@ private struct TabCloseButton: View {
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
-        .help("Close Tab (\(ShortcutStore.shared.combos(.closeTab).first?.display ?? "⌘W"))")
+        .help("关闭标签页（\(ShortcutStore.shared.combos(.closeTab).first?.display ?? "⌘W")）")
     }
 }
 
@@ -221,6 +221,6 @@ private struct NewTabButton: View {
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
-        .help("New Tab (\(ShortcutStore.shared.combos(.new).first?.display ?? "⌘N"))")
+        .help("新建标签页（\(ShortcutStore.shared.combos(.new).first?.display ?? "⌘N")）")
     }
 }

@@ -105,13 +105,13 @@ enum LocalBrain {
         if #available(macOS 26, *) {
             switch SystemLanguageModel.default.availability {
             case .available: return nil
-            case .unavailable(.appleIntelligenceNotEnabled): return "Turn on Apple Intelligence in System Settings to describe what you want."
-            case .unavailable(.modelNotReady): return "Apple Intelligence is still getting ready on this Mac."
-            case .unavailable: return "Describing what you want needs a Mac with Apple Intelligence."
+            case .unavailable(.appleIntelligenceNotEnabled): return "开启系统设置中的苹果智能后，即可用文字描述剪辑要求。"
+            case .unavailable(.modelNotReady): return "这台 Mac 正在准备苹果智能。"
+            case .unavailable: return "文字剪辑指令需要支持苹果智能的 Mac。"
             }
         }
         #endif
-        return "Describing what you want needs macOS 26 or later with Apple Intelligence."
+        return "文字剪辑指令需要 macOS 26 或更高版本，并开启苹果智能。"
     }
 
     static var available: Bool { unavailableReason == nil }

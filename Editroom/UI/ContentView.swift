@@ -5,6 +5,7 @@ struct ContentView: View {
     @ObservedObject var model: EditorModel
     @ObservedObject private var layout = PanelLayout.shared
     @State private var dropTargeted = false
+    @State private var section = EditingSection.media
     /// While Magic works the editor is locked: nothing under the mouse reacts (hover, scrubbing).
     @ObservedObject private var magic = MagicState.shared
     private var locked: Bool { magic.stage != nil }
@@ -15,28 +16,47 @@ struct ContentView: View {
     var body: some View {
         GeometryReader { geo in
             let frame = geo.frame(in: .global)
+            // Leave space for the viewer and for the cards beside the directory.
+            let maxLibraryWidth = max(320, min(620, geo.size.width - 480))
+            let libraryWidth = min(layout.libraryWidth, maxLibraryWidth)
+            let maxDirectoryWidth = min(300, libraryWidth - 180)
+            let maxInspectorWidth = max(260, min(640, geo.size.width - libraryWidth - 220))
             if model.viewerOnly {
                 PreviewView(model: model)
             } else {
             VStack(spacing: 0) {
+                HStack(spacing: 4) {
+                    ForEach(EditingSection.allCases, id: \.self) { item in sectionTab(item) }
+                    Spacer()
+                }
+                .padding(.horizontal, 12)
+                .frame(height: 56)
+                .background(Theme.panel)
+                Hairline()
                 HStack(spacing: 0) {
-                    LibraryView(model: model, media: model.media)
-                        .frame(width: layout.libraryWidth)
+                    EditingLibrary(model: model, section: section,
+                                   directoryWidth: min(layout.directoryWidth, maxDirectoryWidth)) { x in
+                        layout.directoryWidth = min(maxDirectoryWidth, max(80, x - frame.minX))
+                    }
+                        .id(section)
+                        .frame(width: libraryWidth)
                         // `--library-width N` (testing): the Media panel that wide.
                         .onAppear {
                             let args = CommandLine.arguments
                             if let k = args.firstIndex(of: "--library-width"), args.count > k + 1, let w = Double(args[k + 1]) {
-                                layout.libraryWidth = min(440, max(190, w))
+                                layout.libraryWidth = min(620, max(320, w))
                             }
                         }
                         .background(MagicAnchor(key: "library"))
                     Splitter(vertical: true) { x in
-                        layout.libraryWidth = min(440, max(190, x - frame.minX))
+                        layout.libraryWidth = min(maxLibraryWidth, max(320, x - frame.minX))
                     }
                     PreviewView(model: model)
-                    Hairline(vertical: true)
+                    Splitter(vertical: true) { x in
+                        layout.inspectorWidth = min(maxInspectorWidth, max(260, frame.maxX - x))
+                    }
                     InspectorView(model: model)
-                        .frame(width: InspectorView.width)
+                        .frame(width: min(layout.inspectorWidth, maxInspectorWidth))
                         .background(MagicAnchor(key: "inspector"))
                 }
                 .allowsHitTesting(!locked)
@@ -47,6 +67,7 @@ struct ContentView: View {
                     .frame(height: min(layout.timelineHeight, max(170, geo.size.height - 240)))
                     .allowsHitTesting(!locked)
             }
+            .onChange(of: model.mediaReveal) { _, reveal in if reveal != nil { section = .media } }
             // A Media item being scrubbed when Magic starts lets the viewer go back.
             .onChange(of: locked) { _, now in if now { model.sourcePreview.clear() } }
             // A hairline under the title bar.
@@ -89,7 +110,103 @@ struct ContentView: View {
             AppDelegate.shared?.model = model
         }
     }
+    private func sectionTab(_ item: EditingSection) -> some View {
+        Button { section = item } label: {
+            VStack(spacing: 3) {
+                Image(systemName: item.symbol).font(.system(size: 17, weight: .medium))
+                Text(item.rawValue).font(EditorTypeface.ui(size: 12, weight: .medium))
+            }
+            .frame(width: 55, height: 46)
+            .contentShape(Rectangle())
+            .foregroundStyle(section == item ? (item == .captions ? SpeechToolsPanel.accent : Theme.accent) : Theme.textDim)
+            .background(RoundedRectangle(cornerRadius: 7).fill(section == item ? Theme.raised : .clear))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(item.rawValue)
+        .accessibilityAddTraits(section == item ? .isSelected : [])
+    }
 }
+
+enum EditingSection: String, CaseIterable {
+    case media = "素材", audio = "音频", text = "文本", captions = "字幕", effects = "特效", transitions = "转场"
+
+    var symbol: String {
+        switch self {
+        case .media: "rectangle.stack"
+        case .audio: "music.note"
+        case .text: "textformat"
+        case .captions: "captions.bubble"
+        case .effects: "sparkles"
+        case .transitions: "rectangle.2.swap"
+        }
+    }
+}
+
+struct SectionToolsPanel: View {
+    @ObservedObject var model: EditorModel
+    let section: EditingSection
+
+    private var pictures: Set<UUID> {
+        model.project.unlocked(Set(model.project.clips.filter {
+            model.selection.contains($0.id) && ($0.kind == .video || $0.kind == .image)
+        }.map(\.id)))
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                switch section {
+                case .audio:
+                    Button("导入音频") { model.showImportPanel(audioOnly: true) }
+                    ForEach(model.project.assets.filter { $0.kind == .audio }) { asset in
+                        Button { model.addAtPlayhead(.asset(asset.id)) } label: {
+                            Label(asset.name, systemImage: "plus.circle").lineLimit(2)
+                        }.help("添加到播放头所在位置")
+                    }
+                case .text:
+                    Button("新建标题") { model.addAtPlayhead(.text) }
+                    ForEach(model.project.clips.filter { $0.kind == .text }.sorted { $0.start < $1.start }) { clip in
+                        Button(clip.text.string) { model.selection = [clip.id]; model.seek(to: clip.start) }
+                    }
+                case .effects:
+                    if pictures.isEmpty { Text("先在时间线选择视频或图片").foregroundStyle(Theme.textDim) }
+                    ForEach(BuiltInLook.all.map(\.name), id: \.self) { look in
+                        Button(NSLocalizedString(look, comment: "")) {
+                            let ids = pictures
+                            model.mutate { project in
+                                for i in project.clips.indices where ids.contains(project.clips[i].id) {
+                                    var grade = project.clips[i].grade ?? ColorGrade()
+                                    grade.look = look
+                                    grade.off = false
+                                    project.clips[i].grade = grade
+                                }
+                            }
+                        }.disabled(pictures.isEmpty)
+                    }
+                case .transitions:
+                    if !model.canAddDissolve { Text("选择时间线上与另一段相接的画面片段").foregroundStyle(Theme.textDim) }
+                    ForEach(TransitionKind.allCases, id: \.self) { kind in
+                        Button(NSLocalizedString(kind.label, comment: "")) {
+                            guard let target = model.dissolveTarget else { return }
+                            var transition = target.transitionIn ?? Transition()
+                            transition.kind = kind
+                            model.setTransition(into: target.id, transition)
+                        }.disabled(!model.canAddDissolve)
+                    }
+                default: EmptyView()
+                }
+            }
+            .buttonStyle(LibraryActionButtonStyle())
+            .font(EditingLibrary.directoryFont)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(16)
+        }
+        .frame(maxHeight: .infinity, alignment: .top)
+        .background(Theme.panel)
+    }
+}
+
+
 
 /// The window: the tab in front's editor under a title bar of tabs. A new tab in front builds the
 /// editor again for its project; the title bar stays.
@@ -119,8 +236,8 @@ struct WindowRoot: View {
                             MagicButton(model: model)
                                 .padding(.trailing, 8)
                         }
-                        PillButton(title: "Export", prominent: true) { model.showExport = true }
-                            .help("Export (\(ShortcutStore.shared.combos(.export).first?.display ?? "⌘E"))")
+                        PillButton(title: "导出", prominent: true) { model.showExport = true }
+                            .help("导出（\(ShortcutStore.shared.combos(.export).first?.display ?? "⌘E")）")
                     }
                     .frame(width: max(560, width - 104))
                     .id(themes.look)
@@ -356,14 +473,14 @@ struct MagicButton: View {
             ZStack {
                 // Sized for who's working (or Magic), with room for Stop: it changes size only when a run
                 // starts or ends, never during one.
-                face(worker ?? "Magic", spinning: worker != nil).hidden()
+                face(worker ?? "智能剪辑", spinning: worker != nil).hidden()
                 face("Stop", icon: "stop.fill").hidden()
                 Group {
                     if let worker {
                         face(worker, spinning: true)
                     } else {
                         // Finished while away: sparkles until they're back.
-                        face("Magic", icon: ai.ready != nil ? "sparkles" : "wand.and.sparkles")
+                        face("智能剪辑", icon: ai.ready != nil ? "sparkles" : "wand.and.sparkles")
                     }
                 }
                 .opacity(offerStop ? 0 : 1)
@@ -395,8 +512,8 @@ struct MagicButton: View {
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             connections.refresh()
         }
-        .help(working ? "Stop Magic (esc)" : !hasMedia ? "Import some clips first"
-              : "Magic: have Claude or ChatGPT edit, or make a quick cut")
+        .help(working ? "停止智能剪辑（Esc）" : !hasMedia ? "请先导入素材"
+              : "使用智能助手或快速剪辑")
         // One popover: what to make, or what the AI said when it finished.
         .popover(isPresented: Binding(get: { ai.asking || ai.note != nil },
                                       set: { if !$0 { ai.asking = false; ai.note = nil } }), arrowEdge: .bottom) {

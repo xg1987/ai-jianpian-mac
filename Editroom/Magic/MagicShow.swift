@@ -608,8 +608,8 @@ final class MagicShow: NSObject {
             return nil
         }.max() ?? 0, 4)
         let tracks = CGFloat(plan.base.videoTracks.count + plan.base.audioTracks.count)
-        let fit = (model.rowsVisible - TimelineLayout.fixedHeight - TimelineLayout.captionSpace(plan.base) - 8) / tracks - TimelineLayout.gap
-        model.setView(rowHeight: min(62, fit))
+        let fit = (model.rowsVisible - TimelineLayout.fixedHeight(plan.base) - TimelineLayout.captionSpace(plan.base) - 8) / tracks - TimelineLayout.gap
+        model.setView(rowHeight: min(TimelineLayout.defaultTrackHeight, fit))
         model.setView(pps: (model.view.viewWidth - 60) / CGFloat(total), scrollX: 0)
         model.centerRows()
         return model.view.pps

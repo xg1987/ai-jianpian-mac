@@ -22,7 +22,7 @@ enum CaptionRenderer {
     static func layers(_ blocks: [CaptionBlock], style: CaptionStyle) -> [CaptionLayer] {
         var out: [CaptionLayer] = []
         for b in blocks {
-            let words = b.words.map(\.text)
+            let words = b.words.map(\.text) + (b.translation.map { ["\n" + $0] } ?? [])
             guard style.highlight, words.count > 1 else {
                 out.append(CaptionLayer(start: b.start, end: b.end, words: words, lit: style.highlight ? 0 : nil, style: style))
                 continue
@@ -77,7 +77,7 @@ enum CaptionRenderer {
     private static func draw(words: [String], lit: Int?, style: CaptionStyle, output: CGSize) -> CIImage? {
         let pt = CGFloat(style.size) * min(output.width, output.height) / 1080
         let ns = { (c: RGBA) in NSColor(srgbRed: c.r, green: c.g, blue: c.b, alpha: c.a) }
-        let font = EditorTypeface.font(ofSize: pt)
+        let font = style.fontName.flatMap { NSFont(name: $0, size: pt) } ?? EditorTypeface.font(ofSize: pt)
         let para = NSMutableParagraphStyle()
         para.alignment = .center
         para.lineBreakMode = .byWordWrapping
@@ -85,7 +85,7 @@ enum CaptionRenderer {
             let s = NSMutableAttributedString()
             for (i, w) in words.enumerated() {
                 // A little wider than a plain space: the outline eats into the gap.
-                if i > 0 { s.append(NSAttributedString(string: " ", attributes: [.font: font, .kern: pt * 0.06])) }
+                if i > 0 && ChineseCaptions.needsSpace(words[i-1], w) { s.append(NSAttributedString(string: " ", attributes: [.font: font, .kern: pt * 0.06])) }
                 var attrs: [NSAttributedString.Key: Any] = [.font: font, .paragraphStyle: para]
                 if fill {
                     attrs[.foregroundColor] = ns(i == lit ? style.highlightColor : style.textColor)

@@ -168,6 +168,8 @@ final class Workspace: ObservableObject {
 @MainActor
 final class PanelLayout: ObservableObject {
     static let shared = PanelLayout()
-    @Published var libraryWidth: CGFloat = 252
+    @Published var libraryWidth: CGFloat = 420
+    @Published var directoryWidth: CGFloat = 96
+    @Published var inspectorWidth: CGFloat = 320
     @Published var timelineHeight: CGFloat = 360
 }

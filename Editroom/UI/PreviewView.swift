@@ -357,7 +357,7 @@ struct TransportBar: View {
     let meters: MeterState
     @Binding var zoom: Double?
 
-    private static let zooms: [(String, Double?)] = [("Fit", nil), ("25%", 0.25), ("50%", 0.5), ("100%", 1), ("200%", 2)]
+    private static let zooms: [(String, Double?)] = [("适应", nil), ("25%", 0.25), ("50%", 0.5), ("100%", 1), ("200%", 2)]
 
     var body: some View {
         let fps = model.project.fps
@@ -385,7 +385,7 @@ struct TransportBar: View {
                     }
                 } label: {
                     HStack(spacing: 4) {
-                        Text(Self.zooms.first { $0.1 == zoom }?.0 ?? "Fit")
+                        Text(Self.zooms.first { $0.1 == zoom }?.0 ?? "适应")
                             .font(EditorTypeface.ui(size: 11.5, weight: .medium))
                         Image(systemName: "chevron.down").font(.system(size: 7.5, weight: .bold))
                     }
@@ -399,7 +399,7 @@ struct TransportBar: View {
                 .buttonStyle(.plain)
                 .menuIndicator(.hidden)
                 .fixedSize()
-                .help("Viewer zoom")
+                .help("预览缩放")
                 IconButton(symbol: model.viewerOnly ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
                            size: 28, help: model.viewerOnly ? "Exit Full Screen (F or Esc)" : "Full Screen Viewer (F)") {
                     model.toggleViewerFullScreen()
@@ -489,13 +489,13 @@ private struct EmptyViewerPrompt: View {
                 }
                 .frame(width: 96, height: 70)
                 // Centred when they wrap (a vertical frame is narrow), and kept off the dashed edge.
-                Text(hasMedia ? "Drag media from the library to the timeline" : "Drop video, audio or images anywhere")
+                Text(hasMedia ? "将素材拖到时间线" : "拖入视频、音频或图片")
                     .font(EditorTypeface.ui(size: 13, weight: .semibold))
                     .foregroundStyle(text)
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
-                Text(hasMedia ? "or double-click it to add it at the playhead"
-                              : "or press ⌘I to import  ·  MP4, MOV, MKV, WebM, WAV, MP3, JPG, PNG")
+                Text(hasMedia ? "也可以双击素材，添加到播放头位置"
+                              : "也可以按 ⌘I 导入素材")
                     .font(EditorTypeface.ui(size: 11.5))
                     .foregroundStyle(faint)
                     .multilineTextAlignment(.center)
@@ -572,7 +572,7 @@ private struct TimecodeField: View {
             focused = true
         }
         .padding(.leading, -7)
-        .help("Click to type a time")
+        .help("点击输入跳转时间")
     }
 
     private func commit() {

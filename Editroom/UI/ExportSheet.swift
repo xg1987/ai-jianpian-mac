@@ -41,7 +41,7 @@ struct ExportSheet: View {
             return ("\(item.0) (\(Int(s.width)) × \(Int(s.height)))", h)
         }
         let source = size(nil)
-        return [("Source (\(Int(source.width)) × \(Int(source.height)))", nil)] + scaled
+        return [("原始尺寸（\(Int(source.width)) × \(Int(source.height))）", nil)] + scaled
     }
 
     private var isVideo: Bool { settings.format == .mp4 }
@@ -75,7 +75,7 @@ struct ExportSheet: View {
     }
 
     static let loudnessTargets: [(String, Double?)] = [
-        ("As mixed", nil), ("−14 LUFS · web, YouTube", -14), ("−16 LUFS · podcasts", -16), ("−23 LUFS · broadcast", -23),
+        ("As mixed", nil), ("−14 LUFS · 网络视频", -14), ("−16 LUFS · 播客", -16), ("−23 LUFS · 广播", -23),
     ]
 
     static func loudnessLabel(_ v: Double?) -> String {
@@ -115,8 +115,8 @@ struct ExportSheet: View {
             }
             if let r = model.project.playRange {
                 row("Range") {
-                    SheetMenu(label: settings.rangeOnly ? "In to out · " + RangeReadout.length(r.end - r.start) : "Whole timeline", height: h) {
-                        Button("In to out · " + RangeReadout.length(r.end - r.start)) { settings.rangeOnly = true; player.load(model, project: settings.output(model.project)) }
+                    SheetMenu(label: settings.rangeOnly ? "入点至出点 · " + RangeReadout.length(r.end - r.start) : "Whole timeline", height: h) {
+                        Button("入点至出点 · " + RangeReadout.length(r.end - r.start)) { settings.rangeOnly = true; player.load(model, project: settings.output(model.project)) }
                         Button("Whole timeline") { settings.rangeOnly = false; player.load(model, project: model.project) }
                     }
                 }
@@ -137,14 +137,14 @@ struct ExportSheet: View {
                 row("Resolution") {
                     SheetMenu(label: heights.first { $0.1 == settings.height }?.0 ?? heights[0].0, height: h) {
                         ForEach(heights, id: \.0) { item in
-                            Button(item.0) { settings.height = item.1 }
+                            Button(NSLocalizedString(item.0, comment: "")) { settings.height = item.1 }
                         }
                     }
                 }
                 row("Shape") {
                     SheetMenu(label: settings.shape.label, height: h) {
                         ForEach(ExportSettings.Shape.allCases, id: \.self) { shape in
-                            Button(shape.label) {
+                            Button(NSLocalizedString(shape.label, comment: "")) {
                                 settings.shape = shape
                                 settings.reframe = CGPoint(x: 0.5, y: 0.5)
                             }
@@ -182,7 +182,7 @@ struct ExportSheet: View {
                             Divider()
                         }
                         ForEach(Self.loudnessTargets, id: \.0) { item in
-                            Button(item.0) {
+                            Button(NSLocalizedString(item.0, comment: "")) {
                                 settings.includeAudio = true
                                 settings.loudness = item.1
                             }
@@ -201,7 +201,7 @@ struct ExportSheet: View {
 
     private func row<C: View>(_ title: String, @ViewBuilder _ content: () -> C) -> some View {
         HStack(spacing: 0) {
-            Text(title)
+            Text(NSLocalizedString(title, comment: ""))
                 .font(EditorTypeface.ui(size: 11.5))
                 .foregroundStyle(SheetStyle.label)
                 .frame(width: 84, alignment: .leading)
@@ -265,7 +265,7 @@ struct ExportSheet: View {
                     Spacer(minLength: 8)
                     stat("doc", estimatedSize)
                 } else {
-                    stat("waveform", "48 kHz · 24-bit")
+                    stat("waveform", "48 kHz · 24 位")
                     Spacer(minLength: 8)
                     statDivider
                     Spacer(minLength: 8)
@@ -314,7 +314,7 @@ struct ExportSheet: View {
                 .font(.system(size: 11))
                 .foregroundStyle(SheetStyle.label)
                 .frame(width: 14)
-            Text(text)
+            Text(NSLocalizedString(text, comment: ""))
                 .font(EditorTypeface.ui(size: 11.5))
                 .foregroundStyle(SheetStyle.text)
                 .lineLimit(2)
@@ -330,7 +330,7 @@ struct ExportSheet: View {
             if let symbol {
                 Image(systemName: symbol).font(.system(size: 11.5)).foregroundStyle(SheetStyle.label)
             }
-            Text(text).font(EditorTypeface.ui(size: 11.5)).foregroundStyle(SheetStyle.label).lineLimit(1)
+            Text(NSLocalizedString(text, comment: "")).font(EditorTypeface.ui(size: 11.5)).foregroundStyle(SheetStyle.label).lineLimit(1)
         }
     }
 
@@ -711,7 +711,7 @@ struct PillButton: View {
 
     var body: some View {
         Button(action: action) {
-            Text(title)
+            Text(NSLocalizedString(title, comment: ""))
                 .font(EditorTypeface.ui(size: 11.5, weight: .semibold))
                 .foregroundStyle(prominent ? Theme.onText : Theme.text)
                 .padding(.horizontal, large ? 18 : 15)
@@ -760,7 +760,7 @@ private struct SheetMenu<Content: View>: View {
                 if let symbol {
                     Image(systemName: symbol).font(.system(size: 12, weight: .medium)).foregroundStyle(Theme.accent)
                 }
-                Text(label).font(EditorTypeface.ui(size: 11.5, weight: .medium)).foregroundStyle(SheetStyle.text).lineLimit(1)
+                Text(NSLocalizedString(label, comment: "")).font(EditorTypeface.ui(size: 11.5, weight: .medium)).foregroundStyle(SheetStyle.text).lineLimit(1)
                 Spacer(minLength: 4)
                 Image(systemName: "chevron.down").font(.system(size: 8.5, weight: .bold)).foregroundStyle(SheetStyle.text.opacity(0.85))
             }

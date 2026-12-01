@@ -4,7 +4,7 @@ import AVFoundation
 import Combine
 import UniformTypeIdentifiers
 
-enum Tool { case move, cut }
+enum Tool { case move, cut, selectBefore, selectAfter }
 
 enum DragPayload: Equatable {
     case asset(UUID)
@@ -21,7 +21,7 @@ final class TimelineViewState: ObservableObject {
     @Published var pps: CGFloat = 80
     @Published var scrollX: CGFloat = 0
     @Published var scrollY: CGFloat = 0
-    @Published var rowHeight: CGFloat = 62
+    @Published var rowHeight = TimelineLayout.defaultTrackHeight
     @Published var viewWidth: CGFloat = 900
     @Published var viewHeight: CGFloat = 300
     /// Set until the timeline has reported its real size and the tracks have been centred in it.
@@ -49,7 +49,10 @@ struct SavedDocument: Codable {
 @MainActor
 final class EditorModel: ObservableObject {
     @Published private(set) var project = Project() {
-        didSet { lastEdit = Date() }
+        didSet {
+            lastEdit = Date()
+            occupiedTracks = Set(project.clips.map(\.trackID))
+        }
     }
     @Published var selection: Set<UUID> = [] {
         didSet {
@@ -101,7 +104,18 @@ final class EditorModel: ObservableObject {
     /// Files in linked folders that couldn't be imported, left alone from then on.
     private var unreadable = Set<String>()
     @Published var tool: Tool = .move
-    @Published var snapping = true
+    @Published var snapping = UserDefaults.standard.object(forKey: "timelineSnapping") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(snapping, forKey: "timelineSnapping") }
+    }
+    @Published var mainMagnet = UserDefaults.standard.object(forKey: "mainTrackMagnet") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(mainMagnet, forKey: "mainTrackMagnet") }
+    }
+    @Published var followCategories = Set((UserDefaults.standard.stringArray(forKey: "mainFollowCategories") ?? MainFollowCategory.allCases.map(\.rawValue)).compactMap(MainFollowCategory.init(rawValue:))) {
+        didSet { UserDefaults.standard.set(followCategories.map(\.rawValue), forKey: "mainFollowCategories") }
+    }
+    @Published var followMain = UserDefaults.standard.object(forKey: "followMainTrack") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(followMain, forKey: "followMainTrack") }
+    }
     /// Skimming: hovering over the timeline shows that frame in the viewer without moving the playhead.
     @Published var skimming = UserDefaults.standard.object(forKey: "skimming") as? Bool ?? true {
         didSet {
@@ -926,6 +940,10 @@ final class EditorModel: ObservableObject {
     /// Brought to the front again: the settings shared by all tabs are read again and the player is rebuilt.
     func resume() {
         let d = UserDefaults.standard
+        if let stored = d.stringArray(forKey: "mainFollowCategories") { followCategories = Set(stored.compactMap(MainFollowCategory.init(rawValue:))) }
+        snapping = d.object(forKey: "timelineSnapping") as? Bool ?? true
+        mainMagnet = d.object(forKey: "mainTrackMagnet") as? Bool ?? true
+        followMain = d.object(forKey: "followMainTrack") as? Bool ?? true
         if let v = d.object(forKey: "skimming") as? Bool, v != skimming { skimming = v }
         if let v = d.object(forKey: "thumbnails") as? Bool, v != thumbnails { thumbnails = v }
         if d.bool(forKey: "stickyEdges") != sticky { sticky = d.bool(forKey: "stickyEdges") }
@@ -1196,7 +1214,7 @@ final class EditorModel: ObservableObject {
             editingMarker = here.id
             return
         }
-        let m = Marker(time: t, name: "Marker \((project.markers?.count ?? 0) + 1)")
+        let m = Marker(time: t, name: "标记 \((project.markers?.count ?? 0) + 1)")
         mutate { p in p.markers = (p.markers ?? []) + [m] }
     }
 
@@ -1446,17 +1464,21 @@ final class EditorModel: ObservableObject {
     var minPPS: CGFloat { max(TimelineViewState.minPPS, view.viewWidth / CGFloat(extent)) }
     var maxScrollX: CGFloat { max(0, CGFloat(extent) * view.pps - view.viewWidth) }
 
+    private var occupiedTracks: Set<UUID> = []
+    private var visibleVideoCount: Int { project.videoTracks.filter { occupiedTracks.contains($0.id) }.count }
+    private var visibleAudioCount: Int { project.audioTracks.filter { occupiedTracks.contains($0.id) }.count }
+
     var rowsContent: CGFloat {
-        TimelineLayout.fixedHeight + TimelineLayout.captionSpace(project)
-            + CGFloat(project.videoTracks.count + project.audioTracks.count) * (view.rowHeight + TimelineLayout.gap)
+        TimelineLayout.fixedHeight(project) + TimelineLayout.captionSpace(project)
+            + CGFloat(visibleVideoCount + visibleAudioCount) * (view.rowHeight + TimelineLayout.gap)
     }
     var rowsVisible: CGFloat { max(40, view.viewHeight - TimelineLayout.ruler) }
 
     /// Distance from the top of the tracks to the middle of the gap between video and audio.
     /// That gap is the vertical "home" of the timeline: the centre of the scroll bar.
     var rowsAbove: CGFloat {
-        TimelineLayout.captionSpace(project) + TimelineLayout.zone
-            + CGFloat(project.videoTracks.count) * (view.rowHeight + TimelineLayout.gap) + TimelineLayout.divider / 2
+        TimelineLayout.captionSpace(project) + TimelineLayout.videoDropHeight(project)
+            + CGFloat(visibleVideoCount) * (view.rowHeight + TimelineLayout.gap) + TimelineLayout.divider / 2
     }
 
     /// The vertical bar is a window onto a taller "world" whose middle is the video/audio gap, so a
@@ -1473,10 +1495,10 @@ final class EditorModel: ObservableObject {
 
     /// The same fraction as it would be at another row height.
     func rowWindow(rowHeight r: CGFloat) -> CGFloat {
-        let tracks = CGFloat(project.videoTracks.count + project.audioTracks.count)
+        let tracks = CGFloat(visibleVideoCount + visibleAudioCount)
         let captions = TimelineLayout.captionSpace(project)
-        let above = captions + TimelineLayout.zone + CGFloat(project.videoTracks.count) * (r + TimelineLayout.gap) + TimelineLayout.divider / 2
-        let content = TimelineLayout.fixedHeight + captions + tracks * (r + TimelineLayout.gap)
+        let above = captions + TimelineLayout.videoDropHeight(project) + CGFloat(visibleVideoCount) * (r + TimelineLayout.gap) + TimelineLayout.divider / 2
+        let content = TimelineLayout.fixedHeight(project) + captions + tracks * (r + TimelineLayout.gap)
         let zoomed = rowsVisible * r / TimelineViewState.rowRange.lowerBound
         return rowsVisible / max(rowsVisible, zoomed, 2 * above, 2 * (content - above))
     }
@@ -1492,10 +1514,10 @@ final class EditorModel: ObservableObject {
     /// `fixed + rows * rowHeight`.
     func rowAnchor(at y: CGFloat) -> (fixed: CGFloat, rows: CGFloat) {
         let r = view.rowHeight
-        var segments: [(length: CGFloat, row: Bool)] = [(TimelineLayout.zone, false)]
-        for _ in project.videoTracks { segments += [(r, true), (TimelineLayout.gap, false)] }
+        var segments: [(length: CGFloat, row: Bool)] = [(TimelineLayout.captionSpace(project) + TimelineLayout.videoDropHeight(project), false)]
+        for _ in 0..<visibleVideoCount { segments += [(r, true), (TimelineLayout.gap, false)] }
         segments.append((TimelineLayout.divider, false))
-        for _ in project.audioTracks { segments += [(r, true), (TimelineLayout.gap, false)] }
+        for _ in 0..<visibleAudioCount { segments += [(r, true), (TimelineLayout.gap, false)] }
         segments.append((TimelineLayout.zone, false))
         var fixed = min(0, y), rows: CGFloat = 0, pos: CGFloat = 0
         for s in segments {
@@ -1519,9 +1541,9 @@ final class EditorModel: ObservableObject {
         // The track headers run on past the timeline, alongside the scroll bar under it: the add-audio zone,
         // only a label on the headers' side, can sit level with the bar.
         let visible = rowsVisible + RangeBarStyle.thickness
-        let tracks = CGFloat(max(1, project.videoTracks.count + project.audioTracks.count))
-        let room = visible - TimelineLayout.fixedHeight - TimelineLayout.captionSpace(project) - 6
-        setView(rowHeight: min(62, room / tracks - TimelineLayout.gap))
+        let tracks = CGFloat(max(1, visibleVideoCount + visibleAudioCount))
+        let room = visible - TimelineLayout.fixedHeight(project) - TimelineLayout.captionSpace(project) - 6
+        setView(rowHeight: min(TimelineLayout.defaultTrackHeight, room / tracks - TimelineLayout.gap))
         if rowsContent <= visible {
             setView(scrollY: (rowsContent - visible) / 2)
         } else {
@@ -1570,12 +1592,12 @@ final class EditorModel: ObservableObject {
 
     static var importTypes: [UTType] { MediaFolder.types }
 
-    func showImportPanel() {
+    func showImportPanel(audioOnly: Bool = false) {
         let panel = NSOpenPanel()
         panel.allowsMultipleSelection = true
-        panel.canChooseDirectories = true
-        panel.allowedContentTypes = Self.importTypes
-        panel.prompt = "Import"
+        panel.canChooseDirectories = !audioOnly
+        panel.allowedContentTypes = audioOnly ? [.audio] : Self.importTypes
+        panel.prompt = "导入"
         guard panel.runModal() == .OK else { return }
         importFiles(panel.urls)
     }
@@ -1929,11 +1951,11 @@ final class EditorModel: ObservableObject {
     }
 
     /// Renders a frame of any version of the project (an agent's Magic draft, say).
-    func snapshot(of p: Project, at time: Double) async -> NSImage? {
-        let scale = min(1, 640 / CGFloat(max(p.width, p.height)))
+    func snapshot(of p: Project, at time: Double, maxDimension: CGFloat = 640, whiteMatte: Bool = false) async -> NSImage? {
+        let scale = min(1, maxDimension / CGFloat(max(p.width, p.height)))
         let size = CGSize(width: max(2, (CGFloat(p.width) * scale / 2).rounded() * 2),
                           height: max(2, (CGFloat(p.height) * scale / 2).rounded() * 2))
-        guard let built = CompositionBuilder.build(project: p, media: media, renderSize: size, includeAudio: false) else { return nil }
+        guard let built = CompositionBuilder.build(project: p, media: media, renderSize: size, includeAudio: false, whiteMatte: whiteMatte) else { return nil }
         let generator = AVAssetImageGenerator(asset: built.composition)
         generator.videoComposition = built.videoComposition
         generator.requestedTimeToleranceBefore = .zero
@@ -2083,9 +2105,11 @@ final class EditorModel: ObservableObject {
     func insert(_ clips: [Clip]) {
         guard !clips.isEmpty else { return }
         let ids = Set(clips.map(\.id))
+        let original = project
         mutate { p in
             p.clips.append(contentsOf: clips)
             p.materializeTokens()
+            p.arrangePrimary(after: original, edited: ids, magnetic: mainMagnet, follow: followMain, categories: followCategories)
             p.resolveOverlaps(keeping: ids)
         }
         selection = ids
@@ -2123,7 +2147,11 @@ final class EditorModel: ObservableObject {
         guard !selection.isEmpty else { return }
         let ids = project.unlocked(project.linked(selection))
         guard !ids.isEmpty else { return }
-        mutate { $0.remove(ids: ids, ripple: ripple) }
+        let original = project
+        mutate { p in
+            p.remove(ids: ids, ripple: ripple)
+            if !ripple { p.arrangePrimary(after: original, edited: ids, magnetic: mainMagnet, follow: followMain, categories: followCategories) }
+        }
     }
 
     func splitAtPlayhead() {
@@ -2310,6 +2338,9 @@ final class EditorModel: ObservableObject {
         var h = Hasher()
         h.combine(project.captionedClips)
         h.combine(project.captionFixes)
+        h.combine(project.captions?.refineChinese)
+        h.combine(project.captions?.manual)
+        if project.captions?.manual?.isEmpty == false { h.combine(project.duration) }
         h.combine(transcriptVersion)
         // Which of their files have loaded: a project just opened has none yet, and its captions come in as they do.
         for c in project.captionedClips { h.combine(c.assetID.map { media.soundURL($0) != nil } ?? false) }
@@ -2342,7 +2373,11 @@ final class EditorModel: ObservableObject {
         for c in project.clips where targets.contains(c.id) {
             if let id = c.assetID, let url = media.soundURL(id) { Transcripts.shared.make(url, soon: true) }
         }
-        mutate { $0.addCaptions(targets) }
+        mutate {
+            let creating = $0.captions == nil
+            $0.addCaptions(targets)
+            if creating, let style = PersonalLibrary.shared.defaultStyle { $0.captions?.style = style }
+        }
         return targets.count
     }
 
@@ -2886,7 +2921,7 @@ final class EditorModel: ObservableObject {
         setTransition(into: best.id, best.transitionIn ?? Transition())
     }
 
-    private var dissolveTarget: Clip? {
+    var dissolveTarget: Clip? {
         let cuts = project.clips.filter { c in
             c.kind != .audio && !project.isLocked(c.trackID) && project.previous(touching: c) != nil
         }

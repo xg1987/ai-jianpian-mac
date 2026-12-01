@@ -66,6 +66,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Files that open the app arrive just before this; any after it are dropped on a running Editroom.
         DispatchQueue.main.async { self.launching = false }
         fillScreenOnFirstLaunch()
+        Updates.shared.start()
         // macOS adds Services to the app menu, and Writing Tools, AutoFill, Start Dictation and Emoji &
         // Symbols to the Edit menu. None of them help with editing video, so they come out once the menus
         // exist, and again whenever they're put back (SwiftUI rebuilds menus as commands change).
@@ -169,7 +170,7 @@ enum AboutPanel {
         let style = NSMutableParagraphStyle()
         style.alignment = .center
         let base: [NSAttributedString.Key: Any] = [
-            .font: NSFont.systemFont(ofSize: NSFont.smallSystemFontSize),
+            .font: EditorTypeface.font(ofSize: NSFont.smallSystemFontSize),
             .foregroundColor: NSColor.secondaryLabelColor, .paragraphStyle: style,
         ]
         let credits = NSMutableAttributedString()
@@ -223,6 +224,7 @@ struct EditroomApp: App {
         .commands {
             CommandGroup(replacing: .appInfo) {
                 Button("关于 AI剪片 Mac") { AboutPanel.show() }
+                Button("检查更新…") { Updates.shared.check() }
             }
             CommandGroup(replacing: .newItem) {
                 Button("新建工程") { model.newProject() }.keyboardShortcut(keys.menu(.new))

@@ -61,7 +61,7 @@ struct SettingsView: View {
         return Button { tabKey = item.key } label: {
             VStack(spacing: 3) {
                 Image(systemName: item.symbol).font(.system(size: 20)).frame(width: 28, height: 26)
-                Text(item.rawValue).font(EditorTypeface.ui(size: 13))
+                Text(NSLocalizedString(item.rawValue, comment: "")).font(EditorTypeface.ui(size: 13))
             }
             .foregroundStyle(selected ? Theme.text : Theme.textDim)
             .padding(.horizontal, 10)
@@ -81,7 +81,7 @@ private struct PageTitle: View {
     let text: String
     init(_ text: String) { self.text = text }
     var body: some View {
-        Text(text)
+        Text(NSLocalizedString(text, comment: ""))
             .font(EditorTypeface.ui(size: 20, weight: .semibold))
             .foregroundStyle(Theme.text)
             .padding(.top, 4)
@@ -92,7 +92,7 @@ private struct PageTitle: View {
 private struct SectionLabel: View {
     let text: String
     var body: some View {
-        Text(text.uppercased()).font(Theme.label()).kerning(1.4).foregroundStyle(Theme.textFaint)
+        Text(NSLocalizedString(text, comment: "")).font(Theme.label()).kerning(1.4).foregroundStyle(Theme.textFaint)
     }
 }
 
@@ -174,9 +174,9 @@ private struct SpeechLanguageRow: View {
     }
 
     private var detail: String {
-        var lines = [chosen.isEmpty ? "Automatic uses your Mac's language (\(macLanguage))." : "Captions and search hear speech in this language."]
+        var lines = [chosen.isEmpty ? "自动使用 Mac 的语言（\(macLanguage)）。" : "字幕识别和语音搜索使用此语言。"]
         if !unavailable.isEmpty {
-            lines.append("\(unavailable.joined(separator: ", ")) can't be transcribed on this Mac.")
+            lines.append("本机暂不支持识别以下语言：\(unavailable.joined(separator: "、"))。")
         }
         return lines.joined(separator: " ")
     }
@@ -219,7 +219,7 @@ private struct SettingsSection<Content: View>: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
-            Text(title.uppercased())
+            Text(NSLocalizedString(title, comment: ""))
                 .font(Theme.label())
                 .kerning(1.5)
                 .foregroundStyle(Theme.textFaint)
@@ -246,8 +246,8 @@ private struct SettingsRow<Control: View>: View {
     var body: some View {
         HStack(spacing: 14) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(EditorTypeface.ui(size: 13)).foregroundStyle(Theme.text)
-                if let detail { Text(detail).font(EditorTypeface.ui(size: 11)).foregroundStyle(Theme.textDim) }
+                Text(NSLocalizedString(title, comment: "")).font(EditorTypeface.ui(size: 13)).foregroundStyle(Theme.text)
+                if let detail { Text(NSLocalizedString(detail, comment: "")).font(EditorTypeface.ui(size: 11)).foregroundStyle(Theme.textDim) }
             }
             Spacer(minLength: 0)
             control
@@ -267,8 +267,8 @@ private struct SegmentedChoice<Value: Hashable>: View {
         HStack(spacing: 0) {
             ForEach(options, id: \.0) { value, name in
                 Button { selection = value } label: {
-                    Text(name)
-                        .font(mono ? Theme.mono(11.5) : .system(size: 12))
+                    Text(NSLocalizedString(name, comment: ""))
+                        .font(mono ? Theme.mono(11.5) : EditorTypeface.ui(size: 12))
                         .foregroundStyle(selection == value ? Theme.text : Theme.textDim)
                         .padding(.horizontal, 11)
                         .frame(height: 22)
@@ -314,7 +314,7 @@ private struct ThemeChoice: View {
                     .padding(3)
                     .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
                         .strokeBorder(selected ? Theme.accent : (hovering ? Theme.ink.opacity(0.25) : .clear), lineWidth: 2))
-                Text(theme.name)
+                Text(NSLocalizedString(theme.name, comment: ""))
                     .font(EditorTypeface.ui(size: 11.5, weight: selected ? .semibold : .regular))
                     .foregroundStyle(selected ? Theme.text : Theme.textDim)
             }
@@ -412,7 +412,8 @@ private final class ShortcutRecorder: ObservableObject {
                 // Escape cancels.
                 if let combo = KeyCombo(event: e) {
                     if let taken = ShortcutStore.shared.set(action, to: combo) {
-                        self.show("\(combo.display) was \(taken.title)'s shortcut, so \(taken.title) no longer has it.")
+                        let name = NSLocalizedString(taken.title, comment: "")
+                        self.show("快捷键 \(combo.display) 已从“\(name)”移至当前操作。")
                     }
                 }
                 self.stop()
@@ -444,13 +445,14 @@ private struct ShortcutSettings: View {
     /// The skimming choice under Play / Pause shows with it, and for searches about skimming.
     private var showsSkim: Bool {
         let q = search.trimmingCharacters(in: .whitespaces).lowercased()
-        return matches(.playPause) || (!q.isEmpty && ["skim", "playhead", "space"].contains { $0.hasPrefix(q) || q.hasPrefix($0) })
+        return matches(.playPause) || (!q.isEmpty && ["悬停", "播放头", "空格", "skim", "playhead", "space"].contains { $0.hasPrefix(q) || q.hasPrefix($0) })
     }
 
     private func matches(_ a: ShortcutAction) -> Bool {
         let q = search.trimmingCharacters(in: .whitespaces).lowercased()
         guard !q.isEmpty else { return true }
-        return a.title.lowercased().contains(q) || keys.combos(a).contains { $0.display.lowercased().contains(q) }
+        let title = NSLocalizedString(a.title, comment: "")
+        return title.localizedCaseInsensitiveContains(q) || a.title.lowercased().contains(q) || keys.combos(a).contains { $0.display.lowercased().contains(q) }
     }
 
     var body: some View {
@@ -495,7 +497,7 @@ private struct ShortcutSettings: View {
 
             Divider().overlay(Theme.stroke)
             HStack {
-                Text(recorder.note ?? (keys.recording != nil ? "Press the new shortcut, or Esc to cancel." : "Click a shortcut to change it. Right-click for more."))
+                Text(recorder.note ?? (keys.recording != nil ? "按下新的快捷键，按 Esc 取消。" : "点击修改快捷键，右键查看更多选项。"))
                     .font(EditorTypeface.ui(size: 11.5))
                     .foregroundStyle(recorder.note != nil ? Theme.text : Theme.textDim)
                     .lineLimit(2)
@@ -541,7 +543,7 @@ private struct ShortcutRow: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            Text(action.title)
+            Text(NSLocalizedString(action.title, comment: ""))
                 .font(EditorTypeface.ui(size: 12.5))
                 .foregroundStyle(Theme.text)
             if keys.isChanged(action) {
@@ -574,7 +576,7 @@ private struct ShortcutRow: View {
             Button("Change Shortcut") { recorder.start(action) }
             Button("Remove Shortcut") { keys.clear(action) }
                 .disabled(keys.combos(action).isEmpty)
-            Button("Restore Default (\(action.defaults.map(\.display).joined(separator: ", ")))") { keys.reset(action) }
+            Button("恢复默认快捷键（\(action.defaults.map(\.display).joined(separator: "、"))）") { keys.reset(action) }
                 .disabled(!keys.isChanged(action))
         }
     }
@@ -583,7 +585,7 @@ private struct ShortcutRow: View {
 private struct KeyCap: View {
     let text: String
     var body: some View {
-        Text(text)
+        Text(NSLocalizedString(text, comment: ""))
             .font(EditorTypeface.ui(size: 11.5, weight: .medium))
             .foregroundStyle(Theme.text)
             .padding(.horizontal, 7)
@@ -616,11 +618,11 @@ private struct MagicSettings: View {
                     SectionLabel(text: "Magic")
                     VStack(spacing: 0) {
                         ToggleRow(title: "Enable Magic",
-                                  note: "Magic makes an edit for you: a quick cut on this Mac, or one Claude or ChatGPT works out from what you ask. Off hides the Magic button.",
+                                  note: "在本机快速剪辑，或向智能助手描述剪辑要求。关闭后将隐藏智能剪辑按钮。",
                                   isOn: $magicEnabled, boxed: false)
                         Divider().overlay(Theme.stroke)
                         ToggleRow(title: "Show Magic at work",
-                                  note: "Watch the cursors make the edit. Off, the edit appears at once, as one step you can undo.",
+                                  note: "显示智能助手操作时间线的过程。关闭后直接显示剪辑结果，支持撤销。",
                                   isOn: $showWork, boxed: false)
                             .disabled(!magicEnabled)
                             .opacity(magicEnabled ? 1 : 0.4)
@@ -647,8 +649,8 @@ private struct MagicSettings: View {
                     SectionLabel(text: "Editing from other apps")
                     ToggleRow(title: "Let AI apps edit in Editroom",
                               note: server.enabled
-                                ? "On: connected apps can edit here, with their own cursor, and every change can be undone. Only apps on this Mac can reach Editroom."
-                                : "Off: no app can reach Editroom, and Magic only makes quick cuts on this Mac.",
+                                ? "已连接的本机应用可以编辑当前工程。每次修改均可撤销。"
+                                : "已关闭外部连接，仍可使用本机快速剪辑。",
                               isOn: $server.enabled)
                     OwnAgentRow(enabled: server.enabled)
                     if let problem = server.problem, server.enabled {
@@ -739,7 +741,7 @@ private struct ToggleRow: View {
     var body: some View {
         HStack(alignment: .top, spacing: 16) {
             VStack(alignment: .leading, spacing: 3) {
-                Text(title).font(EditorTypeface.ui(size: 13, weight: .semibold)).foregroundStyle(Theme.text)
+                Text(NSLocalizedString(title, comment: "")).font(EditorTypeface.ui(size: 13, weight: .semibold)).foregroundStyle(Theme.text)
                 Text(note)
                     .font(EditorTypeface.ui(size: 11.5))
                     .foregroundStyle(Theme.textDim)
@@ -774,19 +776,19 @@ private struct AppRow: View {
 
     private var note: String {
         switch (app, state) {
-        case (_, .missing): "Not on this Mac."
-        case (_, .working): "One moment…"
+        case (_, .missing): "尚未安装。"
+        case (_, .working): "正在连接…"
         case (_, .failed(let message)): message
         case (.claude, .ready):
             connect.claudeAppOff && connect.claudeExtensionInstalled
-                ? "Disconnected. To remove Editroom from Claude too, use Claude's Settings > Extensions."
-                : "Adds Editroom to the Claude app as an extension."
-        case (.claude, .waiting): "Click Install in the Claude app to finish."
-        case (.claude, .connected): "Connected. Claude can edit here, and Magic can use it."
-        case (.chatgpt, .ready): "Adds Editroom to Codex in the ChatGPT app."
-        case (.chatgpt, .connected): "Connected. ChatGPT can edit here, and Magic can use it."
-        case (.claudeCode, .ready): "Adds Editroom to Claude Code for all your projects."
-        case (.claudeCode, .connected): "Connected. New Claude Code sessions can edit here."
+                ? "已断开。要移除 Claude 的扩展，请前往其设置中的扩展页面。"
+                : "将本剪辑器添加为 Claude 的扩展。"
+        case (.claude, .waiting): "在 Claude 中点击安装即可完成连接。"
+        case (.claude, .connected): "已连接，可使用 Claude 剪辑。"
+        case (.chatgpt, .ready): "将本剪辑器连接到 ChatGPT 应用中的 Codex。"
+        case (.chatgpt, .connected): "已连接，可使用 ChatGPT 剪辑。"
+        case (.claudeCode, .ready): "允许 Claude Code 为你的工程执行剪辑。"
+        case (.claudeCode, .connected): "已连接。新的 Claude Code 会话可以剪辑当前工程。"
         default: ""
         }
     }
@@ -821,7 +823,7 @@ private struct AppRow: View {
         switch state {
         case .missing:
             if let url = app.download {
-                PillButton(title: "Get \(app.title)", prominent: false) { NSWorkspace.shared.open(url) }
+                PillButton(title: "下载 \(app.title)", prominent: false) { NSWorkspace.shared.open(url) }
             }
         case .working:
             ProgressView().controlSize(.small).frame(width: 60)
@@ -848,6 +850,7 @@ private struct AppRow: View {
 
 /// Which version this is, and checking for new ones (Updates).
 private struct UpdateSettings: View {
+    @ObservedObject private var updates = Updates.shared
     private var version: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "Development" }
     private var build: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "—" }
     var body: some View {
@@ -856,6 +859,12 @@ private struct UpdateSettings: View {
             Card(title: "本机版本") {
                 Row(name: "软件版本", value: "\(version) (\(build))")
                 Row(name: "基于", value: "Editroom 1.2.2 · MIT")
+                Toggle("自动检查更新", isOn: Binding(get: { updates.automatic }, set: { updates.automatic = $0 }))
+                HStack {
+                    PillButton(title: "检查更新…", prominent: true) { updates.check() }.disabled(!updates.canCheck)
+                    PillButton(title: "打开本机更新目录", prominent: false) { NSWorkspace.shared.open(PersonalUpdateFeed.folder) }
+                }
+                if let message = updates.problem { Text(message) }
             }
             Spacer()
         }
@@ -867,7 +876,7 @@ private struct UpdateSettings: View {
         @ViewBuilder let content: Content
         var body: some View {
             VStack(alignment: .leading, spacing: 12) {
-                Text(title).font(EditorTypeface.ui(size: 13, weight: .semibold)).foregroundStyle(Theme.text)
+                Text(NSLocalizedString(title, comment: "")).font(EditorTypeface.ui(size: 13, weight: .semibold)).foregroundStyle(Theme.text)
                 content
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -881,7 +890,7 @@ private struct UpdateSettings: View {
         let value: String
         var body: some View {
             HStack(spacing: 8) {
-                Text(name).foregroundStyle(Theme.textDim)
+                Text(NSLocalizedString(name, comment: "")).foregroundStyle(Theme.textDim)
                 Text(value).foregroundStyle(Theme.text).textSelection(.enabled)
             }
             .font(EditorTypeface.ui(size: 12.5))

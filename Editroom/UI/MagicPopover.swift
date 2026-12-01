@@ -46,37 +46,37 @@ struct MagicPopover: View {
     @ViewBuilder private var content: some View {
         if let kind = ai.tab.kind {
             if justConnected == kind {
-                Centered(logo: AppLogo(kind: kind, size: 36), title: "\(kind.name) is connected",
-                         text: kind == .claude ? "Tell it what to make. You can disconnect any time in AI Agents."
-                                               : "Tell it what to make. To edit from the ChatGPT app as well, quit and reopen it once.") {
-                    PillButton(title: "Continue", prominent: true) { justConnected = nil }
+                Centered(logo: AppLogo(kind: kind, size: 36), title: "已连接 \(kind.name)",
+                         text: kind == .claude ? "输入剪辑要求。你可以在设置中随时断开连接。"
+                                               : "输入剪辑要求。若要从 ChatGPT 中剪辑，请重新打开 ChatGPT。") {
+                    PillButton(title: "继续", prominent: true) { justConnected = nil }
                 }
             } else if !ai.installed(kind) {
-                Centered(logo: AppLogo(kind: kind, size: 36), title: "Get the \(kind.name) app",
-                         text: kind == .claude ? "Claude edits for you through the Claude app on this Mac. Install it, then come back to connect."
-                                               : "ChatGPT edits for you through Codex in the ChatGPT app on this Mac. Install it, then come back to connect.") {
-                    PillButton(title: "Download \(kind.name)", prominent: true) {
+                Centered(logo: AppLogo(kind: kind, size: 36), title: "安装 \(kind.name)",
+                         text: kind == .claude ? "请先在这台 Mac 上安装 Claude，再回来连接。"
+                                               : "请先在这台 Mac 上安装 ChatGPT，再回来连接其中的 Codex。") {
+                    PillButton(title: "下载 \(kind.name)", prominent: true) {
                         if let url = (kind == .claude ? AgentApp.claude : AgentApp.chatgpt).download { NSWorkspace.shared.open(url) }
                     }
                 }
             } else if kind == .claude, connections.states[.claude] == .waiting {
-                Centered(logo: AppLogo(kind: kind, size: 36), title: "Finish in the Claude app",
-                         text: "Claude is asking whether to add Editroom. Click Install there and this updates by itself.") {
+                Centered(logo: AppLogo(kind: kind, size: 36), title: "请在 Claude 中完成连接",
+                         text: "在 Claude 的扩展提示中点击“安装”。连接状态会自动更新。") {
                     HStack(spacing: 8) {
-                        PillButton(title: "Cancel", prominent: false) {
+                        PillButton(title: "取消", prominent: false) {
                             connecting = nil
                             connections.cancelWaiting()
                         }
-                        PillButton(title: "Open Claude again", prominent: false) { connections.reopenClaude() }
+                        PillButton(title: "重新打开 Claude", prominent: false) { connections.reopenClaude() }
                     }
                 }
             } else if !ai.connected(kind) {
-                Centered(logo: AppLogo(kind: kind, size: 36), title: "Connect \(kind.name)",
-                         text: kind == .claude ? "Let Claude edit for you, with your Claude plan. Nothing is shared until you ask it to make an edit."
-                                               : "Let ChatGPT edit for you, with your ChatGPT plan. It works through Codex in the ChatGPT app.") {
+                Centered(logo: AppLogo(kind: kind, size: 36), title: "连接 \(kind.name)",
+                         text: kind == .claude ? "使用你的 Claude 订阅剪辑。发起剪辑请求时才会共享相关内容。"
+                                               : "使用你的 ChatGPT 订阅，通过应用内的 Codex 剪辑视频。") {
                     VStack(spacing: 7) {
-                        PillButton(title: "Connect \(kind.name)", prominent: true) { connect(kind) }
-                        Text("No API key needed").font(EditorTypeface.ui(size: 10.5)).foregroundStyle(Theme.textFaint)
+                        PillButton(title: "连接 \(kind.name)", prominent: true) { connect(kind) }
+                        Text("无需接口密钥").font(EditorTypeface.ui(size: 10.5)).foregroundStyle(Theme.textFaint)
                     }
                 }
                 if case .failed(let why) = connections.states[app(for: kind)] {
@@ -85,9 +85,9 @@ struct MagicPopover: View {
             } else if !ai.runnable(kind) {
                 // Connected for use from the Claude app, but Magic runs Claude Code, which the Claude
                 // app installs the first time its Code tab is opened.
-                Centered(logo: AppLogo(kind: kind, size: 36), title: "Open Claude Code once",
-                         text: "Magic uses Claude Code, which comes with the Claude app. Open the Claude app's Code tab once, then come back.") {
-                    PillButton(title: "Open Claude", prominent: true) {
+                Centered(logo: AppLogo(kind: kind, size: 36), title: "首次启用 Claude Code",
+                         text: "请先打开 Claude 的 Code 标签页以启用剪辑功能，然后返回。") {
+                    PillButton(title: "打开 Claude", prominent: true) {
                         if let url = AgentConnect.appURL(AgentConnect.claudeBundleID) {
                             NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
                         }
@@ -101,7 +101,7 @@ struct MagicPopover: View {
             // Laid out like the AI tabs, with ideas Local can do.
             VStack(alignment: .leading, spacing: 0) {
                 HStack {
-                    Text(hasEdit ? "What should change?" : "What should it make?")
+                    Text(hasEdit ? "想修改哪里？" : "想剪什么内容？")
                         .font(EditorTypeface.ui(size: 13, weight: .semibold))
                         .foregroundStyle(Theme.text)
                     Spacer()
@@ -119,8 +119,8 @@ struct MagicPopover: View {
                     // Apple's on-device model reads the request into settings Local follows.
                     PromptBox(model: model, text: $ai.prompt,
                               placeholder: hasEdit
-                                ? "Describe what to change (length, pace, look, music, vertical), or leave this empty to improve the edit."
-                                : "Describe the video you want (length, pace, look, music, vertical), or leave this empty for the best cut.",
+                                ? "输入想调整的时长、节奏、色调、配乐或画面比例，也可留空自动调整。"
+                                : "描述想要的时长、节奏、色调或配乐，也可留空自动剪辑。",
                               submit: goLocal)
                         .padding(.bottom, 11)
                 } else if let why = LocalBrain.unavailableReason {
@@ -140,11 +140,11 @@ struct MagicPopover: View {
                             }
                             .foregroundStyle(Theme.textDim)
                             .padding(.leading, 2)
-                            PlanNote(text: "On this Mac")
+                            PlanNote(text: "在本机运行")
                         }
                     }
                     Spacer()
-                    PillButton(title: "Make it", prominent: true, action: goLocal)
+                    PillButton(title: "开始剪辑", prominent: true, action: goLocal)
                         // Return in the box sends (it's the box's, so the @ list can use it).
                 }
             }
@@ -225,7 +225,7 @@ private struct AITab: View {
                         .frame(width: 15, height: 15)
                         .offset(y: -1.5)
                 }
-                Text(tab.name).font(EditorTypeface.ui(size: 11.5, weight: .semibold))
+                Text(NSLocalizedString(tab.name, comment: "")).font(EditorTypeface.ui(size: 11.5, weight: .semibold))
             }
             .foregroundStyle(on || hovering ? Theme.text : Theme.textDim)
             .frame(maxWidth: .infinity)
@@ -275,7 +275,7 @@ private struct Centered<Buttons: View>: View {
     var body: some View {
         VStack(spacing: 0) {
             logo.padding(.bottom, 9)
-            Text(title)
+            Text(NSLocalizedString(title, comment: ""))
                 .font(EditorTypeface.ui(size: 13, weight: .semibold))
                 .foregroundStyle(Theme.text)
                 .padding(.bottom, 4)
@@ -305,52 +305,52 @@ private struct PromptForm: View {
     let go: () -> Void
 
     private static let make: [Idea] = [
-        ("Story", "book",
+        ("故事剪辑", "book",
          "Make the best story you can from this footage: a clear beginning, middle and end, the strongest moments where they land hardest, and shots left to breathe where it matters."),
-        ("Highlight reel", "sparkles",
+        ("精彩集锦", "sparkles",
          "Make a 30 to 60 second highlight reel of the best moments, cut to the beat of the music, opening on the strongest shot and ending on a bar."),
-        ("Timelapse", "timer",
+        ("延时摄影", "timer",
          "Make a timelapse over the music: speed the footage up, cut out the dead space where nothing changes, keep the moments where something happens, and end on the strongest shot."),
-        ("Vlog", "person.wave.2",
+        ("生活记录", "person.wave.2",
          "Make an engaging vlog, up to 8 minutes: hook in the first few seconds, keep the parts where someone is talking or something happens, cut pauses, retakes and repeats, and add short titles to mark each part."),
-        ("Vertical reel", "iphone",
+        ("竖屏短片", "iphone",
          "Make a fast, punchy 15 to 30 second vertical video for Reels and TikTok: 1080 by 1920, a hook in the first second, quick cuts on the beat."),
     ]
 
     private static let improve: [Idea] = [
-        ("Tighten it", "scissors",
+        ("精简内容", "scissors",
          "Make this shorter so people keep watching: open on the strongest moment, cut the slow starts and ends of shots, and drop weak or repeated shots."),
-        ("Cut to the beat", "metronome",
+        ("节奏卡点", "metronome",
          "Recut this to the beat of the music: cuts on beats, the biggest moments on bar starts, and end on a bar."),
-        ("Smooth it out", "wind",
+        ("平滑衔接", "wind",
          "Smooth this out: fix jumpy cuts, add a dissolve only where the scene changes, even out the sound, and fade in and out."),
-        ("One look", "camera.filters",
+        ("统一色调", "camera.filters",
          "Give it one consistent look: the same warm film grade on every shot, matched in brightness so it feels like one film."),
     ]
 
     private static let sound: [Idea] = [
-        ("Find music", "magnifyingglass",
+        ("查找配乐", "magnifyingglass",
          "Find music that suits this video and add it to the timeline. Make sure the music is royalty free and does not require attribution."),
-        ("Music and levels", "music.note",
+        ("配乐与音量", "music.note",
          "Pick the best music in my Media for this edit, cut so the music and pictures land together, keep voices clear over it, and fade in and out."),
     ]
 
     private var placeholder: String {
         hasEdit
-            ? "Describe what to change, or leave this empty and \(kind.name) will make the best video it can from your Media."
-            : "Describe the video you want, or leave this empty and \(kind.name) will make the best video it can from the clips and music in your Media."
+            ? "输入想修改的地方，或留空让 \(kind.name) 根据素材自动剪辑。"
+            : "描述想要的视频，或留空让 \(kind.name) 根据视频和音乐自动剪辑。"
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
-                Text(hasEdit ? "What should change?" : "What should it make?")
+                Text(hasEdit ? "想修改哪里？" : "想剪什么内容？")
                     .font(EditorTypeface.ui(size: 13, weight: .semibold))
                     .foregroundStyle(Theme.text)
                 Spacer()
                 // Ideas fill the box, to send as they are or change first.
                 HStack(spacing: 5) {
-                    IdeasMenu(sections: (hasEdit ? [("Improve", Self.improve)] : []) + [("Create", Self.make), ("Sound", Self.sound)],
+                    IdeasMenu(sections: (hasEdit ? [("优化", Self.improve)] : []) + [("创作", Self.make), ("声音", Self.sound)],
                               use: use)
                     HistoryMenu(model: model, use: use)
                 }
@@ -365,10 +365,10 @@ private struct PromptForm: View {
                         ModelChip(ai: ai, kind: kind, manage: manage)
                         EffortChip(ai: ai, kind: kind)
                     }
-                    PlanNote(text: "Uses your \(kind.name) plan")
+                    PlanNote(text: "使用你的 \(kind.name) 订阅")
                 }
                 Spacer()
-                PillButton(title: "Make it", prominent: true, action: go)
+                PillButton(title: "开始剪辑", prominent: true, action: go)
                     // Return in the box sends (it's the box's, so the @ list can use it).
             }
         }
@@ -386,23 +386,23 @@ private typealias Idea = (name: String, symbol: String, prompt: String)
 /// sound effects, levels), said the short way its reader understands best.
 private enum LocalIdeas {
     static let improve: [Idea] = [
-        ("Tighten it", "scissors", "Make it shorter and faster."),
-        ("Cut to the beat", "metronome", "Cut it to the beat of the music."),
-        ("One look", "camera.filters", "Give every shot the Film print look."),
-        ("Clean it up", "sparkles", "Take out repeats and weak shots, and trim long shots."),
+        ("精简内容", "scissors", "Make it shorter and faster."),
+        ("节奏卡点", "metronome", "Cut it to the beat of the music."),
+        ("统一色调", "camera.filters", "Give every shot the Film print look."),
+        ("去除冗余", "sparkles", "Take out repeats and weak shots, and trim long shots."),
     ]
     static let make: [Idea] = [
-        ("Quick cut", "wand.and.stars", "Make a new quick cut of the best moments, to the beat."),
-        ("30-second highlight", "star", "Make a fast 30 second highlight cut to the beat."),
-        ("Vertical reel", "iphone", "Make a 20 second vertical video, fast."),
-        ("Timelapse", "timer", "Speed every shot up 8x, over the music."),
-        ("Slow and calm", "tortoise", "Make a calm 60 second cut."),
+        ("快速剪辑", "wand.and.stars", "Make a new quick cut of the best moments, to the beat."),
+        ("三十秒集锦", "star", "Make a fast 30 second highlight cut to the beat."),
+        ("竖屏短片", "iphone", "Make a 20 second vertical video, fast."),
+        ("延时摄影", "timer", "Speed every shot up 8x, over the music."),
+        ("舒缓节奏", "tortoise", "Make a calm 60 second cut."),
     ]
     static let sound: [Idea] = [
-        ("Even out levels", "slider.horizontal.3", "Make all audio clips the same output level."),
+        ("均衡音量", "slider.horizontal.3", "Make all audio clips the same output level."),
     ]
     static func sections(hasEdit: Bool) -> [(String, [Idea])] {
-        (hasEdit ? [("Improve", improve)] : []) + [("Create", make), ("Sound", sound)]
+        (hasEdit ? [("优化", improve)] : []) + [("创作", make), ("声音", sound)]
     }
 }
 
@@ -417,7 +417,7 @@ private struct IdeasMenu: View {
             .buttonStyle(.plain)
             .fixedSize()
             .background(AnchorView(anchor: anchor))
-            .help("Ideas")
+            .help("剪辑灵感")
     }
 
     /// Made by hand like History's, so the two open in exactly the same place.
@@ -451,7 +451,7 @@ private struct HistoryMenu: View {
             .buttonStyle(.plain)
             .fixedSize()
             .background(AnchorView(anchor: anchor))
-            .help("History")
+            .help("历史记录")
             .onAppear {
                 // `--magic-history-menu` (testing): opens the menu by itself.
                 if CommandLine.arguments.contains("--magic-history-menu") {
@@ -463,10 +463,10 @@ private struct HistoryMenu: View {
     private func open() {
         let menu = NSMenu()
         menu.autoenablesItems = false
-        menu.addItem(NSMenuItem.sectionHeader(title: "History"))
+        menu.addItem(NSMenuItem.sectionHeader(title: "历史记录"))
         let entries = model.magicHistory
         if entries.isEmpty {
-            menu.addItem(ActionItem("Prompts you send show up here.", enabled: false) {})
+            menu.addItem(ActionItem("发送过的剪辑要求会显示在这里。", enabled: false) {})
         }
         if !entries.isEmpty {
             // In a list of its own that scrolls past the latest few (a menu can't be given a height).
@@ -580,7 +580,7 @@ private struct PromptBox: View {
 
     static let baseHeight = 66.0
     static let maxHeight = baseHeight * 3
-    private static let font = Font.system(size: 12.5)
+    private static let font = EditorTypeface.ui(size: 12.5)
 
     private var height: Double { min(Self.maxHeight, max(Self.baseHeight, textHeight)) }
     private var options: [MentionOption] { query.map { MentionOption.list(for: $0, model: model) } ?? [] }
@@ -633,7 +633,7 @@ private struct PromptBox: View {
     private var box: some View {
         ZStack(alignment: .topLeading) {
             if text.isEmpty {
-                Text(placeholder)
+                Text(NSLocalizedString(placeholder, comment: ""))
                     .font(Self.font)
                     .foregroundStyle(Theme.textFaint)
                     .padding(.horizontal, 10)
@@ -837,7 +837,7 @@ private struct MentionOption: Identifiable {
         // people find out it exists.
         var pointers: [MentionOption] = [selected > 0
             ? MentionOption(id: "selected", name: "selected", detail: "\(selected) clip\(selected == 1 ? "" : "s")")
-            : MentionOption(id: "selected", name: "selected", detail: "Select clips first", enabled: false)]
+            : MentionOption(id: "selected", name: "selected", detail: "请先选择片段", enabled: false)]
         pointers.append(MentionOption(id: "playhead", name: "playhead", detail: clock(model.playhead)))
         if let r = p.playRange {
             pointers.append(MentionOption(id: "in-out", name: "in-out", detail: "\(clock(r.start)) to \(clock(r.end))"))
@@ -930,7 +930,7 @@ private struct ChipLabel: View {
     var body: some View {
         HStack(spacing: 4) {
             if let symbol { Image(systemName: symbol).font(.system(size: 10, weight: .semibold)) }
-            Text(title).font(EditorTypeface.ui(size: 11, weight: .medium))
+            Text(NSLocalizedString(title, comment: "")).font(EditorTypeface.ui(size: 11, weight: .medium))
             Image(systemName: "chevron.down").font(.system(size: 8, weight: .bold)).opacity(0.7)
         }
         .foregroundStyle(Theme.chip)
@@ -969,7 +969,7 @@ private struct ModelChip: View {
         .buttonStyle(.plain)
         .menuIndicator(.hidden)
         .fixedSize()
-        .help("Which \(kind.name) model makes the edit")
+        .help("选择用于剪辑的 \(kind.name) 模型")
     }
 }
 
@@ -996,7 +996,7 @@ private struct EffortChip: View {
         .buttonStyle(.plain)
         .menuIndicator(.hidden)
         .fixedSize()
-        .help("How hard \(kind.name) thinks: higher is slower and uses more of your plan")
+        .help("选择思考强度。强度越高，耗时和用量越多。")
     }
 }
 
@@ -1023,7 +1023,7 @@ struct MagicNoteView: View {
                 }
             }
             // AIs write links in Markdown ([CC0](https://…)): shown as links you can click.
-            Text((try? AttributedString(markdown: note.text.isEmpty ? "Done." : note.text,
+            Text((try? AttributedString(markdown: note.text.isEmpty ? "已完成。" : note.text,
                                         options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))
                  ?? AttributedString(note.text))
                 .tint(Color(hex: 0x8AB4FF))
@@ -1092,20 +1092,20 @@ enum LocalMagic {
             let started = Date()
             return MagicShow.start(model: model, fromMouse: false) { said, changed in
                 if CommandLine.arguments.contains("--magic-local") { logTitles(model) }
-                note(said, changed: changed, detail: ["On this Mac", "\(Int(Date().timeIntervalSince(started).rounded()))s"])
+                note(said, changed: changed, detail: ["在本机运行", "\(Int(Date().timeIntervalSince(started).rounded()))s"])
             }
         }
         let state = MagicState.shared
         guard !state.busy, !MagicShow.isRunning else { return }
         state.busy = true
-        state.status = "Reading your request"
+        state.status = "正在读取剪辑要求"
         // The thinking show (Looking) while Apple's model reads it.
         MagicThinking.begin(model: model, name: "Local", color: NSColor(white: 0.95, alpha: 1))
         let run = MagicShow.runID
         Task {
             // Pauses in the talking: from what's said (heard on this Mac), not from Apple's reading of the request.
             if LocalSpeech.asks(request) {
-                state.status = "Listening"
+                state.status = "正在识别语音"
                 let p = model.project
                 let found = MagicMention.find(in: typed, media: p.assets, clips: MagicMention.clipLabels(p))
                 var only = Set(found.compactMap { m -> UUID? in if case .clip(let id) = m.mention { return id } else { return nil } })
@@ -1117,7 +1117,7 @@ enum LocalMagic {
                 }
                 state.busy = false
                 state.status = nil
-                let outcome = LocalSpeech.plan(project: model.project, only: only.isEmpty ? nil : only) { model.media.transcript($0) }
+                let outcome = LocalSpeech.plan(project: model.project, only: only.isEmpty ? nil : only, removeFillers: LocalSpeech.asksForFillers(request)) { model.media.transcript($0) }
                 if CommandLine.arguments.contains("--magic-local") {
                     FileHandle.standardError.write("MAGIC LOCAL speech: \(outcome.said) (\(outcome.plan?.tasks.count ?? 0) edits)\n".data(using: .utf8)!)
                 }
@@ -1139,7 +1139,7 @@ enum LocalMagic {
             let parts = LocalCombined.parts(request, project: model.project)
             if parts.count > 1 {
                 let outcome = await LocalCombined.plan(parts, request: request, typed: typed, pointers: pointers, model: model) {
-                    state.status = "Listening"
+                    state.status = "正在识别语音"
                 }
                 guard run == MagicShow.runID else { return }
                 state.busy = false
@@ -1154,7 +1154,7 @@ enum LocalMagic {
             if LocalCaptions.asks(request, project: model.project) {
                 let p = model.project
                 if !LocalCaptions.removes(request) {
-                    state.status = "Listening"
+                    state.status = "正在识别语音"
                     for c in p.clips where LocalCaptions.targets(pointers: pointers, project: p).contains(c.id) {
                         if let id = c.assetID, let url = model.media.soundURL(id) { _ = await Transcripts.shared.ready(url, limit: 60) }
                         guard run == MagicShow.runID else { return }
@@ -1270,7 +1270,7 @@ enum LocalMagic {
                 state.status = nil
                 MagicThinking.current?.end()
                 let a = EditroomAlert()
-                a.messageText = "Local couldn't read that"
+                a.messageText = "本机未能理解这条剪辑要求"
                 a.informativeText = (error as? LocalBrain.Failure)?.message ?? error.localizedDescription
                 a.runModal()
                 return
@@ -1287,7 +1287,7 @@ enum LocalMagic {
                 }
                 guard let plan = pointedEdit.plan, !plan.tasks.isEmpty else {
                     MagicThinking.current?.end()
-                    MagicAgent.shared.note = MagicAgent.Note(agent: nil, text: pointedEdit.said, changed: false, detail: "On this Mac")
+                    MagicAgent.shared.note = MagicAgent.Note(agent: nil, text: pointedEdit.said, changed: false, detail: "在本机运行")
                     return
                 }
                 let started = Date()
@@ -1305,11 +1305,11 @@ enum LocalMagic {
                     if CommandLine.arguments.contains("--magic-local") {
                         FileHandle.standardError.write("MAGIC LOCAL said: \(pointedEdit.said)\n".data(using: .utf8)!)
                     }
-                    note(pointedEdit.said, changed: true, detail: ["On this Mac", "\(Int(Date().timeIntervalSince(started).rounded()))s"])
+                    note(pointedEdit.said, changed: true, detail: ["在本机运行", "\(Int(Date().timeIntervalSince(started).rounded()))s"])
                 }
                 if !played {
                     model.mutate { q in for task in plan.tasks { task.edit.apply(&q, 1) } }
-                    note(pointedEdit.said, changed: true, detail: ["On this Mac"])
+                    note(pointedEdit.said, changed: true, detail: ["在本机运行"])
                 }
                 return
             }
@@ -1325,7 +1325,7 @@ enum LocalMagic {
                     Local can't do \(what). It can change the length, the pace, the look, the music, the frame shape \
                     (vertical, square), and which files to use or take out, by name. For anything that needs \
                     understanding what's in your shots, use Claude or ChatGPT.
-                    """, changed: false, detail: "On this Mac")
+                    """, changed: false, detail: "在本机运行")
                 if CommandLine.arguments.contains("--magic-local") {
                     FileHandle.standardError.write("MAGIC LOCAL said: (nothing done) \(what)\n".data(using: .utf8)!)
                 }
@@ -1338,7 +1338,7 @@ enum LocalMagic {
                 Task { @MainActor in
                     var said = said
                     if captions, changed {
-                        state.status = "Listening"
+                        state.status = "正在识别语音"
                         said += (said.isEmpty ? "" : " ") + (await LocalCaptions.addToCut(model: model))
                         state.status = nil
                     }
@@ -1347,7 +1347,7 @@ enum LocalMagic {
                         logTitles(model)
                         FileHandle.standardError.write("MAGIC LOCAL captions \(model.captionBlocks.count)\n".data(using: .utf8)!)
                     }
-                    note(said, changed: changed, detail: ["On this Mac", "\(Int(Date().timeIntervalSince(started).rounded()))s"])
+                    note(said, changed: changed, detail: ["在本机运行", "\(Int(Date().timeIntervalSince(started).rounded()))s"])
                 }
             }
         }
@@ -1358,7 +1358,7 @@ enum LocalMagic {
     private static func perform(_ outcome: LocalPointed.Outcome, model: EditorModel, run: Int) async {
         guard let plan = outcome.plan, !plan.tasks.isEmpty else {
             MagicThinking.current?.end()
-            MagicAgent.shared.note = MagicAgent.Note(agent: nil, text: outcome.said, changed: false, detail: "On this Mac")
+            MagicAgent.shared.note = MagicAgent.Note(agent: nil, text: outcome.said, changed: false, detail: "在本机运行")
             return
         }
         let started = Date()
@@ -1377,11 +1377,11 @@ enum LocalMagic {
                 FileHandle.standardError.write("MAGIC LOCAL said: \(outcome.said)\n".data(using: .utf8)!)
                 logTitles(model)
             }
-            note(outcome.said, changed: true, detail: ["On this Mac", "\(Int(Date().timeIntervalSince(started).rounded()))s"])
+            note(outcome.said, changed: true, detail: ["在本机运行", "\(Int(Date().timeIntervalSince(started).rounded()))s"])
         }
         if !played {
             model.mutate { q in for task in plan.tasks { task.edit.apply(&q, 1) } }
-            note(outcome.said, changed: true, detail: ["On this Mac"])
+            note(outcome.said, changed: true, detail: ["在本机运行"])
         }
     }
 
@@ -1452,7 +1452,7 @@ private final class HistoryRow: NSView {
     init(entry: MagicHistory.Entry, width: CGFloat, pick: @escaping (String) -> Void) {
         self.entry = entry
         self.pick = pick
-        let font = NSFont.menuFont(ofSize: 0)
+        let font = EditorTypeface.font(ofSize: NSFont.systemFontSize)
         text.stringValue = HistoryMenu.wrapped(entry.text)
         text.font = font
         text.maximumNumberOfLines = 2

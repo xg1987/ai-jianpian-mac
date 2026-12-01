@@ -208,7 +208,7 @@ enum Theme {
     static var scheme: ColorScheme { current.isLight ? .light : .dark }
 
     static func mono(_ size: CGFloat, _ weight: Font.Weight = .medium) -> Font {
-        .system(size: size, weight: weight, design: .monospaced)
+        EditorTypeface.ui(size: size, weight: weight).monospacedDigit()
     }
 }
 

@@ -79,7 +79,7 @@ enum CompositionBuilder {
     /// each track's sound itself (AudioStream), at once.
     static func build(project: Project, media: MediaStore, renderSize: CGSize,
                       includeVideo: Bool = true, includeAudio: Bool = true, reframe: CGPoint? = nil,
-                      keepAllTracks: Bool = false, upscale: Bool = false) -> BuiltTimeline? {
+                      keepAllTracks: Bool = false, upscale: Bool = false, whiteMatte: Bool = false) -> BuiltTimeline? {
         // The sequence is laid out on `canvas`, then `offset` picks the output's window from it.
         var canvas = renderSize
         var offset = CGPoint.zero
@@ -94,6 +94,16 @@ enum CompositionBuilder {
                 offset = CGPoint(x: ox, y: canvas.height - renderSize.height - top)
             }
         }
+        let fullCanvas = canvas
+        let plate: CIImage?
+        if !includeVideo {
+            plate = nil
+        } else if let cover = project.firstFrameCover {
+            plate = cover.classroomPlate.flatMap { CIImage(data: $0) }
+        } else {
+            plate = project.classroomBackground == true ? ClassroomLayout.blankPlate : nil
+        }
+        if plate != nil { canvas = ClassroomLayout.window(fullCanvas).size }
         let total = project.duration
         guard total > 0 else { return nil }
         let comp = AVMutableComposition()
@@ -385,12 +395,12 @@ enum CompositionBuilder {
         if includeVideo, let track = project.captions, !track.hidden {
             captions = CaptionRenderer.layers(CaptionLayout.blocks(project) { media.transcript($0.id) }, style: track.style)
         }
-        let fullInstruction = TimelineInstruction(timeRange: range, layers: layers, trackIDs: requiredTracks, canvas: canvas, offset: offset,
-                                                  captions: captions, upscale: upscale && !hdr, hdr: hdr)
+        let fullInstruction = TimelineInstruction(timeRange: range, layers: layers, trackIDs: requiredTracks, canvas: fullCanvas, offset: offset,
+                                                  classroomPlate: plate, whiteMatte: whiteMatte || plate != nil, captions: captions, cover: includeVideo ? project.firstFrameCover.flatMap { CIImage(data: $0.picture) } : nil, coverEnd: frameDuration(fps: project.fps).seconds, upscale: upscale && !hdr, hdr: hdr)
         // Split instructions by active composition tracks when multiple tracks exist, so AVFoundation only
         // decodes tracks visible at the current time instead of keeping every track's decoder running.
         vc.instructions = Self.buildInstructions(range: range, layers: layers, requiredTracks: requiredTracks,
-                                                 canvas: canvas, offset: offset, captions: captions,
+                                                 canvas: fullCanvas, offset: offset, captions: captions,
                                                  upscale: upscale && !hdr, hdr: hdr, fallback: fullInstruction)
 
         var mix: AVMutableAudioMix?
@@ -448,7 +458,7 @@ enum CompositionBuilder {
             let subCaptions = captions.filter { $0.end > aSec - 1e-3 && $0.start < bSec + 1e-3 }
             return TimelineInstruction(timeRange: CMTimeRange(start: s.start, end: s.end), layers: subLayers,
                                        trackIDs: s.tracks, canvas: canvas, offset: offset,
-                                       captions: subCaptions, upscale: upscale, hdr: hdr)
+                                       classroomPlate: fallback.classroomPlate, whiteMatte: fallback.whiteMatte, captions: subCaptions, cover: fallback.cover, coverEnd: fallback.coverEnd, upscale: upscale, hdr: hdr)
         }
     }
 
@@ -573,7 +583,7 @@ enum TextRenderer {
             if let f = manager.font(withFamily: style.fontName, traits: style.bold ? .boldFontMask : [], weight: 5, size: size) { return f }
             if let f = NSFont(name: style.fontName, size: size) { return f }
         }
-        return NSFont.systemFont(ofSize: size, weight: style.bold ? .bold : .regular)
+        return EditorTypeface.font(ofSize: size, weight: style.bold ? .bold : .regular)
     }
 
     @MainActor

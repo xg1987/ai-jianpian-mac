@@ -33,6 +33,19 @@
 			</array>
 		</dict>
 	</array>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+	</dict>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>在你点击开始录音时，录制配音并加入时间线。</string>
+	<key>SUEnableAutomaticChecks</key>
+	<true/>
+	<key>SUFeedURL</key>
+	<string>http://127.0.0.1/appcast.xml</string>
+	<key>SUPublicEDKey</key>
+	<string>YZ6TVzHmj3nUS9KOcD92Yr4MeJCwdRH2K0+hIl6qqPI=</string>
 	<key>UTImportedTypeDeclarations</key>
 	<array>
 		<dict>

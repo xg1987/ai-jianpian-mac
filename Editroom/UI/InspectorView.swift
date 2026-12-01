@@ -3,8 +3,6 @@ import AppKit
 import UniformTypeIdentifiers
 
 struct InspectorView: View {
-    static let width: CGFloat = 320
-
     @ObservedObject var model: EditorModel
     /// For saying when the speech language can't be heard (the captions section).
     @ObservedObject private var transcripts = Transcripts.shared
@@ -41,7 +39,7 @@ struct InspectorView: View {
                     .foregroundStyle(Theme.text)
                     .lineLimit(1)
                 Spacer()
-                // Add effect: one video, photo or solid picked.
+                // 添加效果: one video, photo or solid picked.
                 // + and ⋯ together, close like a small toolbar.
                 HStack(spacing: 2) {
                     let visual = clips.filter { $0.kind != .audio }, sound = clips.filter { $0.kind == .audio }
@@ -96,13 +94,13 @@ struct InspectorView: View {
     private func title(_ clips: [Clip]) -> String {
         if clips.isEmpty, showsCaptions {
             let n = model.captionSelection.count
-            return n > 1 ? "\(n) captions" : n == 1 ? "Caption" : "Captions"
+            return n > 1 ? "\(n) 条字幕" : n == 1 ? "字幕" : "字幕轨"
         }
-        if clips.isEmpty { return "Sequence" }
+        if clips.isEmpty { return "工程参数" }
         let groups = Set(clips.map { $0.linkID ?? $0.id })
         if groups.count == 1, let c = primary(clips) { return model.project.name(of: c) }
         // A video and its own sound are one clip.
-        return "\(groups.count) clips"
+        return "\(groups.count) 个片段"
     }
 
     private func headerSymbol(_ clips: [Clip]) -> String {
@@ -171,7 +169,7 @@ struct InspectorView: View {
             RowIconView(icon: .symbol(icon))
                 .foregroundStyle(on == false ? Theme.textFaint : Theme.textDim)
                 .frame(width: 18)
-            Text(label)
+            Text(NSLocalizedString(label, comment: ""))
                 .font(EditorTypeface.ui(size: 11.5))
                 .foregroundStyle(on == false ? Theme.textFaint : Theme.text)
             // Highlight and outline: an eye right after the name, to show or hide them (as Grade's beside its title).
@@ -236,7 +234,7 @@ struct InspectorView: View {
     }
 
     static func fpsLabel(_ fps: Double) -> String {
-        (abs(fps - fps.rounded()) < 0.001 ? String(Int(fps)) : String(format: "%.2f", fps)) + " fps"
+        (abs(fps - fps.rounded()) < 0.001 ? String(Int(fps)) : String(format: "%.2f", fps)) + " 帧/秒"
     }
 
     // MARK: Clips
@@ -736,8 +734,8 @@ struct InspectorView: View {
                          t.clampOffsets()
                      } },
                      inside: AnyView(RampButton(on: clips.allSatisfy { $0.transform?.zoom != nil },
-                                                help: clips.allSatisfy({ $0.transform?.zoom != nil }) ? "Remove the zoom"
-                                                    : "Zoom: move between the full frame and this scale over the clip") {
+                                                help: clips.allSatisfy({ $0.transform?.zoom != nil }) ? "移除缩放关键帧"
+                                                    : "添加缩放关键帧") {
                          model.toggleZoom(clips.map(\.id))
                      }))
             // The first zooming clip's graph; with several picked, a change goes to each of them at the same points in
@@ -790,8 +788,8 @@ struct InspectorView: View {
                          t.x = t.clampedAxis(raw)
                      } },
                      inside: AnyView(RampButton(on: xOn,
-                                                help: xOn ? "Remove the X animation"
-                                                    : "Animate X: pan across the frame over the clip") {
+                                                help: xOn ? "移除水平移动关键帧"
+                                                    : "添加水平移动关键帧") {
                          model.toggleAxisMove(.x, clips.map(\.id))
                      }))
             if let c = clips.first(where: { $0.transform?.xMove != nil }), let xMove = c.transform?.xMove {
@@ -841,8 +839,8 @@ struct InspectorView: View {
                          t.y = t.clampedAxis(raw)
                      } },
                      inside: AnyView(RampButton(on: yOn,
-                                                help: yOn ? "Remove the Y animation"
-                                                    : "Animate Y: tilt across the frame over the clip") {
+                                                help: yOn ? "移除垂直移动关键帧"
+                                                    : "添加垂直移动关键帧") {
                          model.toggleAxisMove(.y, clips.map(\.id))
                      }))
             if let c = clips.first(where: { $0.transform?.yMove != nil }), let yMove = c.transform?.yMove {
@@ -923,7 +921,7 @@ struct InspectorView: View {
                 .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(Theme.textDim)
                 .frame(width: 18)
-            Text(label)
+            Text(NSLocalizedString(label, comment: ""))
                 .font(EditorTypeface.ui(size: 11.5))
                 .foregroundStyle(Theme.text)
                 .frame(width: 52, alignment: .leading)
@@ -931,7 +929,7 @@ struct InspectorView: View {
                 Button("None") { model.setTransitions(into: ids) { $0 = nil } }
                 Divider()
                 ForEach(TransitionKind.allCases, id: \.self) { kind in
-                    Button(kind.label) {
+                    Button(NSLocalizedString(kind.label, comment: "转场名称")) {
                         // The first's length for all, or each keeps its own if it has one.
                         let length = t?.duration
                         model.setTransitions(into: ids) { tr in
@@ -968,14 +966,14 @@ struct InspectorView: View {
                 return got < d - 0.01
             }.count : 0
             if short > 0 {
-                Text("\(short) of these \(short == 1 ? "is" : "are") shorter: no more media beyond the cut.")
+                Text(String.localizedStringWithFormat(NSLocalizedString("%ld transitions shortened: no more media beyond the cut.", comment: ""), short))
                     .font(EditorTypeface.ui(size: 10))
                     .foregroundStyle(Theme.textFaint)
                     .padding(.leading, 26)
             }
             if cuts.count == 1, actual < t.duration - 0.01 {
-                Text(actual > 0 ? String(format: "Shortened to %.2fs: no more media beyond the cut.", actual)
-                                : "Needs media beyond the cut to blend; try Dip to Black.")
+                Text(actual > 0 ? String.localizedStringWithFormat(NSLocalizedString("Shortened to %.2fs: no more media beyond the cut.", comment: ""), actual)
+                                : NSLocalizedString("Needs media beyond the cut to blend; try Dip to Black.", comment: ""))
                     .font(EditorTypeface.ui(size: 10))
                     .foregroundStyle(Theme.textFaint)
                     .padding(.leading, 26)
@@ -1248,7 +1246,7 @@ struct InspectorView: View {
             RowIconView(icon: .symbol(icon))
                 .foregroundStyle(Theme.textDim)
                 .frame(width: 18)
-            Text(label)
+            Text(NSLocalizedString(label, comment: ""))
                 .font(EditorTypeface.ui(size: 11.5))
                 .foregroundStyle(Theme.text)
             Spacer(minLength: 8)
@@ -1262,7 +1260,7 @@ struct InspectorView: View {
             RowIconView(icon: .symbol(icon))
                 .foregroundStyle(dim ? Theme.textFaint : Theme.textDim)
                 .frame(width: 18)
-            Text(label)
+            Text(NSLocalizedString(label, comment: ""))
                 .font(EditorTypeface.ui(size: 11.5))
                 .foregroundStyle(dim ? Theme.textFaint : Theme.text)
             Spacer()
@@ -1394,7 +1392,6 @@ private struct InspectorSection<Content: View>: View {
     // Plain state (saved to defaults by hand) so opening and closing can animate.
     @State private var collapsed: Bool
     private let key: String
-    @State private var hovering = false
     /// The pointer is over the section (its header or what's in it): its ⋯ shows.
     @State private var inside = false
 
@@ -1420,9 +1417,8 @@ private struct InspectorSection<Content: View>: View {
                             .font(.system(size: 7.5, weight: .bold))
                             .rotationEffect(.degrees(collapsed ? 0 : 90))
                             .frame(width: 8)
-                        Text(title.uppercased())
-                            .font(Theme.label())
-                            .kerning(1.6)
+                        Text(NSLocalizedString(title, comment: ""))
+                            .font(EditorTypeface.ui(size: 13, weight: .semibold))
                             // Always whole, however much the eye and the rest of the row take.
                             .fixedSize()
                         if let status { status }
@@ -1431,17 +1427,15 @@ private struct InspectorSection<Content: View>: View {
                         }
                         if accessory == nil { Spacer(minLength: 0) }
                     }
-                    .foregroundStyle(hovering ? Theme.textDim : Theme.textFaint)
-                    .frame(height: 16)
+                    .foregroundStyle(Theme.text)
+                    .frame(minHeight: 20)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .onHover { hovering = $0 }
-                .animation(.easeOut(duration: 0.12), value: hovering)
                 if let accessory {
                     accessory
                     // The rest of the row still folds and unfolds the section.
-                    Color.clear.frame(height: 16).contentShape(Rectangle()).onTapGesture { toggle() }
+                    Color.clear.frame(minHeight: 20).contentShape(Rectangle()).onTapGesture { toggle() }
                 }
                 if let menu, !menu.isEmpty {
                     if accessory == nil { Spacer(minLength: 0) }
@@ -1513,7 +1507,7 @@ private struct TextLink: View {
 
     var body: some View {
         Button(action: action) {
-            Text(title)
+            Text(NSLocalizedString(title, comment: ""))
                 .font(EditorTypeface.ui(size: 11.5, weight: .medium))
                 .foregroundStyle(hovering ? Theme.accent : Theme.textDim)
                 .contentShape(Rectangle())
@@ -1638,7 +1632,7 @@ private struct ParamRow: View {
             RowIconView(icon: icon)
                 .foregroundStyle(Theme.textDim)
                 .frame(width: 18)
-            Text(label)
+            Text(NSLocalizedString(label, comment: ""))
                 .font(EditorTypeface.ui(size: 11.5))
                 .foregroundStyle(Theme.text)
                 .frame(width: labelWidth, alignment: .leading)
@@ -1769,7 +1763,7 @@ struct CurveMenu: View {
             attachment.image = glyph(curve, rising: rising, color: .labelColor)
             attachment.bounds = CGRect(x: 0, y: -2, width: 22, height: 13)
             let title = NSMutableAttributedString(attachment: attachment)
-            title.append(NSAttributedString(string: "   " + curve.label, attributes: [.font: NSFont.menuFont(ofSize: 0)]))
+            title.append(NSAttributedString(string: "   " + curve.label, attributes: [.font: EditorTypeface.font(ofSize: NSFont.systemFontSize)]))
             item.attributedTitle = title
             if curve == selection { current = item }
             menu.addItem(item)
@@ -2014,11 +2008,11 @@ private struct ClipPropertiesMenu: View {
         .fixedSize()
         .onHover { hovering = $0 }
         .animation(.easeOut(duration: 0.12), value: hovering)
-        .help("Clip properties")
+        .help("片段属性")
     }
 }
 
-/// Add effect: a quiet + at the top right of the Inspector, with what isn't on the clip yet.
+/// 添加效果: a quiet + at the top right of the Inspector, with what isn't on the clip yet.
 private struct AddEffectButton: View {
     var grade: (() -> Void)? = nil
     var hueSaturation: (() -> Void)? = nil
@@ -2063,7 +2057,7 @@ private struct AddEffectButton: View {
             .fixedSize()
             .onHover { hovering = $0 }
             .animation(.easeOut(duration: 0.12), value: hovering)
-            .help("Add effect")
+            .help("添加效果")
         }
     }
 }
@@ -2130,7 +2124,7 @@ private struct Segments: View {
 
         var body: some View {
             Button(action: action) {
-                Text(title)
+                Text(NSLocalizedString(title, comment: ""))
                     .font(EditorTypeface.ui(size: 11, weight: on ? .semibold : .regular))
                     .foregroundStyle(on ? Theme.text : (hovering ? Theme.text : Theme.textDim))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -2159,7 +2153,7 @@ struct MenuField<Content: View>: View {
                 if let symbol {
                     Image(systemName: symbol).font(.system(size: 12, weight: .medium)).foregroundStyle(Theme.accent)
                 }
-                Text(label).font(EditorTypeface.ui(size: 11.5)).foregroundStyle(Theme.text).lineLimit(1).truncationMode(.middle)
+                Text(NSLocalizedString(label, comment: "")).font(EditorTypeface.ui(size: 11.5)).foregroundStyle(Theme.text).lineLimit(1).truncationMode(.middle)
                 Spacer(minLength: 4)
                 Image(systemName: "chevron.down").font(.system(size: 8.5, weight: .bold)).foregroundStyle(Theme.textDim)
             }
@@ -2180,7 +2174,7 @@ struct MenuField<Content: View>: View {
 
 /// Font family chooser: a field showing the current font that opens a searchable list, each name
 /// drawn in its own face. Type to filter; Return picks the first match.
-private struct FontPicker: View {
+struct FontPicker: View {
     let selection: String
     let onPick: (String) -> Void
     @State private var open = false
@@ -2189,7 +2183,7 @@ private struct FontPicker: View {
     var body: some View {
         Button { open = true } label: {
             HStack(spacing: 8) {
-                Text(selection.isEmpty ? "System" : selection)
+                Text(selection.isEmpty ? "系统宋体" : selection)
                     .font(EditorTypeface.ui(size: 11.5))
                     .foregroundStyle(Theme.text)
                     .lineLimit(1)
@@ -2227,7 +2221,7 @@ private struct FontList: View {
         let q = query.trimmingCharacters(in: .whitespaces)
         let all = [""] + Self.families
         guard !q.isEmpty else { return all }
-        return all.filter { ($0.isEmpty ? "System" : $0).localizedCaseInsensitiveContains(q) }
+        return all.filter { ($0.isEmpty ? "系统宋体" : $0).localizedCaseInsensitiveContains(q) }
     }
 
     var body: some View {
@@ -2274,8 +2268,8 @@ private struct FontRow: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: 6) {
-                Text(family.isEmpty ? "System" : family)
-                    .font(family.isEmpty ? .system(size: 14) : .custom(family, size: 14))
+                Text(family.isEmpty ? "系统宋体" : family)
+                    .font(family.isEmpty ? EditorTypeface.ui(size: 14) : .custom(family, size: 14))
                     .foregroundStyle(Theme.text)
                     .lineLimit(1)
                 Spacer(minLength: 0)
@@ -2447,7 +2441,7 @@ private struct ColorWheel: View {
             // quiet. Its own fixed width, wide enough for "-100": the name moves once when it appears, and stays
             // put as the digits change.
             HStack(spacing: 4) {
-                Text(title)
+                Text(NSLocalizedString(title, comment: ""))
                     .font(EditorTypeface.ui(size: 11.5))
                     .foregroundStyle(active || level != 0 ? Theme.text : Theme.textDim)
                 if level != 0 || levelDragging {
@@ -2537,7 +2531,8 @@ private struct RampButton: View {
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
         .animation(.easeOut(duration: 0.12), value: hovering)
-        .help(help ?? (on ? "Remove the speed ramp" : "Speed ramp: ease into and out of the speed"))
+        .accessibilityLabel(help ?? (on ? "移除变速关键帧" : "添加变速关键帧"))
+        .help(help ?? (on ? "移除变速关键帧" : "变速过渡：平滑进入和退出当前速度"))
     }
 }
 
@@ -3566,7 +3561,7 @@ private struct ShapeLabels<M: Hashable>: View {
         HStack(spacing: 1.5) {
             ForEach(options, id: \.0) { value, label, help in
                 Button { pick(value) } label: {
-                    Text(label)
+                    Text(NSLocalizedString(label, comment: ""))
                         .font(EditorTypeface.ui(size: 10, weight: .medium))
                         .foregroundStyle(Theme.text.opacity(picked == value ? 1 : 0.55))
                         .padding(.horizontal, 6)
@@ -3575,7 +3570,7 @@ private struct ShapeLabels<M: Hashable>: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .help(help)
+                .help(NSLocalizedString(help, comment: ""))
             }
         }
         .padding(1.5)

@@ -1,0 +1,62 @@
+#!/usr/bin/env python3
+"""Stage a signed personal release for the Mac app's local update channel."""
+import hashlib
+import os
+from pathlib import Path
+import plistlib
+import subprocess
+import tempfile
+import xml.etree.ElementTree as ET
+
+root = Path(__file__).resolve().parents[1]
+app = root / "build/AI剪片 Mac.app"
+info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
+account = info["CFBundleIdentifier"]
+build = info["CFBundleVersion"]
+if not build.isascii() or not build.isdecimal():
+    raise ValueError("构建号必须是非负整数")
+tools = root / "build/sparkle/bin"
+public = subprocess.check_output([tools / "generate_keys", "--account", account, "-p"], text=True).strip()
+if public != info["SUPublicEDKey"]:
+    raise ValueError("签名公钥与应用不一致")
+subprocess.run(["codesign", "--verify", "--deep", "--strict", app], check=True)
+folder = Path.home() / "Library/Application Support/AIJianpianMac/Updates"
+folder.mkdir(parents=True, exist_ok=True)
+namespace = "http://www.andymatuschak.org/xml-namespaces/sparkle"
+ET.register_namespace("sparkle", namespace)
+version = info["CFBundleShortVersionString"]
+with tempfile.TemporaryDirectory(dir=folder) as work:
+    work = Path(work)
+    archive = folder / f"AIJianpian-{build}.zip"
+    candidate = work / archive.name
+    subprocess.run(["ditto", "-c", "-k", "--keepParent", "--sequesterRsrc", app, candidate], check=True)
+    try:
+        os.link(candidate, archive)
+    except FileExistsError:
+        if hashlib.sha256(candidate.read_bytes()).digest() != hashlib.sha256(archive.read_bytes()).digest():
+            raise SystemExit("此构建号已有不同的归档，请提高构建号")
+    signature = subprocess.check_output([tools / "sign_update", "--account", account, "-p", archive], text=True).strip()
+    subprocess.run([tools / "sign_update", "--account", account, "--verify", archive, signature], check=True)
+    rss = ET.Element("rss", version="2.0")
+    channel = ET.SubElement(rss, "channel")
+    ET.SubElement(channel, "title").text = "AI剪片 Mac"
+    item = ET.SubElement(channel, "item")
+    ET.SubElement(item, "title").text = f"AI剪片 Mac {version}"
+    if version == "0.1.8":
+        ET.SubElement(item, "description").text = "新增智能去水词，可剪掉带时间标记的中文犹豫音。字幕支持课堂常见错字纠正和中文分词断句。两项均在剪辑菜单。"
+    if version == "0.1.9":
+        ET.SubElement(item, "description").text = "剪辑窗口顶部新增素材、音频、文本、字幕、特效、转场六个分类。点击分类即可在左侧操作。"
+    if version == "0.1.10":
+        ET.SubElement(item, "description").text = "封面设计可全屏预览。点“封面标题”打开可拖动的小窗口，边输入边看效果。视频选帧自动隐藏口播字幕，可将金色课堂背景用于全片。"
+    if version == "0.1.11":
+        ET.SubElement(item, "description").text = "新建项目自动使用全片金色课堂背景，后续添加的视频也会沿用。封面标题输入浮窗调整了宽高，方便边输入边看完整画面。"
+    if version == "0.1.12":
+        ET.SubElement(item, "description").text = "本版收录当前课堂剪辑界面、全片金色课堂背景和可移动的封面标题编辑窗。"
+    for key, value in [("version", build), ("shortVersionString", version), ("minimumSystemVersion", info["LSMinimumSystemVersion"])]:
+        ET.SubElement(item, f"{{{namespace}}}{key}").text = value
+    ET.SubElement(item, "enclosure", {"url": archive.name, "length": str(archive.stat().st_size),
+                  "type": "application/octet-stream", f"{{{namespace}}}edSignature": signature})
+    feed = work / "appcast.xml"
+    ET.ElementTree(rss).write(feed, encoding="utf-8", xml_declaration=True)
+    feed.replace(folder / feed.name)
+print(f"本机更新已就绪 {version} ({build})")

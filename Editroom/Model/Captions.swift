@@ -1,15 +1,28 @@
 import Foundation
+import NaturalLanguage
 
 /// The caption track: one per sequence, above the video tracks. Its captions aren't stored; they're read
 /// from what's said in each captioned clip (its file's transcript), so they follow every trim, cut and
 /// move of the clip they come from.
+struct ManualCue: Codable, Hashable, Identifiable {
+    var id = UUID()
+    var start: Double
+    var end: Double
+    var text: String
+}
+
 struct CaptionTrack: Codable, Hashable {
+    var recognition: [UUID: Transcript]?
+    var translations: [UUID: [String: String]]?
+    var manual: [ManualCue]?
+    var refineChinese: Bool?
     var hidden = false
     var style = CaptionStyle()
 }
 
 /// How every caption looks. One style for the whole track.
 struct CaptionStyle: Codable, Hashable {
+    var fontName: String?
     /// Point size relative to a 1080px frame's shorter side.
     var size: Double = 64
     /// Where the captions sit, as a fraction down the frame (their middle).
@@ -29,6 +42,7 @@ struct CaptionStyle: Codable, Hashable {
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let d = CaptionStyle()
+        fontName = try c.decodeIfPresent(String.self, forKey: .fontName)
         size = try c.decodeIfPresent(Double.self, forKey: .size) ?? d.size
         y = try c.decodeIfPresent(Double.self, forKey: .y) ?? d.y
         highlight = try c.decodeIfPresent(Bool.self, forKey: .highlight) ?? d.highlight
@@ -69,14 +83,90 @@ struct CaptionBlock: Hashable, Identifiable {
     var start: Double
     var end: Double
     var words: [Word]
+    var translation: String?
 
-    var text: String { words.map(\.text).joined(separator: " ") }
+    var text: String {
+        var text = ""
+        for w in words {
+            if ChineseCaptions.needsSpace(text, w.text) { text += " " }
+            text += w.text
+        }
+        return text
+    }
 
     /// The words in the file the caption stands for, in order.
     var covered: [Double] {
         var out: [Double] = []
         for w in words { for c in w.covers where out.last != c && !out.contains(c) { out.append(c) } }
         return out
+    }
+}
+
+enum ChineseCaptions {
+    static func isHan(_ c: Character) -> Bool {
+        c.unicodeScalars.contains { (0x3400...0x9FFF).contains($0.value) || (0x20000...0x323AF).contains($0.value) }
+    }
+
+    static func needsSpace(_ left: String, _ right: String) -> Bool {
+        guard let l = left.last, let r = right.first else { return false }
+        return !isHan(l) && !isHan(r) && !"，。！？、；：”）》".contains(r) && !"“（《".contains(l)
+    }
+
+    // Change a character only with its corroborating context; keep every original time.
+    private static let rules: [(NSRegularExpression, String)] = [
+        ("(?<=第几)[则祖](?=[一二三四五六七八九十0-9]+组)", "组"),
+        ("美(?=堂课都)", "每"),
+        ("(?<=[一二三四五六七八九十])左(?=先举.{0,5}[一二三四五六七八九十]组)", "组")
+    ].compactMap { pattern, replacement in
+        (try? NSRegularExpression(pattern: pattern)).map { ($0, replacement) }
+    }
+
+    static func correct(_ words: inout [CaptionBlock.Word], protected: Set<Double>) {
+        let original = words.map(\.text).joined()
+        let text = NSMutableString(string: original)
+        let range = NSRange(location: 0, length: text.length)
+        var changed = false
+        for (regex, replacement) in rules {
+            for m in regex.matches(in: original, range: range) {
+                text.replaceCharacters(in: m.range, with: replacement)
+                changed = true
+            }
+        }
+        guard changed else { return }
+        var offset = 0
+        for i in words.indices {
+            let length = words[i].text.utf16.count
+            if !protected.contains(words[i].source) { words[i].text = text.substring(with: NSRange(location: offset, length: length)) }
+            offset += length
+        }
+    }
+
+    static func boundaries(_ words: [CaptionBlock.Word]) -> Set<Int> {
+        let text = words.map(\.text).joined()
+        let tokenizer = NLTokenizer(unit: .word)
+        tokenizer.string = text
+        tokenizer.setLanguage(.simplifiedChinese)
+        var ends = Set<Int>()
+        tokenizer.enumerateTokens(in: text.startIndex..<text.endIndex) { r, _ in
+            ends.insert(r.upperBound.utf16Offset(in: text))
+            return true
+        }
+        // Keep a spoken quantity and unit together even if the system tokenizer
+        // considers the numeral and the measure word separate dictionary tokens.
+        let noSplit = NSMutableIndexSet()
+        if let quantity = try? NSRegularExpression(pattern: #"(?:[0-9０-９一二两三四五六七八九十百千半]+(?:分钟|秒钟|小时|个|组|天|年|秒|次)|第几组)"#) {
+            for m in quantity.matches(in: text, range: NSRange(location: 0, length: text.utf16.count)) where m.range.length > 1 {
+                noSplit.add(in: NSRange(location: m.range.location + 1, length: m.range.length - 1))
+            }
+        }
+        var offset = 0
+        var allowed = Set<Int>()
+        for i in words.indices.dropLast() {
+            offset += words[i].text.utf16.count
+            guard !noSplit.contains(offset), let next = words[i + 1].text.first, !next.isPunctuation else { continue }
+            if ends.contains(offset) || words[i].text.last?.isPunctuation == true { allowed.insert(i) }
+        }
+        return allowed
     }
 }
 
@@ -113,7 +203,7 @@ extension Project {
     /// left out in a file no captioned clip uses any more go too, so captioning it again starts afresh.
     mutating func removeCaptions(_ ids: Set<UUID>) {
         for i in clips.indices where ids.contains(clips[i].id) { clips[i].captioned = nil }
-        if !clips.contains(where: { $0.captioned == true }) { return removeCaptionTrack() }
+        if !clips.contains(where: { $0.captioned == true }) && captions?.manual?.isEmpty != false { return removeCaptionTrack() }
         let still = Set(clips.filter { $0.captioned == true }.compactMap(\.assetID))
         captionFixes = captionFixes?.filter { still.contains($0.key) }
         if captionFixes?.isEmpty == true { captionFixes = nil }
@@ -130,8 +220,22 @@ extension Project {
     /// word takes the whole text and the rest join it, so the caption keeps its time and the new words share
     /// it out. Empty text leaves them all out.
     mutating func setCaptionText(_ block: CaptionBlock, to text: String) {
-        let new = text.split(whereSeparator: \.isWhitespace).map(String.init)
+        if let idx = captions?.manual?.firstIndex(where: { $0.id == block.clipID }) {
+            if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { captions?.manual?.remove(at: idx) }
+            else { captions?.manual?[idx].text = text }
+            return
+        }
+        var new = text.split(whereSeparator: \.isWhitespace).map(String.init)
         let said = block.covered
+        if new.count == 1, text.contains(where: ChineseCaptions.isHan), block.words.count == said.count,
+           text.count == block.words.reduce(0, { $0 + $1.text.count }) {
+            var remaining = text[...]
+            new = block.words.map { w in
+                let part = remaining.prefix(w.text.count)
+                remaining = remaining.dropFirst(part.count)
+                return String(part)
+            }
+        }
         var fixes = captionFixes?[block.assetID] ?? []
         func set(_ source: Double, _ t: String, merged: Bool = false) {
             fixes.removeAll { abs($0.start - source) < 0.0005 }
@@ -162,8 +266,18 @@ enum CaptionLayout {
     static func blocks(_ project: Project, transcript: (MediaAsset) -> Transcript?) -> [CaptionBlock] {
         var out: [CaptionBlock] = []
         for clip in project.captionedClips {
-            guard let asset = project.asset(clip.assetID), let script = transcript(asset), !script.isEmpty else { continue }
-            out += blocks(for: clip, asset: asset, words: script.words, fixes: project.captionFixes?[asset.id] ?? [])
+            guard let asset = project.asset(clip.assetID), let script = project.captions?.recognition?[asset.id] ?? transcript(asset), !script.isEmpty else { continue }
+            out += blocks(for: clip, asset: asset, words: script.words, refine: project.captions?.refineChinese != false, fixes: project.captionFixes?[asset.id] ?? [])
+        }
+        for cue in project.captions?.manual ?? [] where cue.start < project.duration {
+            let end = min(cue.end,project.duration)
+            guard end > cue.start else { continue }
+            let word = CaptionBlock.Word(start: cue.start,end: end,text: cue.text,source: cue.start,covers: [])
+            out.append(CaptionBlock(clipID: cue.id,assetID: cue.id,start: cue.start,end: end,words: [word]))
+        }
+        for i in out.indices {
+            let block = out[i]
+            out[i].translation = project.captions?.translations?[block.assetID]?[block.text]
         }
         out.sort { $0.start < $1.start }
         // Overlapping speech (two people at once): each caption gives way to the next.
@@ -175,19 +289,20 @@ enum CaptionLayout {
 
     /// A run of talking cut into even phrases: as many as keep each within `maxChars` and `maxSeconds`,
     /// each cut at the word nearest an even share (a little nearer after a comma).
-    private static func phrases(_ run: [CaptionBlock.Word]) -> [[CaptionBlock.Word]] {
+    private static func phrases(_ run: [CaptionBlock.Word], chinese: Bool) -> [[CaptionBlock.Word]] {
         guard let first = run.first, let last = run.last else { return [] }
         // Characters up to the end of each word.
         var ends: [Int] = []
         var total = 0
         for (i, w) in run.enumerated() {
-            total += w.text.count + (i > 0 ? 1 : 0)
+            total += w.text.count + (i > 0 && ChineseCaptions.needsSpace(run[i-1].text, w.text) ? 1 : 0)
             ends.append(total)
         }
         let byChars = Int((Double(total) / Double(maxChars)).rounded(.up))
         let byTime = Int(((last.end - first.start) / maxSeconds).rounded(.up))
         let n = min(run.count, max(1, byChars, byTime))
         guard n > 1 else { return [run] }
+        let allowed = chinese ? ChineseCaptions.boundaries(run) : []
         var cuts: [Int] = []
         var from = 0
         for k in 1..<n {
@@ -196,8 +311,14 @@ enum CaptionLayout {
             // Never inside a retyped word's new words: they're one edit.
             var best: Int?, bestScore = Double.infinity
             for i in from...(run.count - (n - k) - 1) where run[i].source != run[i + 1].source {
+                if chinese && !allowed.contains(i) { continue }
                 var score = abs(Double(ends[i]) - target)
-                if run[i].text.hasSuffix(",") { score -= 6 }
+                if let c = run[i].text.last, ",，；：".contains(c) { score -= 6 }
+                if chinese {
+                    let upcoming = run[(i+1)..<min(i+5, run.count)].map(\.text).joined()
+                    if ["第几", "真有吗", "大家", "接下来", "也就是说"].contains(where: upcoming.hasPrefix) { score -= 3 }
+                    score -= min(0.5, max(0, run[i+1].start - run[i].end)) * 6
+                }
                 if score < bestScore { bestScore = score; best = i }
             }
             guard let best else { break }
@@ -214,7 +335,7 @@ enum CaptionLayout {
         return out
     }
 
-    private static func blocks(for clip: Clip, asset: MediaAsset, words: [Transcript.Word], fixes: [CaptionFix]) -> [CaptionBlock] {
+    private static func blocks(for clip: Clip, asset: MediaAsset, words: [Transcript.Word], refine: Bool, fixes: [CaptionFix]) -> [CaptionBlock] {
         let s0 = clip.sourceStart, s1 = s0 + clip.sourceLength
         let at = { (s: Double) in min(clip.end, max(clip.start, clip.start + clip.timelineSpan(from: s0, to: s))) }
         // The words heard in the clip (most of the word inside it), on the timeline, with any fixes. A word
@@ -258,13 +379,19 @@ enum CaptionLayout {
         var runs: [[CaptionBlock.Word]] = []
         for w in heard {
             if let last = runs.last?.last, w.start - last.end < pause,
-               !(last.text.hasSuffix(".") || last.text.hasSuffix("?") || last.text.hasSuffix("!")) {
+               last.text.last.map({ !".?!。！？".contains($0) }) == true {
                 runs[runs.count - 1].append(w)
             } else {
                 runs.append([w])
             }
         }
-        let groups = runs.flatMap(phrases)
+        let protected = Set(fixes.map(\.start))
+        let groups = runs.flatMap { run -> [[CaptionBlock.Word]] in
+            var run = run
+            let chinese = refine && run.contains { $0.text.contains(where: ChineseCaptions.isHan) }
+            if chinese { ChineseCaptions.correct(&run, protected: protected) }
+            return phrases(run, chinese: chinese)
+        }
 
         var out: [CaptionBlock] = []
         for (i, g) in groups.enumerated() {

@@ -82,19 +82,14 @@ struct LibraryView: View {
                 // In a folder: back, and the way down to it, in place of the title.
                 if let folder {
                     MediaTitle(model: model, tree: tree, folder: folder)
-                } else {
-                    Text("MEDIA")
-                        .font(Theme.label())
-                        .kerning(1.6)
-                        .foregroundStyle(Theme.textDim)
                 }
                 if model.importCount > 0 {
                     ProgressView().controlSize(.small).scaleEffect(0.6).frame(width: 14, height: 14)
                 }
                 Spacer()
-                AddButton(model: model, symbol: "textformat", payload: .text, help: "Text: click to add at the playhead, or drag to the timeline")
-                AddButton(model: model, symbol: "solid", payload: .solid, help: "Solid: click to add at the playhead, or drag to the timeline")
-                IconButton(symbol: "square.and.arrow.down", size: 26, help: "Import Media (⌘I)") { model.showImportPanel() }
+                AddButton(model: model, payload: .text, label: "添加文本")
+                AddButton(model: model, payload: .solid, label: "添加纯色背景")
+                EditorToolIconButton(label: "导入素材", symbol: "square.and.arrow.down", trailingHint: true) { model.showImportPanel() }
             }
             .padding(.leading, 16)
             .padding(.trailing, 12)
@@ -102,6 +97,7 @@ struct LibraryView: View {
             .contentShape(Rectangle())
             // Right-click: the header buttons' actions in words, and how the list looks.
             .contextMenu { panelMenu }
+            .zIndex(2)
 
             ScrollViewReader { proxy in
             ScrollView {
@@ -118,7 +114,7 @@ struct LibraryView: View {
                         if let missingRoot {
                             MissingFolder(model: model, folder: missingRoot)
                         }
-                        SearchField(text: $search, prompt: folder == nil ? "Search" : "Search folder")
+                        SearchField(text: $search, prompt: folder == nil ? "搜索素材" : "搜索文件夹")
                         let order = folders.map(MediaPick.folder) + shown.map { MediaPick.asset($0.id) }
                             + (folder == nil && !searching ? model.incomingFiles.map(MediaPick.incoming) : [])
                         let pickedCount = model.mediaSelection.count + model.folderSelection.count + model.incomingSelection.count
@@ -265,7 +261,7 @@ extension LibraryView {
 
 private struct SearchField: View {
     @Binding var text: String
-    var prompt = "Search"
+    var prompt = "搜索素材"
     @FocusState private var focused: Bool
 
     var body: some View {
@@ -387,15 +383,18 @@ func loadURLs(_ providers: [NSItemProvider], completion: @escaping ([URL]) -> Vo
 
 private struct AddButton: View {
     let model: EditorModel
-    let symbol: String
     let payload: DragPayload
-    let help: String
+    let label: String
     @State private var hovering = false
 
     var body: some View {
-        Glyph(symbol: symbol, size: 12)
-            .foregroundStyle(hovering ? Theme.text : Theme.textDim)
-            .frame(width: 26, height: 26)
+        Group {
+            if payload == .text { TextFrameIcon(lineWidth: 1.25) }
+            else { SolidIcon(lineWidth: 1.25) }
+        }
+            .frame(width: EditorToolIconMetrics.glyph, height: EditorToolIconMetrics.glyph * 0.8)
+            .foregroundStyle(Theme.text.opacity(hovering ? 1 : 0.86))
+            .frame(width: EditorToolIconMetrics.target, height: EditorToolIconMetrics.target)
             .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(hovering ? Theme.hover : .clear))
             .contentShape(Rectangle())
             .onHover { hovering = $0 }
@@ -406,7 +405,11 @@ private struct AddButton: View {
                 model.dragPayload = payload
                 return NSItemProvider(object: ("editroom:" + (payload == .text ? "text" : "solid")) as NSString)
             }
-            .help(help)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(label)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { model.addAtPlayhead(payload) }
+            .editorToolHint(label)
     }
 }
 

@@ -109,15 +109,19 @@ final class MagicAgent: ObservableObject {
 
     static func effortName(_ e: String) -> String {
         switch e {
-        case "xhigh": "Extra high"
+        case "low": "低"
+        case "medium": "中"
+        case "high": "高"
+        case "max": "最高"
+        case "xhigh": "很高"
         default: e.prefix(1).uppercased() + e.dropFirst()
         }
     }
 
     static func effortBlurb(_ e: String) -> String {
         switch e {
-        case "low": "Quickest"
-        case "max": "Slowest"
+        case "low": "最快"
+        case "max": "最慢"
         default: ""
         }
     }

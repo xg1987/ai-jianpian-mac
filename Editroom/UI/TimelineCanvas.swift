@@ -63,7 +63,7 @@ final class TimelineCanvas: NSView {
     private let skimView = SkimLineView()
     private let playheadView = PlayheadView()
     nonisolated(unsafe) private var scrollMonitor: Any?
-    private var layout = TimelineLayout(project: Project(), rowHeight: 62)
+    private var layout = TimelineLayout(project: Project(), rowHeight: TimelineLayout.defaultTrackHeight)
 
     // MARK: Interaction state
 
@@ -261,11 +261,14 @@ final class TimelineCanvas: NSView {
 
     private var pps: CGFloat { view.pps }
 
-    private func x(_ time: Double) -> CGFloat { CGFloat(time) * pps - view.scrollX }
-    private func time(atX x: CGFloat) -> Double { Double((x + view.scrollX) / pps) }
+    private var coverInset: CGFloat = 0
+
+    private func x(_ time: Double) -> CGFloat { coverInset + CGFloat(time) * pps - view.scrollX }
+    private func time(atX x: CGFloat) -> Double { max(0, Double((x + view.scrollX - coverInset) / pps)) }
 
     private func rect(for c: Clip) -> CGRect? {
-        guard let band = layout.band(for: c.trackID) else { return nil }
+        let placeholder = c.kind == .audio ? TrackToken.newAudio : TrackToken.newVideo
+        guard let band = layout.band(for: c.trackID) ?? layout.band(for: placeholder) else { return nil }
         return CGRect(x: x(c.start), y: TimelineLayout.ruler + band.y - view.scrollY,
                       width: max(CGFloat(c.duration) * pps, 1), height: band.height)
     }
@@ -291,7 +294,7 @@ final class TimelineCanvas: NSView {
 
     private func lane(atY y: CGFloat) -> Lane {
         let cy = y - TimelineLayout.ruler + view.scrollY
-        if cy < layout.videoZoneY + TimelineLayout.zone { return .newVideo }
+        if cy < layout.videoZoneY + layout.videoZoneHeight { return .newVideo }
         if cy >= layout.audioZoneY { return .newAudio }
         for row in layout.rows where cy >= row.y && cy < row.y + row.height + TimelineLayout.gap {
             return .track(row.track, row.index)
@@ -563,6 +566,17 @@ final class TimelineCanvas: NSView {
         }
 
         // The caption track: pick captions (⇧ adds); a double-click goes to one to retype it.
+        if model.tool == .selectBefore || model.tool == .selectAfter {
+            let point = time(atX: p.x)
+            let before = model.tool == .selectBefore
+            model.selection = Set(model.project.clips.filter {
+                !model.project.isLocked($0.trackID) && (before ? $0.start <= point : $0.end > point)
+            }.map(\.id))
+            model.seek(to: point)
+            drag = .none
+            needsDisplay = true
+            return
+        }
         if inCaptionRow(p) {
             drag = .none
             guard let b = captionHit(at: p) else {
@@ -780,11 +794,13 @@ final class TimelineCanvas: NSView {
             let moved = overrides
             overrides = [:]
             if !moved.isEmpty {
+                let original = model.project
                 model.mutate { proj in
                     for (id, c) in moved {
                         if let i = proj.index(of: id) { proj.clips[i] = c }
                     }
                     proj.materializeTokens()
+                    proj.arrangePrimary(after: original, edited: Set(moved.keys), magnetic: model.mainMagnet, follow: model.followMain, categories: model.followCategories)
                     proj.resolveOverlaps(keeping: Set(moved.keys))
                 }
             }
@@ -1301,6 +1317,11 @@ final class TimelineCanvas: NSView {
         (sender.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL]) ?? []
     }
 
+    private func emptyDropTrack(_ tracks: [Track], fallback: UUID) -> UUID {
+        let used = Set(layout.rows.map(\.track.id))
+        return tracks.first { !used.contains($0.id) && !$0.locked }?.id ?? fallback
+    }
+
     private func updateDrop(_ sender: NSDraggingInfo) -> NSDragOperation {
         let p = convert(sender.draggingLocation, from: nil)
         let hasFiles = sender.draggingPasteboard.types?.contains(.fileURL) ?? false
@@ -1321,11 +1342,11 @@ final class TimelineCanvas: NSView {
             vTrack = vTracks[min(i, vTracks.count - 1)].id
             overAudio = true
         case .newVideo:
-            vTrack = TrackToken.newVideo
-            aTrack = aTracks[min(vTracks.count, aTracks.count - 1)].id
+            vTrack = emptyDropTrack(vTracks, fallback: TrackToken.newVideo)
+            aTrack = emptyDropTrack(aTracks, fallback: TrackToken.newAudio)
         case .newAudio:
-            aTrack = TrackToken.newAudio
-            vTrack = vTracks[min(aTracks.count, vTracks.count - 1)].id
+            aTrack = emptyDropTrack(aTracks, fallback: TrackToken.newAudio)
+            vTrack = emptyDropTrack(vTracks, fallback: TrackToken.newVideo)
             overAudio = true
         case .none:
             break
@@ -1429,17 +1450,18 @@ final class TimelineCanvas: NSView {
         }(),
     ]
     private static var rulerAttrs: [NSAttributedString.Key: Any] { [
-        .font: NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .regular),
+        .font: EditorTypeface.font(ofSize: 10, weight: .regular),
         .foregroundColor: Theme.NS.textFaint,
     ] }
     private static let bubbleAttrs: [NSAttributedString.Key: Any] = [
-        .font: NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .semibold),
+        .font: EditorTypeface.font(ofSize: 10.5, weight: .semibold),
         .foregroundColor: NSColor.white,
     ]
 
     override func draw(_ dirtyRect: NSRect) {
         guard let ctx = NSGraphicsContext.current?.cgContext else { return }
         let project = model.project
+        coverInset = project.coverTrack == nil ? 0 : TimelineLayout.coverWidth
         layout = TimelineLayout(project: project, rowHeight: view.rowHeight)
         let ruler = TimelineLayout.ruler
 
@@ -1467,17 +1489,17 @@ final class TimelineCanvas: NSView {
         }
 
         // An empty timeline says how to fill it, across V1.
-        if project.clips.isEmpty, ghosts.isEmpty, let v1 = project.videoTracks.first, let band = layout.band(for: v1.id) {
-            let hint = NSAttributedString(string: "Drag media here, or double-click it in the library", attributes: Self.hintAttrs)
+        if project.clips.isEmpty, ghosts.isEmpty {
+            let hint = NSAttributedString(string: "将素材拖到这里开始剪辑", attributes: Self.hintAttrs)
             let size = hint.size()
-            let y = ruler + band.y - view.scrollY + (band.height - size.height) / 2
+            let y = ruler + layout.videoZoneY - view.scrollY + (layout.videoZoneHeight - size.height) / 2
             hint.draw(at: CGPoint(x: (bounds.width - size.width) / 2, y: y))
         }
 
         // "New track" drop zones
         let targets = Set(ghosts.map(\.trackID)).union(overrides.values.map(\.trackID))
         for (token, zoneY) in [(TrackToken.newVideo, layout.videoZoneY), (TrackToken.newAudio, layout.audioZoneY)] where targets.contains(token) {
-            let r = CGRect(x: 0, y: ruler + zoneY - view.scrollY, width: bounds.width, height: TimelineLayout.zone)
+            let r = CGRect(x: 0, y: ruler + zoneY - view.scrollY, width: bounds.width, height: token == TrackToken.newVideo ? layout.videoZoneHeight : TimelineLayout.zone)
             Theme.NS.accent.withAlphaComponent(0.1).setFill()
             r.fill()
         }
@@ -1635,6 +1657,11 @@ final class TimelineCanvas: NSView {
             ctx.fill(CGRect(x: mx, y: ruler, width: 1, height: bounds.height - ruler))
         }
 
+        if coverInset > 0 {
+            let boundary = x(0).rounded() - 1
+            ctx.setFillColor(Theme.NS.ink(0.34).cgColor)
+            ctx.fill(CGRect(x: boundary, y: ruler, width: 1, height: max(0, bounds.height - ruler)))
+        }
         drawRuler(ctx, project: project)
 
         // Value bubble
@@ -1683,9 +1710,9 @@ final class TimelineCanvas: NSView {
     private func drawCaptions(_ ctx: CGContext, lane: CGRect, dim: Bool) {
         let blocks = shownCaptions
         if blocks.isEmpty {
-            let note = model.captionsWaiting ? "Listening for what's said…"
-                : Transcripts.shared.unsupportedLanguage.map { "\($0) speech can't be transcribed on this Mac yet" }
-                ?? "No speech heard in the captioned clips"
+            let note = model.captionsWaiting ? "正在识别语音…"
+                : Transcripts.shared.unsupportedLanguage.map { "这台 Mac 暂不支持识别\($0)语音" }
+                ?? "所选片段中未检测到语音"
             let hint = NSAttributedString(string: note, attributes: Self.hintAttrs)
             hint.draw(at: CGPoint(x: 12, y: lane.midY - hint.size().height / 2))
             return
@@ -1728,7 +1755,7 @@ final class TimelineCanvas: NSView {
     ] }
 
     private static let readoutAttrs: [NSAttributedString.Key: Any] = [
-        .font: NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .medium),
+        .font: EditorTypeface.font(ofSize: 10, weight: .medium),
         .foregroundColor: NSColor.white,
     ]
 
@@ -1823,7 +1850,7 @@ final class TimelineCanvas: NSView {
     }
 
     private static var markerAttrs: [NSAttributedString.Key: Any] { [
-        .font: NSFont.monospacedSystemFont(ofSize: 10, weight: .medium),
+        .font: EditorTypeface.font(ofSize: 10, weight: .medium),
         .foregroundColor: Theme.NS.text.withAlphaComponent(0.92),
     ] }
 
@@ -1981,7 +2008,7 @@ final class TimelineCanvas: NSView {
             (label as NSString).draw(at: CGPoint(x: lx, y: r.minY + 2.5), withAttributes: Self.labelAttrs)
             // A graded clip says so, and which Look: "● Warm film", or "● Graded" for adjustments only. A grade
             // that's off is still there, faint and struck through, so it isn't forgotten.
-            // Color, Hue/Saturation and Levels all count: "Graded" means the clip's colour has been changed. Faint only
+            // Color, Hue/Saturation and Levels all count: "已调色" means the clip's colour has been changed. Faint only
             // when every one of them is switched off.
             let colorGrade = c.grade.flatMap { $0.isNeutral ? nil : $0 }
             let hueSat = c.hueSaturation.flatMap { $0.isNeutral ? nil : $0 }
@@ -1992,7 +2019,7 @@ final class TimelineCanvas: NSView {
                 ctx.saveGState()
                 if allOff { ctx.setAlpha(0.45) }
                 drawGradeWheel(center: CGPoint(x: x + 4.5, y: r.minY + 9.5), radius: 4.5, ctx: ctx)
-                let tag = colorGrade?.look != nil ? colorGrade!.lookLabel : "Graded"
+                let tag = colorGrade?.look != nil ? colorGrade!.lookLabel : "已调色"
                 var attrs = Self.labelAttrs
                 if allOff { attrs[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
                 (tag as NSString).draw(at: CGPoint(x: x + 13, y: r.minY + 2.5), withAttributes: attrs)
@@ -2342,7 +2369,7 @@ struct MarkerPanel: View {
                 Spacer()
                 if let m = marker {
                     Text(Timecode.string(m.time, fps: model.project.fps))
-                        .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                        .font(Theme.mono(10.5, .medium))
                         .foregroundStyle(Theme.textFaint)
                 }
             }
@@ -2419,7 +2446,7 @@ private struct MarkerRow: View {
                 Text(marker.name).font(EditorTypeface.ui(size: 12)).foregroundStyle(current ? Theme.text : Theme.textDim).lineLimit(1)
                 Spacer()
                 Text(Timecode.string(marker.time, fps: fps))
-                    .font(.system(size: 10.5, design: .monospaced))
+                    .font(Theme.mono(10.5, .regular))
                     .foregroundStyle(Theme.textFaint)
             }
             .padding(.horizontal, 6)

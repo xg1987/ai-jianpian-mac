@@ -48,10 +48,10 @@ enum ClipKind: String, Codable {
 }
 
 struct TextStyle: Codable, Hashable {
-    var string = "Text"
-    /// Font family; empty means the system font. New titles start in Helvetica (older ones keep what they had).
-    var fontName = "Helvetica"
-    var bold = true
+    var string = "标题"
+    /// An empty family follows the editor’s default Songti typeface.
+    var fontName = ""
+    var bold = false
     /// Point size relative to a 1080px tall frame.
     var size: Double = 110
     var color = RGBA.white
@@ -163,6 +163,7 @@ struct Clip: Identifiable, Codable, Hashable {
     var grade: ColorGrade?
     /// Size and placement for video, image and solid clips; nil means fitted to the frame.
     var transform: ClipTransform?
+    var framing: SourceFraming?
     /// A transition into this clip from the clip that ends where it starts, on the same track.
     var transitionIn: Transition?
     /// A freeze frame: shows the single frame at `sourceStart` for its whole length.
@@ -486,6 +487,9 @@ enum TrackToken {
 // MARK: - Project
 
 struct Project: Codable, Equatable {
+    // A missing value on a decoded legacy document preserves its original canvas.
+    var classroomBackground: Bool? = true
+    var firstFrameCover: FirstFrameCover?
     var isHDR: Bool { hdr == true }
 
     var width = 1080
@@ -1291,4 +1295,56 @@ func formatDB(_ db: Double) -> String {
     if db <= -59.5 { return "−∞ dB" }
     let v = (db * 10).rounded() / 10
     return (v > 0 ? "+" : v < 0 ? "−" : "") + String(format: "%.1f dB", abs(v))
+}
+
+enum MainFollowCategory: String, CaseIterable {
+    case titles = "标题与字幕", audio = "音频", overlays = "叠加画面"
+    init(_ clip: Clip) {
+        switch clip.kind { case .audio: self = .audio; case .text: self = .titles; default: self = .overlays }
+    }
+}
+extension Project {
+    /// Only rearrange after an edit on V1. Keep linked source sound with its picture
+    /// and move other unlocked layers by the offset of the shot under their start.
+    mutating func arrangePrimary(after previous: Project, edited: Set<UUID>, magnetic: Bool, follow: Bool, categories: Set<MainFollowCategory>) {
+        guard let track = videoTracks.first?.id, !isLocked(track), magnetic || follow else { return }
+        let old = previous.clips.filter { $0.trackID == track }.sorted { $0.start < $1.start }
+        let order = clips.indices.filter { clips[$0].trackID == track }.sorted {
+            if clips[$0].start != clips[$1].start { return clips[$0].start < clips[$1].start }
+            return edited.contains(clips[$0].id) && !edited.contains(clips[$1].id)
+        }
+        guard old.contains(where: { edited.contains($0.id) }) || order.contains(where: { edited.contains(clips[$0].id) }) else { return }
+        var cursor = 0.0
+        for i in order {
+            if magnetic { clips[i].start = cursor }
+            cursor = clips[i].end
+        }
+        let newStarts = Dictionary(uniqueKeysWithValues: order.map { (clips[$0].id, clips[$0].start) })
+        let links = Dictionary(grouping: order.compactMap { i in clips[i].linkID.map { ($0, clips[i].start) } }, by: { $0.0 })
+        let prior = Dictionary(uniqueKeysWithValues: previous.clips.map { ($0.id, $0) })
+        for i in clips.indices where clips[i].trackID != track && !isLocked(clips[i].trackID) {
+            let c = clips[i]
+            if let link = c.linkID, let matches = links[link], matches.count == 1 {
+                let oldPicture = old.first { $0.linkID == link }
+                let offset = oldPicture.flatMap { picture in prior[c.id].map { $0.start - picture.start } } ?? 0
+                clips[i].start = max(0, matches[0].1 + offset)
+                continue
+            }
+            guard follow, categories.contains(MainFollowCategory(c)), !edited.contains(c.id), let original = prior[c.id],
+                  let anchor = old.last(where: { $0.start <= original.start && original.start < $0.end }),
+                  let start = newStarts[anchor.id] else { continue }
+            clips[i].start = max(0, original.start + start - anchor.start)
+        }
+        if follow, categories.contains(.titles), var cues = captions?.manual {
+            for i in cues.indices {
+                let cue = cues[i]
+                guard let anchor = old.last(where: { $0.start <= cue.start && cue.start < $0.end }),
+                      let start = newStarts[anchor.id] else { continue }
+                let delta = max(-cue.start, start - anchor.start)
+                cues[i].start += delta
+                cues[i].end += delta
+            }
+            captions?.manual = cues
+        }
+    }
 }

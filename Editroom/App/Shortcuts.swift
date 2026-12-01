@@ -54,19 +54,19 @@ struct KeyCombo: Codable, Hashable {
         if shift { s += "⇧" }
         if command { s += "⌘" }
         switch key {
-        case "space": s += "Space"
+        case "space": s += "空格"
         case "delete": s += "⌫"
         case "forwardDelete": s += "⌦"
         case "left": s += "←"
         case "right": s += "→"
         case "up": s += "↑"
         case "down": s += "↓"
-        case "home": s += "Home"
-        case "end": s += "End"
+        case "home": s += "行首"
+        case "end": s += "行尾"
         case "return": s += "↩"
         case "tab": s += "⇥"
-        case "pageUp": s += "Page Up"
-        case "pageDown": s += "Page Down"
+        case "pageUp": s += "向上翻页"
+        case "pageDown": s += "向下翻页"
         default: s += key.uppercased()
         }
         return s

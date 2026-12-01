@@ -273,6 +273,8 @@ final class PlaybackEngine {
         let size = CompositionBuilder.previewSize(for: project)
         h.combine(Int(size.width)); h.combine(Int(size.height))
         h.combine(project.fps); h.combine(project.isHDR)
+        h.combine(project.firstFrameCover?.id)
+        h.combine(project.classroomBackground)
         h.combine(CompositionBuilder.time(total).value)
         h.combine(BaseVideo.track != nil)
         for t in project.videoTracks {

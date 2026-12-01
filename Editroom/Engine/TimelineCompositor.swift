@@ -47,6 +47,7 @@ struct RenderLayer {
     /// How the source file's picture is encoded; HDR and Log are converted to Rec.709 first.
     let color: SourceColor
     let transform: ClipTransform?
+    let framing: SourceFraming?
     /// Added effects that are on (nil when there's none, or it's switched off).
     let mask: ClipMask?
     let greenScreen: ChromaKey?
@@ -61,7 +62,8 @@ struct RenderLayer {
     init(clip: Clip, source: Source, cube: Data? = nil, color: SourceColor = .standard, plan: TransitionPlan = TransitionPlan(),
          scrub: ScrubSource? = nil, fillsCanvas: Bool = false) {
         self.scrub = scrub
-        self.fillsCanvas = fillsCanvas
+        framing = clip.framing
+        self.fillsCanvas = fillsCanvas && clip.framing == nil
         self.cube = cube
         self.color = color
         transform = clip.transform.flatMap { $0.isIdentity ? nil : $0 }
@@ -135,6 +137,10 @@ final class TimelineInstruction: NSObject, AVVideoCompositionInstructionProtocol
     let canvas: CGSize
     let offset: CGPoint
     /// Captions, drawn over everything in the output's own frame.
+    let classroomPlate: CIImage?
+    let whiteMatte: Bool
+    let cover: CIImage?
+    let coverEnd: Double
     let captions: [CaptionLayer]
     /// Video drawn bigger than its own pixels is enlarged with the upscaler (on export), not just stretched.
     let upscale: Bool
@@ -142,13 +148,17 @@ final class TimelineInstruction: NSObject, AVVideoCompositionInstructionProtocol
     let hdr: Bool
 
     init(timeRange: CMTimeRange, layers: [RenderLayer], trackIDs: [CMPersistentTrackID], canvas: CGSize, offset: CGPoint = .zero,
-         captions: [CaptionLayer] = [], upscale: Bool = false, hdr: Bool = false) {
+         classroomPlate: CIImage? = nil, whiteMatte: Bool = false, captions: [CaptionLayer] = [], cover: CIImage? = nil, coverEnd: Double = 0, upscale: Bool = false, hdr: Bool = false) {
         self.upscale = upscale
         self.hdr = hdr
         self.timeRange = timeRange
         self.canvas = canvas
         self.offset = offset
         self.layers = layers
+        self.classroomPlate = classroomPlate
+        self.whiteMatte = whiteMatte
+        self.cover = cover
+        self.coverEnd = coverEnd
         self.captions = captions
         self.requiredSourceTrackIDs = trackIDs.map { NSNumber(value: $0) }
     }
@@ -286,9 +296,20 @@ class TimelineCompositor: NSObject, AVVideoCompositing {
     /// layer's own frame, as it comes from the file (the player's decoded frame, or a scrub frame).
     static func compose(_ instruction: TimelineInstruction, at t: Double, output: CGSize,
                         picture: (Int, RenderLayer) -> CIImage?) -> CIImage {
-        let size = instruction.canvas
-        let frame = CGRect(origin: .zero, size: size)
+        let fullCanvas = instruction.canvas
 
+        if t >= 0, t < instruction.coverEnd - 0.000001, let cover = instruction.cover {
+            let extent = cover.extent
+            let scale = max(fullCanvas.width / extent.width, fullCanvas.height / extent.height)
+            let transform = CGAffineTransform(a: scale, b: 0, c: 0, d: scale,
+                tx: fullCanvas.width / 2 - extent.midX * scale - instruction.offset.x,
+                ty: fullCanvas.height / 2 - extent.midY * scale - instruction.offset.y)
+            return cover.transformed(by: transform).cropped(to: CGRect(origin: .zero, size: output))
+        }
+        let window = ClassroomLayout.window(fullCanvas)
+        let size = instruction.classroomPlate == nil ? fullCanvas : window.size
+        let frame = CGRect(origin: .zero, size: size)
+        let matte = CIImage(color: instruction.whiteMatte ? .white : .black).cropped(to: frame)
         // Collect active layers and cull everything beneath the topmost full-frame opaque layer so covered
         // B-roll or lower tracks never waste decode/scale/grade GPU work.
         var active: [(index: Int, layer: RenderLayer, opacity: Double)] = []
@@ -342,6 +363,7 @@ class TimelineCompositor: NSObject, AVVideoCompositing {
                 let c = instruction.hdr ? CIColor(red: color.red, green: color.green, blue: color.blue, alpha: color.alpha, colorSpace: sRGB) ?? color : color
                 image = CIImage(color: c).cropped(to: frame)
             }
+            if let framing = layer.framing { image = framing.apply(to: image, canvas: size) }
             // Green screen, then the mask, on the clip's own picture (before Transform, so the mask goes with it).
             if let key = layer.greenScreen { image = ClipEffects.key(image, key) }
             if let mask = layer.mask { image = ClipEffects.mask(image, mask, canvas: size) }
@@ -394,15 +416,24 @@ class TimelineCompositor: NSObject, AVVideoCompositing {
             } else if layer.occludesCanvas(at: t, opacity: opacity) {
                 out = image
             } else {
-                out = image.composited(over: CIImage(color: .black).cropped(to: frame))
+                out = image.composited(over: matte)
             }
         }
-        var composed = out ?? CIImage(color: .black).cropped(to: frame)
-        if instruction.offset != .zero || output != size {
+        var composed = out ?? matte
+        if let plate = instruction.classroomPlate {
+            for caption in instruction.captions where t >= caption.start && t < caption.end {
+                if let text = caption.image(output: size) { composed = text.composited(over: composed) }
+            }
+            let paper = plate.transformed(by: CGAffineTransform(scaleX: fullCanvas.width / plate.extent.width,
+                                                                 y: fullCanvas.height / plate.extent.height))
+            composed = composed.cropped(to: frame)
+                .transformed(by: CGAffineTransform(translationX: window.minX, y: window.minY)).composited(over: paper)
+        }
+        if instruction.offset != .zero || output != fullCanvas {
             composed = composed.transformed(by: CGAffineTransform(translationX: -instruction.offset.x, y: -instruction.offset.y))
         }
         composed = composed.cropped(to: CGRect(origin: .zero, size: output))
-        for caption in instruction.captions where t >= caption.start && t < caption.end {
+        for caption in instruction.captions where instruction.classroomPlate == nil && t >= caption.start && t < caption.end {
             if let image = caption.image(output: output) { composed = image.composited(over: composed) }
         }
         return composed.cropped(to: CGRect(origin: .zero, size: output))

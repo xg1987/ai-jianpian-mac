@@ -8,15 +8,46 @@ enum LocalSpeech {
     /// "Cut the pauses", "remove the dead space", "tighten the talking", "take out the ums".
     static func asks(_ request: String) -> Bool {
         let t = request.lowercased()
-        return ["去停顿", "删除停顿", "剪掉停顿", "去水词", "去除静音", "dead space", "dead air", "pause", "silence", "silent", " um", "ums", "uhs", "filler", "jump cut", "jumpcut",
+        return asksForFillers(t) || ["去停顿", "删除停顿", "剪掉停顿", "去水词", "去除静音", "dead space", "dead air", "pause", "silence", "silent", " um", "ums", "uhs", "filler", "jump cut", "jumpcut",
                 "tighten the talk", "tighten the speech", "tighten what"].contains { t.contains($0) }
+    }
+
+    static func asksForFillers(_ request: String) -> Bool {
+        ["去水词", "去除水词", "口头禅", "filler", " ums", " uhs"].contains { request.lowercased().contains($0) }
+    }
+
+    /// Only remove a timed hesitation between spoken words. An isolated reply or an
+    /// untimed syllable inside a longer recognition result has no safe cut boundary.
+    static func fillerRanges(_ words: [Transcript.Word], from lo: Double, to hi: Double) -> [Range<Double>] {
+        let visible = words.filter { $0.end > lo && $0.start < hi }
+        func filler(_ word: Transcript.Word) -> Bool {
+            let text = word.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            return !text.isEmpty && text.allSatisfy { $0 == "嗯" || $0 == "呃" }
+        }
+        var result: [Range<Double>] = []
+        var i = 1
+        while i + 1 < visible.count {
+            guard filler(visible[i]) else { i += 1; continue }
+            let first = i
+            i += 1
+            while i < visible.count && filler(visible[i]) && visible[i].start - visible[i-1].end < 0.2 { i += 1 }
+            guard i < visible.count else { break }
+            let left = visible[first-1], right = visible[i]
+            guard let l = left.text.last, let r = right.text.first,
+                  l.isLetter || l.isNumber, r.isLetter || r.isNumber,
+                  !right.text.hasPrefix("哼"), !right.text.hasPrefix("逆"),
+                  visible[first].start - left.end < 0.55, right.start - visible[i-1].end < 0.55 else { continue }
+            let start = max(lo, left.end, visible[first].start), end = min(hi, right.start, visible[i-1].end)
+            if end - start >= 0.08 && end - start <= 1.2 { result.append(start..<end) }
+        }
+        return result
     }
 
     /// Talking closer than this runs together; a gap must be at least this long to be cut.
     static let join = 0.45, keepBefore = 0.12, keepAfter = 0.2, shortest = 0.3
 
     /// The cut, for these shots (nil: every shot on the main picture track).
-    static func plan(project p: Project, only: Set<UUID>?, transcript: (UUID) -> Transcript?) -> LocalPointed.Outcome {
+    static func plan(project p: Project, only: Set<UUID>?, removeFillers: Bool = false, removePauses: Bool = true, transcript: (UUID) -> Transcript?) -> LocalPointed.Outcome {
         guard let track = p.videoTracks.first(where: { t in p.clips.contains { $0.trackID == t.id && $0.kind == .video } }) else {
             return LocalPointed.Outcome(said: "There are no video shots on the timeline.")
         }
@@ -25,15 +56,21 @@ enum LocalSpeech {
             .sorted { $0.start < $1.start }
         // Timeline stretches to take out, latest first so earlier ones keep their place.
         var cuts: [(start: Double, end: Double)] = []
-        var talking = 0, unheard = 0
+        var talking = 0, unheard = 0, fillerCount = 0
         for c in shots {
             guard let id = c.assetID else { continue }
             guard let t = transcript(id) else { unheard += 1; continue }
-            guard abs(c.speed - 1) < 1e-3, !c.isReversed else { continue }
+            guard abs(c.speed - 1) < 1e-3, !c.isReversed, !c.isRamped else { continue }
             let s0 = c.sourceStart, s1 = c.sourceStart + c.duration
             let talk = t.speech(gap: join).filter { $0.end > s0 && $0.start < s1 }
             guard !talk.isEmpty else { continue }
             talking += 1
+            if removeFillers {
+                let ranges = fillerRanges(t.words, from: s0, to: s1)
+                fillerCount += ranges.count
+                cuts += ranges.map { (c.start + ($0.lowerBound - s0), c.start + ($0.upperBound - s0)) }
+            }
+            guard removePauses else { continue }
             // Keep each stretch of talking with a little air around it; everything else in the shot goes.
             var keep: [(Double, Double)] = []
             for s in talk {
@@ -52,7 +89,7 @@ enum LocalSpeech {
                 ? "Editroom is still listening to your clips. Try again in a moment."
                 : "Nobody talks in \(only == nil ? "the edit" : "those clips"), so there were no pauses to cut.")
         }
-        guard !cuts.isEmpty else { return LocalPointed.Outcome(said: "The talking is already tight: no pauses long enough to cut.") }
+        guard !cuts.isEmpty else { return LocalPointed.Outcome(said: removeFillers ? "未找到可以安全剪掉的水词或长停顿。" : "没有需要剪掉的长停顿。") }
         let total = cuts.reduce(0) { $0 + ($1.end - $1.start) }
         let ordered = cuts.sorted { $0.start > $1.start }
         // The main picture track and the tracks its shots' own sound is on: cut together, moved together,
@@ -60,20 +97,12 @@ enum LocalSpeech {
         let trackID = track.id
         let soundLinks = Set(p.clips.filter { $0.trackID == trackID }.compactMap(\.linkID))
         let tracks = Set([trackID] + p.clips.filter { $0.trackID != trackID && $0.linkID.map(soundLinks.contains) == true }.map(\.trackID))
-            .filter { !p.isLocked($0) }
-        let edit = MagicEdit.change(shots.first!.id, "Cut pauses") { q in
-            for cut in ordered {
-                _ = q.split(ids: Set(q.clips.filter { tracks.contains($0.trackID) }.map(\.id)), at: cut.start)
-                _ = q.split(ids: Set(q.clips.filter { tracks.contains($0.trackID) }.map(\.id)), at: cut.end)
-                q.clips.removeAll { tracks.contains($0.trackID) && $0.start >= cut.start - 1e-6 && $0.end <= cut.end + 1e-6 }
-                let length = cut.end - cut.start
-                for i in q.clips.indices where tracks.contains(q.clips[i].trackID) && q.clips[i].start >= cut.end - 1e-6 {
-                    q.clips[i].start -= length
-                }
-            }
+        guard tracks.allSatisfy({ !p.isLocked($0) }) else { return LocalPointed.Outcome(said: "请先解锁视频及其关联原声轨。") }
+        let edit = MagicEdit.change(shots.first!.id, removeFillers ? "智能去水词" : "自动剪停顿") { q in
+            for cut in ordered { q.rippleRemove(from: cut.start, to: cut.end, tracks: tracks) }
         }
-        return LocalPointed.Outcome(plan: MCPDraft.plan(base: p, edits: [edit]),
-                                    said: String(format: "Cut %d pause%@ (%.1f seconds) from %d shot%@ with talking.",
-                                                 cuts.count, cuts.count == 1 ? "" : "s", total, talking, talking == 1 ? "" : "s"))
+        let detail = String(format: "合计 %.1f 秒。", total)
+        let message = removeFillers ? "剪去 \(fillerCount) 处水词、\(cuts.count - fillerCount) 处停顿，" : "剪去 \(cuts.count) 处停顿，"
+        return LocalPointed.Outcome(plan: MCPDraft.plan(base: p, edits: [edit]), said: message + detail)
     }
 }

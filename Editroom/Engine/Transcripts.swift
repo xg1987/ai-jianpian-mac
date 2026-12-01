@@ -7,8 +7,8 @@ import Speech
 /// What's said in a file: each word with its time in the file. Made once per file on this Mac (Apple's
 /// on-device speech recognition), in the background after import, and kept on disk, so Magic and Media
 /// search can use it at once and nothing is sent anywhere.
-struct Transcript: Codable, Equatable {
-    struct Word: Codable, Equatable {
+struct Transcript: Codable, Hashable {
+    struct Word: Codable, Hashable {
         var start: Double
         var end: Double
         var text: String
@@ -316,8 +316,8 @@ final class Transcripts: ObservableObject {
 
 #if canImport(Speech)
 @available(macOS 26, *)
-private enum SpeechReader {
-    static func read(_ url: URL, locale: Locale) async throws -> Transcript? {
+enum SpeechReader {
+    static func read(_ url: URL, locale: Locale, vocabulary: [String] = []) async throws -> Transcript? {
         let asset = AVURLAsset(url: url)
         guard let track = try await asset.loadTracks(withMediaType: .audio).first else {
             return Transcript(words: [], language: "")
@@ -350,6 +350,11 @@ private enum SpeechReader {
 
         let (inputs, feed) = AsyncStream<AnalyzerInput>.makeStream()
         let analyzer = SpeechAnalyzer(modules: [transcriber])
+        if !vocabulary.isEmpty {
+            let context = AnalysisContext()
+            context.contextualStrings[.general] = vocabulary
+            try await analyzer.setContext(context)
+        }
         let collect = Task { () -> [Transcript.Word] in
             var words: [Transcript.Word] = []
             for try await result in transcriber.results {
