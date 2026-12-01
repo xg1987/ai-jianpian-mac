@@ -64,6 +64,8 @@ with tempfile.TemporaryDirectory(dir=folder) as work:
         ET.SubElement(item, "description").text = "封面选帧沿用正片的课堂调色和清晰度。可直接左右拖动画面或用触控板横滑选表情，全屏也支持。保存时保留预览中的亮度。"
     if version == "0.1.23":
         ET.SubElement(item, "description").text = "中文口播字幕按标点和可用宽度逐行切换。标点用于断句，朗读中的文字沿用所选高亮颜色。"
+    if version == "0.1.24":
+        ET.SubElement(item, "description").text = "新课堂标题默认使用右倾宋体和黑字白边。单行和双行都以金色标题区的同一底边居中对齐。"
     for key, value in [("version", build), ("shortVersionString", version), ("minimumSystemVersion", info["LSMinimumSystemVersion"])]:
         ET.SubElement(item, f"{{{namespace}}}{key}").text = value
     ET.SubElement(item, "enclosure", {"url": archive.name, "length": str(archive.stat().st_size),

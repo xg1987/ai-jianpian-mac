@@ -110,10 +110,16 @@ struct CoverTitleStyle: Codable, Equatable {
     var palette: CoverPalette?
     // Fraction of the canvas, measured from its top left.
     var center: CGPoint?
+    // Absent on saved covers whose title could be freely positioned.
+    var fixedClassroomHeading: Bool?
+
+    static let classroomDefault = CoverTitleStyle(size: 102.12, color: .black, shadow: false,
+                                                 palette: .blackWhite, fixedClassroomHeading: true)
 }
 
 private struct CoverLettering {
     let text: NSAttributedString
+    let rightLeaning: Bool
     let box: CGRect  // top-left coordinates shared by hit testing and rendering
 
     private static func classroomLines(_ title: String, face: NSFont, maxWidth: CGFloat) -> (String, NSFont) {
@@ -138,11 +144,12 @@ private struct CoverLettering {
 
     init(_ title: String, style: CoverTitleStyle, template: CoverTemplate, canvas: CGSize, classroom: Bool = false) {
         let unit = min(canvas.width, canvas.height)
+        rightLeaning = style.fixedClassroomHeading == true
         var font = TextStyle()
         font.fontName = style.fontName
         font.bold = true
         let paragraph = NSMutableParagraphStyle()
-        paragraph.alignment = template == .lower ? .left : .center
+        paragraph.alignment = template == .lower && !(classroom && rightLeaning) ? .left : .center
         paragraph.lineBreakMode = .byWordWrapping
         var face = TextRenderer.font(font, size: unit * style.size / 1080)
         var displayTitle = title
@@ -152,11 +159,16 @@ private struct CoverLettering {
             paragraph.lineBreakMode = .byClipping
             paragraph.minimumLineHeight = face.pointSize * 1.03
             paragraph.maximumLineHeight = paragraph.minimumLineHeight
+            if rightLeaning { paragraph.paragraphSpacing = 16 * face.pointSize / CoverTitleStyle.classroomDefault.size }
         }
         var attributes: [NSAttributedString.Key: Any] = [
             .font: face,
             .foregroundColor: style.color.nsColor, .paragraphStyle: paragraph
         ]
+        if rightLeaning {
+            attributes[.obliqueness] = 0.17
+            attributes[.kern] = -face.pointSize * 0.038
+        }
         if style.shadow {
             let shadow = NSShadow()
             shadow.shadowBlurRadius = unit * 0.006
@@ -169,6 +181,12 @@ private struct CoverLettering {
         let measured = text.boundingRect(with: limit, options: [.usesLineFragmentOrigin, .usesFontLeading])
         let outlineMargin = style.palette == nil ? 0 : unit * style.size / 1080 * 0.19
         let w = min(limit.width, ceil(measured.width) + 1), h = min(limit.height, ceil(measured.height) + 1)
+        if classroom && rightLeaning {
+            // Keep the last line at the approved edge of the gold band at every render size.
+            let bottom = canvas.height * (486.0 / 1920.0)
+            box = CGRect(x: (canvas.width - w) / 2, y: max(outlineMargin, bottom - h), width: w, height: h)
+            return
+        }
         let defaultX = template == .lower ? canvas.width * 0.06 + w / 2 : canvas.width / 2
         let x = style.center.map { $0.x * canvas.width } ?? defaultX
         let y = (style.center?.y ?? (template == .center ? 0.515 : 0.825)) * canvas.height
@@ -224,6 +242,7 @@ private enum CoverArtwork {
             style.fontName = ""
             style.color = palette.fill
             style.shadow = false
+            style.fixedClassroomHeading = palette == .blackWhite
             style.size = 600
             style.center = CGPoint(x: 0.5, y: 0.5)
             let layout = CoverLettering(palette.name, style: style, template: .plain, canvas: canvas)
@@ -243,7 +262,7 @@ private enum CoverArtwork {
             let inks = palette.inks
             var outlines: [(UInt32, Int)] = []
             if let outer = inks.outer { outlines.append((outer, 34)) }
-            outlines.append((inks.inner, palette == .blackWhite ? 12 : 18))
+            outlines.append((inks.inner, palette == .blackWhite && !layout.rightLeaning ? 12 : 18))
             for (color, width) in outlines {
                 text.addAttributes([.strokeColor: NSColor(hex: color), .strokeWidth: width], range: range)
                 text.draw(with: box, options: options)
@@ -478,11 +497,8 @@ struct CoverDesigner: View {
         _title = State(initialValue: cover?.title ?? "")
         var initialStyle = cover?.titleStyle ?? CoverTitleStyle()
         if cover?.titleStyle == nil && (cover?.title.isEmpty ?? true) {
-            initialStyle.center = usePaper ? ClassroomLayout.titleCenter : CGPoint(x: 0.5, y: 0.5)
-            if usePaper { initialStyle.size = 92 }
-            initialStyle.palette = .blackWhite
-            initialStyle.color = CoverPalette.blackWhite.fill
-            initialStyle.shadow = false
+            initialStyle = usePaper ? .classroomDefault : CoverTitleStyle(color: .black, shadow: false,
+                                                                        palette: .blackWhite, center: CGPoint(x: 0.5, y: 0.5))
         }
         _style = State(initialValue: initialStyle)
         savedTemplate = cover?.template
@@ -494,6 +510,9 @@ struct CoverDesigner: View {
             ForEach(CoverPalette.choices, id: \.self) { palette in
                 let chosen = style.palette == palette && style.color == palette.fill
                 Button {
+                    if classroom && palette == .blackWhite && style.fixedClassroomHeading != true {
+                        style = .classroomDefault
+                    }
                     style.fontName = ""
                     style.color = palette.fill
                     style.palette = palette
@@ -645,7 +664,7 @@ struct CoverDesigner: View {
                                         .accessibilityHidden(true)
                                 }
                                 .overlay {
-                                    if !title.isEmpty {
+                                    if !title.isEmpty && !(classroom && style.fixedClassroomHeading == true) {
                                         GeometryReader { geometry in titleHandle(in: geometry.size) }
                                     }
                                 }
