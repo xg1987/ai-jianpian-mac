@@ -73,11 +73,11 @@ enum CaptionRenderer {
         return drawn.transformed(by: CGAffineTransform(translationX: ((output.width - e.width) / 2).rounded(), y: y.rounded()))
     }
 
-    /// Heavy words in the text colour, with an outline if it has one, the lit one in the highlight colour.
+    /// Caption words in the text colour, with an outline if it has one, the lit one in the highlight colour.
     private static func draw(words: [String], lit: Int?, style: CaptionStyle, output: CGSize) -> CIImage? {
         let pt = CGFloat(style.size) * min(output.width, output.height) / 1080
         let ns = { (c: RGBA) in NSColor(srgbRed: c.r, green: c.g, blue: c.b, alpha: c.a) }
-        let font = NSFont.systemFont(ofSize: pt, weight: .heavy)
+        let font = EditorTypeface.font(ofSize: pt)
         let para = NSMutableParagraphStyle()
         para.alignment = .center
         para.lineBreakMode = .byWordWrapping

@@ -32,7 +32,7 @@ from pathlib import Path
 info=plistlib.loads(Path('Info.plist').read_bytes())
 info.update(CFBundleIdentifier='cn.yishangyuan.aijianpian.mac',CFBundleName='AI剪片 Mac',
             CFBundleDisplayName='AI剪片 Mac',CFBundleExecutable='Editroom',CFBundleIconFile='AppIcon',
-            CFBundleShortVersionString='0.1.1',CFBundleVersion='2',LSMinimumSystemVersion='14.0',
+            CFBundleShortVersionString='0.1.2',CFBundleVersion='3',LSMinimumSystemVersion='14.0',
             CFBundlePackageType='APPL',CFBundleDevelopmentRegion='en',NSHighResolutionCapable=True,
             LSApplicationCategoryType='public.app-category.video')
 Path(sys.argv[1]).write_bytes(plistlib.dumps(info,sort_keys=False))

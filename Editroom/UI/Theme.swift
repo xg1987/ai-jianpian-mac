@@ -202,7 +202,7 @@ enum Theme {
     static var meterLow: Color { c(p.meterLow) }
     static var chip: Color { c(p.chip) }
     /// Small spaced-out section labels.
-    static func label(_ size: CGFloat = 10) -> Font { .system(size: size, weight: .semibold) }
+    static func label(_ size: CGFloat = 10) -> Font { EditorTypeface.ui(size: size, weight: .semibold) }
     static var accent: Color { c(p.accent) }
     static var alert: Color { Color(nsColor: NS.alert) }
     static var scheme: ColorScheme { current.isLight ? .light : .dark }

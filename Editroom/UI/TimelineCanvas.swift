@@ -1417,7 +1417,7 @@ final class TimelineCanvas: NSView {
     // MARK: Drawing
 
     private static let labelAttrs: [NSAttributedString.Key: Any] = [
-        .font: NSFont.systemFont(ofSize: 10.5, weight: .semibold),
+        .font: EditorTypeface.font(ofSize: 10.5, weight: .semibold),
         .foregroundColor: NSColor(white: 1, alpha: 0.95),
         // Keeps names readable where the waveform runs up behind them.
         .shadow: {
@@ -1718,12 +1718,12 @@ final class TimelineCanvas: NSView {
     }
 
     private static var captionAttrs: [NSAttributedString.Key: Any] { [
-        .font: NSFont.systemFont(ofSize: 10.5, weight: .medium),
+        .font: EditorTypeface.font(ofSize: 10.5, weight: .medium),
         .foregroundColor: NSColor.white.withAlphaComponent(0.92),
     ] }
 
     private static var hintAttrs: [NSAttributedString.Key: Any] { [
-        .font: NSFont.systemFont(ofSize: 11.5),
+        .font: EditorTypeface.font(ofSize: 11.5),
         .foregroundColor: Theme.NS.hint,
     ] }
 
@@ -2348,7 +2348,7 @@ struct MarkerPanel: View {
             }
             TextField("Name", text: $name)
                 .textFieldStyle(.plain)
-                .font(.system(size: 12.5, weight: .medium))
+                .font(EditorTypeface.ui(size: 12.5, weight: .medium))
                 .foregroundStyle(Theme.text)
                 .padding(.horizontal, 10)
                 .frame(height: 30)
@@ -2416,7 +2416,7 @@ private struct MarkerRow: View {
         Button(action: action) {
             HStack(spacing: 9) {
                 Circle().fill(Color(hex: marker.tint.hex)).frame(width: 7, height: 7)
-                Text(marker.name).font(.system(size: 12)).foregroundStyle(current ? Theme.text : Theme.textDim).lineLimit(1)
+                Text(marker.name).font(EditorTypeface.ui(size: 12)).foregroundStyle(current ? Theme.text : Theme.textDim).lineLimit(1)
                 Spacer()
                 Text(Timecode.string(marker.time, fps: fps))
                     .font(.system(size: 10.5, design: .monospaced))

@@ -50,7 +50,7 @@ struct ExportSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Text("Export")
-                .font(.system(size: 16, weight: .semibold))
+                .font(EditorTypeface.ui(size: 16, weight: .semibold))
                 .foregroundStyle(SheetStyle.text)
                 .padding(.bottom, 16)
 
@@ -101,7 +101,7 @@ struct ExportSheet: View {
                         .padding(.leading, -4)
                     Spacer(minLength: 0)
                 }
-                .font(.system(size: 11.5, weight: .medium))
+                .font(EditorTypeface.ui(size: 11.5, weight: .medium))
                 .foregroundStyle(SheetStyle.text)
                 .padding(.horizontal, 11)
                 .frame(height: h)
@@ -191,7 +191,7 @@ struct ExportSheet: View {
                 }
             } else {
                 Text("For Final Cut Pro and DaVinci Resolve. References original media files on disk without rendering.")
-                    .font(.system(size: 11))
+                    .font(EditorTypeface.ui(size: 11))
                     .foregroundStyle(SheetStyle.label)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.top, 4)
@@ -202,7 +202,7 @@ struct ExportSheet: View {
     private func row<C: View>(_ title: String, @ViewBuilder _ content: () -> C) -> some View {
         HStack(spacing: 0) {
             Text(title)
-                .font(.system(size: 11.5))
+                .font(EditorTypeface.ui(size: 11.5))
                 .foregroundStyle(SheetStyle.label)
                 .frame(width: 84, alignment: .leading)
             content()
@@ -229,7 +229,7 @@ struct ExportSheet: View {
                         if isVideo, Upscaler.shared.available, max(size.width, size.height) > CGFloat(max(p.width, p.height)) + 1 {
                             HStack(spacing: 5) {
                                 Image(systemName: "arrow.up.left.and.arrow.down.right").font(.system(size: 9.5, weight: .semibold))
-                                Text("Upscaled from \(min(p.width, p.height))p").font(.system(size: 11, weight: .medium))
+                                Text("Upscaled from \(min(p.width, p.height))p").font(EditorTypeface.ui(size: 11, weight: .medium))
                             }
                             .foregroundStyle(Color(hex: 0xF2F2F0))
                             .padding(.horizontal, 7)
@@ -283,7 +283,7 @@ struct ExportSheet: View {
         return VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Text("FCPXML 1.10 TIMELINE")
-                    .font(.system(size: 10, weight: .semibold))
+                    .font(EditorTypeface.ui(size: 10, weight: .semibold))
                     .kerning(1.1)
                     .foregroundStyle(SheetStyle.label)
                 Spacer()
@@ -298,7 +298,7 @@ struct ExportSheet: View {
             }
             Spacer(minLength: 0)
             Text("Editroom-only effects (color grades, voice isolation, speed ramps) don't transfer via XML.")
-                .font(.system(size: 10.5))
+                .font(EditorTypeface.ui(size: 10.5))
                 .foregroundStyle(SheetStyle.label.opacity(0.8))
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -315,7 +315,7 @@ struct ExportSheet: View {
                 .foregroundStyle(SheetStyle.label)
                 .frame(width: 14)
             Text(text)
-                .font(.system(size: 11.5))
+                .font(EditorTypeface.ui(size: 11.5))
                 .foregroundStyle(SheetStyle.text)
                 .lineLimit(2)
         }
@@ -330,7 +330,7 @@ struct ExportSheet: View {
             if let symbol {
                 Image(systemName: symbol).font(.system(size: 11.5)).foregroundStyle(SheetStyle.label)
             }
-            Text(text).font(.system(size: 11.5)).foregroundStyle(SheetStyle.label).lineLimit(1)
+            Text(text).font(EditorTypeface.ui(size: 11.5)).foregroundStyle(SheetStyle.label).lineLimit(1)
         }
     }
 
@@ -419,7 +419,7 @@ struct ExportSheet: View {
         HStack(spacing: 10) {
             if let failure {
                 Text(failure)
-                    .font(.system(size: 11.5))
+                    .font(EditorTypeface.ui(size: 11.5))
                     .foregroundStyle(Color(hex: 0xFF7A6B))
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -447,7 +447,7 @@ private struct FolderButton: View {
         Button(action: action) {
             HStack(spacing: 8) {
                 Text((folder.path as NSString).abbreviatingWithTildeInPath)
-                    .font(.system(size: 11.5, weight: .medium))
+                    .font(EditorTypeface.ui(size: 11.5, weight: .medium))
                     .foregroundStyle(SheetStyle.text)
                     .lineLimit(1)
                     .truncationMode(.head)
@@ -712,7 +712,7 @@ struct PillButton: View {
     var body: some View {
         Button(action: action) {
             Text(title)
-                .font(.system(size: 11.5, weight: .semibold))
+                .font(EditorTypeface.ui(size: 11.5, weight: .semibold))
                 .foregroundStyle(prominent ? Theme.onText : Theme.text)
                 .padding(.horizontal, large ? 18 : 15)
                 .frame(height: 28)
@@ -760,7 +760,7 @@ private struct SheetMenu<Content: View>: View {
                 if let symbol {
                     Image(systemName: symbol).font(.system(size: 12, weight: .medium)).foregroundStyle(Theme.accent)
                 }
-                Text(label).font(.system(size: 11.5, weight: .medium)).foregroundStyle(SheetStyle.text).lineLimit(1)
+                Text(label).font(EditorTypeface.ui(size: 11.5, weight: .medium)).foregroundStyle(SheetStyle.text).lineLimit(1)
                 Spacer(minLength: 4)
                 Image(systemName: "chevron.down").font(.system(size: 8.5, weight: .bold)).foregroundStyle(SheetStyle.text.opacity(0.85))
             }

@@ -102,6 +102,7 @@ struct WindowRoot: View {
     var body: some View {
         let model = workspace.active
         ContentView(model: model)
+            .font(EditorTypeface.ui(size: NSFont.systemFontSize))
             .id(ObjectIdentifier(model))
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
             // The title bar in the panel black, not macOS's lighter default.
@@ -318,7 +319,7 @@ struct MagicButton: View {
                     .foregroundStyle(Theme.text)
             }
             Text(text)
-                .font(.system(size: 11.5, weight: .semibold))
+                .font(EditorTypeface.ui(size: 11.5, weight: .semibold))
                 .foregroundStyle(Theme.text)
         }
     }
@@ -329,7 +330,7 @@ struct MagicButton: View {
             // Kept at its own size (long ones cut short by hand): in the toolbar, anything that can
             // shrink is shrunk, and the button must never be.
             Text(Self.clipped(status ?? ""))
-                .font(.system(size: 11.5))
+                .font(EditorTypeface.ui(size: 11.5))
                 .foregroundStyle(Theme.text.opacity(0.6))
                 .monospacedDigit()
                 .lineLimit(1)
@@ -371,7 +372,7 @@ struct MagicButton: View {
                         .font(.system(size: 9, weight: .semibold))
                         .foregroundStyle(Theme.accent)
                     Text("Stop")
-                        .font(.system(size: 11.5, weight: .semibold))
+                        .font(EditorTypeface.ui(size: 11.5, weight: .semibold))
                         .foregroundStyle(Theme.text)
                 }
                 .opacity(offerStop ? 1 : 0)

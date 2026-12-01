@@ -337,6 +337,7 @@ struct EditroomApp: App {
         }
         Settings {
             SettingsView(model: model)
+                .font(EditorTypeface.ui(size: NSFont.systemFontSize))
         }
     }
 

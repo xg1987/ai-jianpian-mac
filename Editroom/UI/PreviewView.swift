@@ -386,7 +386,7 @@ struct TransportBar: View {
                 } label: {
                     HStack(spacing: 4) {
                         Text(Self.zooms.first { $0.1 == zoom }?.0 ?? "Fit")
-                            .font(.system(size: 11.5, weight: .medium))
+                            .font(EditorTypeface.ui(size: 11.5, weight: .medium))
                         Image(systemName: "chevron.down").font(.system(size: 7.5, weight: .bold))
                     }
                     .foregroundStyle(Theme.textDim)
@@ -439,7 +439,7 @@ private struct SourceFrame: View {
             }
             HStack(spacing: 6) {
                 // Trimming a clip's edge: just the time (the clip is the one being dragged).
-                if current.note == nil { Text(a.name).font(.system(size: 11.5, weight: .semibold)) }
+                if current.note == nil { Text(a.name).font(EditorTypeface.ui(size: 11.5, weight: .semibold)) }
                 Text(Timecode.string(current.time, fps: fps)).font(Theme.mono(11.5, .regular))
                     .foregroundStyle(Color(hex: current.note == nil ? 0x9A9A96 : 0xF2F2F0))
             }
@@ -490,13 +490,13 @@ private struct EmptyViewerPrompt: View {
                 .frame(width: 96, height: 70)
                 // Centred when they wrap (a vertical frame is narrow), and kept off the dashed edge.
                 Text(hasMedia ? "Drag media from the library to the timeline" : "Drop video, audio or images anywhere")
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(EditorTypeface.ui(size: 13, weight: .semibold))
                     .foregroundStyle(text)
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
                 Text(hasMedia ? "or double-click it to add it at the playhead"
                               : "or press ⌘I to import  ·  MP4, MOV, MKV, WebM, WAV, MP3, JPG, PNG")
-                    .font(.system(size: 11.5))
+                    .font(EditorTypeface.ui(size: 11.5))
                     .foregroundStyle(faint)
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)

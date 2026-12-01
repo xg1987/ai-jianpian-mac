@@ -61,7 +61,7 @@ struct SettingsView: View {
         return Button { tabKey = item.key } label: {
             VStack(spacing: 3) {
                 Image(systemName: item.symbol).font(.system(size: 20)).frame(width: 28, height: 26)
-                Text(item.rawValue).font(.system(size: 13))
+                Text(item.rawValue).font(EditorTypeface.ui(size: 13))
             }
             .foregroundStyle(selected ? Theme.text : Theme.textDim)
             .padding(.horizontal, 10)
@@ -82,7 +82,7 @@ private struct PageTitle: View {
     init(_ text: String) { self.text = text }
     var body: some View {
         Text(text)
-            .font(.system(size: 20, weight: .semibold))
+            .font(EditorTypeface.ui(size: 20, weight: .semibold))
             .foregroundStyle(Theme.text)
             .padding(.top, 4)
             .padding(.bottom, 16)
@@ -246,8 +246,8 @@ private struct SettingsRow<Control: View>: View {
     var body: some View {
         HStack(spacing: 14) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(.system(size: 13)).foregroundStyle(Theme.text)
-                if let detail { Text(detail).font(.system(size: 11)).foregroundStyle(Theme.textDim) }
+                Text(title).font(EditorTypeface.ui(size: 13)).foregroundStyle(Theme.text)
+                if let detail { Text(detail).font(EditorTypeface.ui(size: 11)).foregroundStyle(Theme.textDim) }
             }
             Spacer(minLength: 0)
             control
@@ -315,7 +315,7 @@ private struct ThemeChoice: View {
                     .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
                         .strokeBorder(selected ? Theme.accent : (hovering ? Theme.ink.opacity(0.25) : .clear), lineWidth: 2))
                 Text(theme.name)
-                    .font(.system(size: 11.5, weight: selected ? .semibold : .regular))
+                    .font(EditorTypeface.ui(size: 11.5, weight: selected ? .semibold : .regular))
                     .foregroundStyle(selected ? Theme.text : Theme.textDim)
             }
             .contentShape(Rectangle())
@@ -462,7 +462,7 @@ private struct ShortcutSettings: View {
                     Image(systemName: "magnifyingglass").font(.system(size: 11)).foregroundStyle(Theme.textFaint)
                     TextField("Search shortcuts", text: $search)
                         .textFieldStyle(.plain)
-                        .font(.system(size: 12.5))
+                        .font(EditorTypeface.ui(size: 12.5))
                         .foregroundStyle(Theme.text)
                 }
                 .padding(.horizontal, 10)
@@ -496,7 +496,7 @@ private struct ShortcutSettings: View {
             Divider().overlay(Theme.stroke)
             HStack {
                 Text(recorder.note ?? (keys.recording != nil ? "Press the new shortcut, or Esc to cancel." : "Click a shortcut to change it. Right-click for more."))
-                    .font(.system(size: 11.5))
+                    .font(EditorTypeface.ui(size: 11.5))
                     .foregroundStyle(recorder.note != nil ? Theme.text : Theme.textDim)
                     .lineLimit(2)
                 Spacer()
@@ -520,7 +520,7 @@ private struct SkimPlayRow: View {
     var body: some View {
         HStack(spacing: 8) {
             Text("↳  While skimming, play from")
-                .font(.system(size: 12))
+                .font(EditorTypeface.ui(size: 12))
                 .foregroundStyle(Theme.textDim)
             Spacer()
             SegmentedChoice(options: [(false, "Playhead"), (true, "Skimmer")], selection: $fromSkimmer)
@@ -542,7 +542,7 @@ private struct ShortcutRow: View {
     var body: some View {
         HStack(spacing: 8) {
             Text(action.title)
-                .font(.system(size: 12.5))
+                .font(EditorTypeface.ui(size: 12.5))
                 .foregroundStyle(Theme.text)
             if keys.isChanged(action) {
                 Circle().fill(Theme.accent).frame(width: 5, height: 5).help("Changed from the default")
@@ -550,14 +550,14 @@ private struct ShortcutRow: View {
             Spacer()
             if recording {
                 Text("Press keys…")
-                    .font(.system(size: 11.5, weight: .semibold))
+                    .font(EditorTypeface.ui(size: 11.5, weight: .semibold))
                     .foregroundStyle(Theme.text)
                     .padding(.horizontal, 10)
                     .frame(height: 22)
                     .background(Capsule().fill(Theme.accent.opacity(0.25)))
                     .overlay(Capsule().strokeBorder(Theme.accent.opacity(0.8)))
             } else if keys.combos(action).isEmpty {
-                Text("None").font(.system(size: 11.5)).foregroundStyle(Theme.textFaint)
+                Text("None").font(EditorTypeface.ui(size: 11.5)).foregroundStyle(Theme.textFaint)
             } else {
                 HStack(spacing: 4) {
                     ForEach(keys.combos(action), id: \.self) { KeyCap(text: $0.display) }
@@ -584,7 +584,7 @@ private struct KeyCap: View {
     let text: String
     var body: some View {
         Text(text)
-            .font(.system(size: 11.5, weight: .medium))
+            .font(EditorTypeface.ui(size: 11.5, weight: .medium))
             .foregroundStyle(Theme.text)
             .padding(.horizontal, 7)
             .frame(minWidth: 24, minHeight: 22)
@@ -638,7 +638,7 @@ private struct MagicSettings: View {
                     }
                     .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Theme.field))
                     Text("Connected apps use your own Claude or ChatGPT plan; no API key needed. Disconnecting stops Editroom answering that app, for Magic and for edits you ask for in the app.")
-                        .font(.system(size: 11))
+                        .font(EditorTypeface.ui(size: 11))
                         .foregroundStyle(Theme.textFaint)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -652,18 +652,18 @@ private struct MagicSettings: View {
                               isOn: $server.enabled)
                     OwnAgentRow(enabled: server.enabled)
                     if let problem = server.problem, server.enabled {
-                        Text(problem).font(.system(size: 11.5)).foregroundStyle(Color(hex: 0xE5735C))
+                        Text(problem).font(EditorTypeface.ui(size: 11.5)).foregroundStyle(Color(hex: 0xE5735C))
                     }
                     // Only agents that have done something in the last minute.
                     TimelineView(.periodic(from: .now, by: 5)) { context in
                         let active = server.clients.values.filter { context.date.timeIntervalSince($0.lastSeen) < 60 }
                         if !active.isEmpty {
                             HStack(spacing: 10) {
-                                Text("Working now:").font(.system(size: 11.5)).foregroundStyle(Theme.textDim)
+                                Text("Working now:").font(EditorTypeface.ui(size: 11.5)).foregroundStyle(Theme.textDim)
                                 ForEach(active.sorted { $0.lastSeen > $1.lastSeen }) { c in
                                     HStack(spacing: 5) {
                                         Circle().fill(Color(nsColor: MCPTools.color(for: c.name))).frame(width: 7, height: 7)
-                                        Text(c.name).font(.system(size: 11.5, weight: .medium)).foregroundStyle(Theme.text)
+                                        Text(c.name).font(EditorTypeface.ui(size: 11.5, weight: .medium)).foregroundStyle(Theme.text)
                                     }
                                 }
                             }
@@ -702,9 +702,9 @@ private struct OwnAgentRow: View {
     var body: some View {
         HStack(alignment: .top, spacing: 16) {
             VStack(alignment: .leading, spacing: 3) {
-                Text("Connect another AI app").font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.text)
+                Text("Connect another AI app").font(EditorTypeface.ui(size: 13, weight: .semibold)).foregroundStyle(Theme.text)
                 Text("Using a different AI app? Copy this prompt and paste it in, and it connects itself and can start editing.")
-                    .font(.system(size: 11.5)).foregroundStyle(Theme.textDim)
+                    .font(EditorTypeface.ui(size: 11.5)).foregroundStyle(Theme.textDim)
                     .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 12)
@@ -739,9 +739,9 @@ private struct ToggleRow: View {
     var body: some View {
         HStack(alignment: .top, spacing: 16) {
             VStack(alignment: .leading, spacing: 3) {
-                Text(title).font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.text)
+                Text(title).font(EditorTypeface.ui(size: 13, weight: .semibold)).foregroundStyle(Theme.text)
                 Text(note)
-                    .font(.system(size: 11.5))
+                    .font(EditorTypeface.ui(size: 11.5))
                     .foregroundStyle(Theme.textDim)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -802,9 +802,9 @@ private struct AppRow: View {
             .opacity(state == .missing ? 0.5 : 1)
 
             VStack(alignment: .leading, spacing: 2) {
-                Text(app.title).font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.text)
+                Text(app.title).font(EditorTypeface.ui(size: 13, weight: .semibold)).foregroundStyle(Theme.text)
                 Text(note)
-                    .font(.system(size: 11.5))
+                    .font(EditorTypeface.ui(size: 11.5))
                     .foregroundStyle(isFailed ? Color(hex: 0xE5735C) : Theme.textDim)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -867,7 +867,7 @@ private struct UpdateSettings: View {
         @ViewBuilder let content: Content
         var body: some View {
             VStack(alignment: .leading, spacing: 12) {
-                Text(title).font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.text)
+                Text(title).font(EditorTypeface.ui(size: 13, weight: .semibold)).foregroundStyle(Theme.text)
                 content
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -884,7 +884,7 @@ private struct UpdateSettings: View {
                 Text(name).foregroundStyle(Theme.textDim)
                 Text(value).foregroundStyle(Theme.text).textSelection(.enabled)
             }
-            .font(.system(size: 12.5))
+            .font(EditorTypeface.ui(size: 12.5))
         }
     }
 }

@@ -71,7 +71,7 @@ private struct MoreTabsButton: View {
         } label: {
             HStack(spacing: 5) {
                 Text("\(hidden.count) more tab\(hidden.count == 1 ? "" : "s")")
-                    .font(.system(size: 12.5, weight: .medium))
+                    .font(EditorTypeface.ui(size: 12.5, weight: .medium))
                     .lineLimit(1)
                 Image(systemName: "chevron.down")
                     .font(.system(size: 9, weight: .semibold))
@@ -151,7 +151,7 @@ private struct TabItem: View {
         let showsClose = closable && (single ? hovering : active || hovering)
         HStack(spacing: 6) {
             Text(model.title)
-                .font(.system(size: 12.5, weight: .medium))
+                .font(EditorTypeface.ui(size: 12.5, weight: .medium))
                 .foregroundStyle(active && !single ? Theme.text : Theme.textDim)
                 .lineLimit(1)
                 .truncationMode(.tail)

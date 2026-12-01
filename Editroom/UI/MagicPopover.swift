@@ -76,11 +76,11 @@ struct MagicPopover: View {
                                                : "Let ChatGPT edit for you, with your ChatGPT plan. It works through Codex in the ChatGPT app.") {
                     VStack(spacing: 7) {
                         PillButton(title: "Connect \(kind.name)", prominent: true) { connect(kind) }
-                        Text("No API key needed").font(.system(size: 10.5)).foregroundStyle(Theme.textFaint)
+                        Text("No API key needed").font(EditorTypeface.ui(size: 10.5)).foregroundStyle(Theme.textFaint)
                     }
                 }
                 if case .failed(let why) = connections.states[app(for: kind)] {
-                    Text(why).font(.system(size: 11)).foregroundStyle(Color(hex: 0xE5735C)).frame(maxWidth: .infinity).padding(.top, 6)
+                    Text(why).font(EditorTypeface.ui(size: 11)).foregroundStyle(Color(hex: 0xE5735C)).frame(maxWidth: .infinity).padding(.top, 6)
                 }
             } else if !ai.runnable(kind) {
                 // Connected for use from the Claude app, but Magic runs Claude Code, which the Claude
@@ -102,7 +102,7 @@ struct MagicPopover: View {
             VStack(alignment: .leading, spacing: 0) {
                 HStack {
                     Text(hasEdit ? "What should change?" : "What should it make?")
-                        .font(.system(size: 13, weight: .semibold))
+                        .font(EditorTypeface.ui(size: 13, weight: .semibold))
                         .foregroundStyle(Theme.text)
                     Spacer()
                     if LocalBrain.available {
@@ -125,7 +125,7 @@ struct MagicPopover: View {
                         .padding(.bottom, 11)
                 } else if let why = LocalBrain.unavailableReason {
                     Text(why)
-                        .font(.system(size: 11))
+                        .font(EditorTypeface.ui(size: 11))
                         .foregroundStyle(Theme.textFaint)
                         .fixedSize(horizontal: false, vertical: true)
                         .padding(.bottom, 11)
@@ -136,7 +136,7 @@ struct MagicPopover: View {
                         VStack(alignment: .leading, spacing: 5) {
                             HStack(spacing: 4) {
                                 Image(systemName: "apple.logo").font(.system(size: 10, weight: .semibold))
-                                Text("Apple Intelligence").font(.system(size: 11, weight: .medium))
+                                Text("Apple Intelligence").font(EditorTypeface.ui(size: 11, weight: .medium))
                             }
                             .foregroundStyle(Theme.textDim)
                             .padding(.leading, 2)
@@ -225,7 +225,7 @@ private struct AITab: View {
                         .frame(width: 15, height: 15)
                         .offset(y: -1.5)
                 }
-                Text(tab.name).font(.system(size: 11.5, weight: .semibold))
+                Text(tab.name).font(EditorTypeface.ui(size: 11.5, weight: .semibold))
             }
             .foregroundStyle(on || hovering ? Theme.text : Theme.textDim)
             .frame(maxWidth: .infinity)
@@ -276,11 +276,11 @@ private struct Centered<Buttons: View>: View {
         VStack(spacing: 0) {
             logo.padding(.bottom, 9)
             Text(title)
-                .font(.system(size: 13, weight: .semibold))
+                .font(EditorTypeface.ui(size: 13, weight: .semibold))
                 .foregroundStyle(Theme.text)
                 .padding(.bottom, 4)
             Text(text)
-                .font(.system(size: 11.5))
+                .font(EditorTypeface.ui(size: 11.5))
                 .foregroundStyle(Theme.textDim)
                 .multilineTextAlignment(.center)
                 .lineSpacing(2)
@@ -345,7 +345,7 @@ private struct PromptForm: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
                 Text(hasEdit ? "What should change?" : "What should it make?")
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(EditorTypeface.ui(size: 13, weight: .semibold))
                     .foregroundStyle(Theme.text)
                 Spacer()
                 // Ideas fill the box, to send as they are or change first.
@@ -557,7 +557,7 @@ private struct PlanNote: View {
     let text: String
     var body: some View {
         Text(text)
-            .font(.system(size: 10.5))
+            .font(EditorTypeface.ui(size: 10.5))
             .foregroundStyle(Theme.textFaint)
             .padding(.leading, 4)
     }
@@ -897,13 +897,13 @@ private struct MentionList: View {
                             Circle().fill(Color(hex: tint)).frame(width: 7, height: 7)
                         }
                         Text("@" + option.name)
-                            .font(.system(size: 12, weight: .medium))
+                            .font(EditorTypeface.ui(size: 12, weight: .medium))
                             .foregroundStyle(!option.enabled ? Theme.textFaint : i == picked ? Theme.text : Theme.textDim)
                             .lineLimit(1)
                             .truncationMode(.middle)
                         Spacer(minLength: 8)
                         Text(option.detail)
-                            .font(.system(size: 11).monospacedDigit())
+                            .font(EditorTypeface.ui(size: 11).monospacedDigit())
                             .foregroundStyle(Theme.textFaint)
                             .lineLimit(1)
                     }
@@ -930,7 +930,7 @@ private struct ChipLabel: View {
     var body: some View {
         HStack(spacing: 4) {
             if let symbol { Image(systemName: symbol).font(.system(size: 10, weight: .semibold)) }
-            Text(title).font(.system(size: 11, weight: .medium))
+            Text(title).font(EditorTypeface.ui(size: 11, weight: .medium))
             Image(systemName: "chevron.down").font(.system(size: 8, weight: .bold)).opacity(0.7)
         }
         .foregroundStyle(Theme.chip)
@@ -1017,9 +1017,9 @@ struct MagicNoteView: View {
                         .frame(width: 18, height: 18)
                         .offset(y: -1.5)
                 }
-                Text(note.agent?.name ?? "Local").font(.system(size: 12, weight: .semibold)).foregroundStyle(Theme.text)
+                Text(note.agent?.name ?? "Local").font(EditorTypeface.ui(size: 12, weight: .semibold)).foregroundStyle(Theme.text)
                 if !note.detail.isEmpty {
-                    Text(note.detail).font(.system(size: 11)).foregroundStyle(Theme.textFaint)
+                    Text(note.detail).font(EditorTypeface.ui(size: 11)).foregroundStyle(Theme.textFaint)
                 }
             }
             // AIs write links in Markdown ([CC0](https://…)): shown as links you can click.
@@ -1027,7 +1027,7 @@ struct MagicNoteView: View {
                                         options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))
                  ?? AttributedString(note.text))
                 .tint(Color(hex: 0x8AB4FF))
-                .font(.system(size: 12.5))
+                .font(EditorTypeface.ui(size: 12.5))
                 .foregroundStyle(Theme.text)
                 .lineSpacing(2)
                 .fixedSize(horizontal: false, vertical: true)
@@ -1460,7 +1460,7 @@ private final class HistoryRow: NSView {
         let height = ceil(font.boundingRectForFont.height * lines) + 8
         super.init(frame: CGRect(x: 0, y: 0, width: width, height: height))
         badge.stringValue = MagicAgent.Tab(rawValue: entry.tab)?.name ?? ""
-        badge.font = NSFont.systemFont(ofSize: 11, weight: .semibold)
+        badge.font = EditorTypeface.font(ofSize: 11, weight: .semibold)
         badge.alignment = .center
         badge.sizeToFit()
         let bw = badge.frame.width + 14, bh: CGFloat = 18

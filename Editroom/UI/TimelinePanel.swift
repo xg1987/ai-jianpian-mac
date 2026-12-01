@@ -79,11 +79,11 @@ struct RangeReadout: View {
             point("Out", p.outPoint ?? p.duration)
             if let r = range {
                 Text("· " + Self.length(r.end - r.start))
-                    .font(.system(size: 11, weight: .medium).monospacedDigit())
+                    .font(EditorTypeface.ui(size: 11, weight: .medium).monospacedDigit())
                     .foregroundStyle(Theme.textFaint)
             }
             Button { model.clearRange() } label: {
-                Text("✕").font(.system(size: 10, weight: .semibold))
+                Text("✕").font(EditorTypeface.ui(size: 10, weight: .semibold))
                     .foregroundStyle(hoveringClear ? Theme.text : Theme.textFaint)
                     .frame(width: 16, height: 16)
                     .contentShape(Rectangle())
@@ -100,7 +100,7 @@ struct RangeReadout: View {
     private func point(_ label: String, _ t: Double) -> some View {
         Button { model.seek(to: t) } label: {
             HStack(spacing: 5) {
-                Text(label).font(.system(size: 11, weight: .medium)).foregroundStyle(Theme.textFaint)
+                Text(label).font(EditorTypeface.ui(size: 11, weight: .medium)).foregroundStyle(Theme.textFaint)
                 Text(Timecode.string(t, fps: model.project.fps))
                     .font(.system(size: 11, weight: .medium, design: .monospaced))
                     .foregroundStyle(Theme.text)
@@ -154,7 +154,7 @@ struct ToggleChip: View {
             // On is the same grey as the Split and Delete commands, off matches a disabled Delete: its
             // own 0.4 with macOS halving a disabled button again, so 0.2. Neither has a key behind it,
             // only a faint one on hover.
-            Text(title).font(.system(size: 11.5, weight: .medium))
+            Text(title).font(EditorTypeface.ui(size: 11.5, weight: .medium))
             .foregroundStyle(on ? (hovering ? Theme.text : Theme.textDim) : Theme.textDim.opacity(hovering ? 0.6 : 0.2))
             .padding(.horizontal, 10)
             .frame(height: 24)
@@ -179,7 +179,7 @@ struct TextAction: View {
     var body: some View {
         Button(action: action) {
             Text(title)
-                .font(.system(size: 11.5, weight: .medium))
+                .font(EditorTypeface.ui(size: 11.5, weight: .medium))
                 .foregroundStyle(hovering ? Theme.text : Theme.textDim)
                 .padding(.horizontal, 9)
                 .frame(height: 24)
@@ -500,7 +500,7 @@ struct CaptionHeader: View {
                 model.setCaptionsHidden(!track.hidden)
             }
             Text("Captions")
-                .font(.system(size: 10.5, weight: .medium))
+                .font(EditorTypeface.ui(size: 10.5, weight: .medium))
                 .foregroundStyle(focused ? Theme.text : Theme.textDim)
                 .padding(.leading, 4)
             Spacer(minLength: 0)
@@ -530,7 +530,7 @@ struct AddTrackButton: View {
         Button(action: action) {
             HStack(spacing: 5) {
                 Image(systemName: "plus").font(.system(size: 9, weight: .bold))
-                Text(label).font(.system(size: 10, weight: .medium))
+                Text(label).font(EditorTypeface.ui(size: 10, weight: .medium))
                 Spacer()
             }
             .foregroundStyle(hovering ? Theme.text : Theme.textFaint)
@@ -663,7 +663,7 @@ struct LetterToggle: View {
     var body: some View {
         Button(action: action) {
             Text(letter)
-                .font(.system(size: 10, weight: .bold))
+                .font(EditorTypeface.ui(size: 10, weight: .bold))
                 .foregroundStyle(on ? Color.black.opacity(0.85) : (hovering ? Theme.text : Theme.textDim))
                 .frame(width: 20, height: 20)
                 .background(RoundedRectangle(cornerRadius: 5, style: .continuous)

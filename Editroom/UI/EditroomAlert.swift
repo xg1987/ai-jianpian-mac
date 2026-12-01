@@ -76,7 +76,7 @@ final class EditroomAlert: NSAlert {
         guard let main = buttons.first(where: { $0.keyEquivalent == "\r" }) ?? buttons.first else { return }
         main.attributedTitle = NSAttributedString(string: main.title, attributes: [
             .foregroundColor: NSColor.black,
-            .font: main.font ?? NSFont.systemFont(ofSize: NSFont.systemFontSize),
+            .font: main.font ?? EditorTypeface.font(ofSize: NSFont.systemFontSize),
         ])
         main.needsDisplay = true
     }

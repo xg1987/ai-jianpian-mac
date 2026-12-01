@@ -32,10 +32,10 @@ struct ExportProgressPill: View {
                     .foregroundStyle(Theme.text)
             } else if queue.items.contains(where: { if case .failed = $0.status { return true }; return false }) {
                 Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Color(hex: 0xFF7A6B))
-                Text("Export failed").font(.system(size: 11.5, weight: .medium)).foregroundStyle(Theme.text)
+                Text("Export failed").font(EditorTypeface.ui(size: 11.5, weight: .medium)).foregroundStyle(Theme.text)
             } else if queue.items.contains(where: { $0.status == .done }) {
                 Image(systemName: "checkmark.circle.fill").foregroundStyle(Color(hex: 0x3DDC97))
-                Text("Exported").font(.system(size: 11.5, weight: .medium)).foregroundStyle(Theme.text)
+                Text("Exported").font(EditorTypeface.ui(size: 11.5, weight: .medium)).foregroundStyle(Theme.text)
             }
             if queue.waiting > 0 {
                 Text("+\(queue.waiting)").font(Theme.mono(10)).foregroundStyle(Theme.textDim)
@@ -65,9 +65,9 @@ private struct ExportList: View {
                     icon(item.status)
                         .frame(width: 16)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(item.name).font(.system(size: 11.5, weight: .medium)).foregroundStyle(Theme.text)
+                        Text(item.name).font(EditorTypeface.ui(size: 11.5, weight: .medium)).foregroundStyle(Theme.text)
                             .lineLimit(1).truncationMode(.middle)
-                        Text(detail(item)).font(.system(size: 10)).foregroundStyle(Theme.textFaint).lineLimit(2)
+                        Text(detail(item)).font(EditorTypeface.ui(size: 10)).foregroundStyle(Theme.textFaint).lineLimit(2)
                     }
                     Spacer(minLength: 8)
                     switch item.status {
@@ -88,7 +88,7 @@ private struct ExportList: View {
             if queue.items.contains(where: { $0.status != .running && $0.status != .waiting }) {
                 Button("Clear Finished") { queue.clearFinished() }
                     .buttonStyle(.plain)
-                    .font(.system(size: 11.5, weight: .medium))
+                    .font(EditorTypeface.ui(size: 11.5, weight: .medium))
                     .foregroundStyle(Theme.textDim)
                     .padding(12)
             }

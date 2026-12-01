@@ -37,7 +37,7 @@ struct InspectorView: View {
                     .foregroundStyle(Theme.textDim)
                     .frame(width: 18)
                 Text(title(clips))
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(EditorTypeface.ui(size: 13, weight: .semibold))
                     .foregroundStyle(Theme.text)
                     .lineLimit(1)
                 Spacer()
@@ -129,7 +129,7 @@ struct InspectorView: View {
                 InspectorSection("Caption") {
                     CaptionTextField(model: model, block: b)
                     Text("Corrections apply wherever this clip is used. Delete removes these words from the captions.")
-                        .font(.system(size: 10.5))
+                        .font(EditorTypeface.ui(size: 10.5))
                         .foregroundStyle(Theme.textFaint)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -150,12 +150,12 @@ struct InspectorView: View {
                                 toggle: { $0.outline.toggle() }) { s, c in s.outlineColor = c }
                 if model.captionsWaiting {
                     Text("Listening for what's said in the captioned clips…")
-                        .font(.system(size: 10.5))
+                        .font(EditorTypeface.ui(size: 10.5))
                         .foregroundStyle(Theme.textFaint)
                 } else if let language = transcripts.unsupportedLanguage {
                     // Said, rather than captions made from the wrong language.
                     Text("\(language) speech can't be transcribed on this Mac yet. You can choose the speech language in Settings › General.")
-                        .font(.system(size: 10.5))
+                        .font(EditorTypeface.ui(size: 10.5))
                         .foregroundStyle(Theme.textDim)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -172,7 +172,7 @@ struct InspectorView: View {
                 .foregroundStyle(on == false ? Theme.textFaint : Theme.textDim)
                 .frame(width: 18)
             Text(label)
-                .font(.system(size: 11.5))
+                .font(EditorTypeface.ui(size: 11.5))
                 .foregroundStyle(on == false ? Theme.textFaint : Theme.text)
             // Highlight and outline: an eye right after the name, to show or hide them (as Grade's beside its title).
             if let on, let toggle {
@@ -217,7 +217,7 @@ struct InspectorView: View {
             }
             if !p.settingsLocked && !p.assets.contains(where: { $0.kind == .video }) {
                 Text("Matches the first video you import.")
-                    .font(.system(size: 10))
+                    .font(EditorTypeface.ui(size: 10))
                     .foregroundStyle(Theme.textFaint)
             }
         }
@@ -229,7 +229,7 @@ struct InspectorView: View {
                 Button("HDR (HLG)") { model.setHDR(true) }
             }
             Text(p.isHDR ? "HDR footage keeps its bright highlights and exports as 10\u{2011}bit HEVC." : "HDR footage is converted to SDR.")
-                .font(.system(size: 10))
+                .font(EditorTypeface.ui(size: 10))
                 .foregroundStyle(Theme.textFaint)
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -260,7 +260,7 @@ struct InspectorView: View {
                             .foregroundStyle(Theme.textDim)
                             .frame(width: 18)
                         Text("Fill")
-                            .font(.system(size: 11.5))
+                            .font(EditorTypeface.ui(size: 11.5))
                             .foregroundStyle(Theme.text)
                         Spacer()
                         ColorField(color: c.color) { color in
@@ -604,7 +604,7 @@ struct InspectorView: View {
                     // A shadow shows on what's under the clip: full frame, there's nothing.
                     if c.mask == nil, c.transform.map({ $0.scale >= 0.999 && $0.zoom == nil }) ?? true {
                         Text("Shows once the clip is smaller than the frame (Transform) or masked.")
-                            .font(.system(size: 10.5))
+                            .font(EditorTypeface.ui(size: 10.5))
                             .foregroundStyle(Theme.textFaint)
                             .fixedSize(horizontal: false, vertical: true)
                     }
@@ -909,7 +909,7 @@ struct InspectorView: View {
         } else if clips.count > 1 {
             InspectorSection("Transitions", collapsedByDefault: true) {
                 Text("None of these clips meet another on their track.")
-                    .font(.system(size: 10.5))
+                    .font(EditorTypeface.ui(size: 10.5))
                     .foregroundStyle(Theme.textFaint)
             }
         }
@@ -924,7 +924,7 @@ struct InspectorView: View {
                 .foregroundStyle(Theme.textDim)
                 .frame(width: 18)
             Text(label)
-                .font(.system(size: 11.5))
+                .font(EditorTypeface.ui(size: 11.5))
                 .foregroundStyle(Theme.text)
                 .frame(width: 52, alignment: .leading)
             MenuField(label: t?.kind.label ?? "None", height: 26) {
@@ -969,14 +969,14 @@ struct InspectorView: View {
             }.count : 0
             if short > 0 {
                 Text("\(short) of these \(short == 1 ? "is" : "are") shorter: no more media beyond the cut.")
-                    .font(.system(size: 10))
+                    .font(EditorTypeface.ui(size: 10))
                     .foregroundStyle(Theme.textFaint)
                     .padding(.leading, 26)
             }
             if cuts.count == 1, actual < t.duration - 0.01 {
                 Text(actual > 0 ? String(format: "Shortened to %.2fs: no more media beyond the cut.", actual)
                                 : "Needs media beyond the cut to blend; try Dip to Black.")
-                    .font(.system(size: 10))
+                    .font(EditorTypeface.ui(size: 10))
                     .foregroundStyle(Theme.textFaint)
                     .padding(.leading, 26)
             }
@@ -1104,7 +1104,7 @@ struct InspectorView: View {
                     .foregroundStyle(Theme.textDim)
                     .frame(width: 18)
                 Text("Look")
-                    .font(.system(size: 11.5))
+                    .font(EditorTypeface.ui(size: 11.5))
                     .foregroundStyle(Theme.text)
                     .frame(width: 52, alignment: .leading)
                 MenuField(label: grade.lookLabel, height: 26) {
@@ -1249,7 +1249,7 @@ struct InspectorView: View {
                 .foregroundStyle(Theme.textDim)
                 .frame(width: 18)
             Text(label)
-                .font(.system(size: 11.5))
+                .font(EditorTypeface.ui(size: 11.5))
                 .foregroundStyle(Theme.text)
             Spacer(minLength: 8)
             control()
@@ -1263,7 +1263,7 @@ struct InspectorView: View {
                 .foregroundStyle(dim ? Theme.textFaint : Theme.textDim)
                 .frame(width: 18)
             Text(label)
-                .font(.system(size: 11.5))
+                .font(EditorTypeface.ui(size: 11.5))
                 .foregroundStyle(dim ? Theme.textFaint : Theme.text)
             Spacer()
             ColorField(color: color, onChange: set)
@@ -1514,7 +1514,7 @@ private struct TextLink: View {
     var body: some View {
         Button(action: action) {
             Text(title)
-                .font(.system(size: 11.5, weight: .medium))
+                .font(EditorTypeface.ui(size: 11.5, weight: .medium))
                 .foregroundStyle(hovering ? Theme.accent : Theme.textDim)
                 .contentShape(Rectangle())
         }
@@ -1639,7 +1639,7 @@ private struct ParamRow: View {
                 .foregroundStyle(Theme.textDim)
                 .frame(width: 18)
             Text(label)
-                .font(.system(size: 11.5))
+                .font(EditorTypeface.ui(size: 11.5))
                 .foregroundStyle(Theme.text)
                 .frame(width: labelWidth, alignment: .leading)
             ThinSlider(value: normalised, onEditing: onEditing) { onChange(denormalise($0)) }
@@ -2079,7 +2079,7 @@ private struct EnhanceStatus: View {
             HStack(spacing: 5) {
                 ProgressView().controlSize(.mini).scaleEffect(0.8).frame(width: 10, height: 10)
                 Text("\(Int((working.reduce(0, +) / Double(working.count) * 100).rounded()))%")
-                    .font(.system(size: 10, weight: .regular).monospacedDigit())
+                    .font(EditorTypeface.ui(size: 10, weight: .regular).monospacedDigit())
             }
             .padding(.leading, 4)
             .transition(.opacity)
@@ -2094,7 +2094,7 @@ private struct TitleTextBox: View {
 
     var body: some View {
         TextEditor(text: $text)
-            .font(.system(size: 11.5))
+            .font(EditorTypeface.ui(size: 11.5))
             .scrollContentBackground(.hidden)
             .focused($focused)
             .padding(6)
@@ -2131,7 +2131,7 @@ private struct Segments: View {
         var body: some View {
             Button(action: action) {
                 Text(title)
-                    .font(.system(size: 11, weight: on ? .semibold : .regular))
+                    .font(EditorTypeface.ui(size: 11, weight: on ? .semibold : .regular))
                     .foregroundStyle(on ? Theme.text : (hovering ? Theme.text : Theme.textDim))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(on ? Theme.ink.opacity(0.14) : (hovering ? Theme.hover : .clear)))
@@ -2159,7 +2159,7 @@ struct MenuField<Content: View>: View {
                 if let symbol {
                     Image(systemName: symbol).font(.system(size: 12, weight: .medium)).foregroundStyle(Theme.accent)
                 }
-                Text(label).font(.system(size: 11.5)).foregroundStyle(Theme.text).lineLimit(1).truncationMode(.middle)
+                Text(label).font(EditorTypeface.ui(size: 11.5)).foregroundStyle(Theme.text).lineLimit(1).truncationMode(.middle)
                 Spacer(minLength: 4)
                 Image(systemName: "chevron.down").font(.system(size: 8.5, weight: .bold)).foregroundStyle(Theme.textDim)
             }
@@ -2190,7 +2190,7 @@ private struct FontPicker: View {
         Button { open = true } label: {
             HStack(spacing: 8) {
                 Text(selection.isEmpty ? "System" : selection)
-                    .font(.system(size: 11.5))
+                    .font(EditorTypeface.ui(size: 11.5))
                     .foregroundStyle(Theme.text)
                     .lineLimit(1)
                 Spacer(minLength: 4)
@@ -2236,7 +2236,7 @@ private struct FontList: View {
                 Image(systemName: "magnifyingglass").font(.system(size: 11, weight: .medium)).foregroundStyle(Theme.textFaint)
                 TextField("Search fonts", text: $query)
                     .textFieldStyle(.plain)
-                    .font(.system(size: 11.5))
+                    .font(EditorTypeface.ui(size: 11.5))
                     .focused($focused)
                     .onSubmit { if let first = matches.first { onPick(first) } }
             }
@@ -2251,7 +2251,7 @@ private struct FontList: View {
                                 .id(family)
                         }
                         if matches.isEmpty {
-                            Text("No fonts match").font(.system(size: 11.5)).foregroundStyle(Theme.textFaint).padding(12)
+                            Text("No fonts match").font(EditorTypeface.ui(size: 11.5)).foregroundStyle(Theme.textFaint).padding(12)
                         }
                     }
                     .padding(4)
@@ -2325,7 +2325,7 @@ private struct FrameSizeFields: View {
     var body: some View {
         HStack(spacing: 6) {
             field($w, tag: 0)
-            Text("×").font(.system(size: 11.5)).foregroundStyle(Theme.textFaint)
+            Text("×").font(EditorTypeface.ui(size: 11.5)).foregroundStyle(Theme.textFaint)
             field($h, tag: 1)
         }
         .onAppear(perform: sync)
@@ -2448,7 +2448,7 @@ private struct ColorWheel: View {
             // put as the digits change.
             HStack(spacing: 4) {
                 Text(title)
-                    .font(.system(size: 11.5))
+                    .font(EditorTypeface.ui(size: 11.5))
                     .foregroundStyle(active || level != 0 ? Theme.text : Theme.textDim)
                 if level != 0 || levelDragging {
                     Text(level == 0 ? "0" : (level > 0 ? "+" : "") + "\(Int(level))")
@@ -2752,7 +2752,7 @@ private struct SpeedRampGraph: View {
                 Spacer(minLength: 2)
                 HStack(spacing: 3) {
                     Text("From")
-                        .font(.system(size: 9.5, weight: .medium))
+                        .font(EditorTypeface.ui(size: 9.5, weight: .medium))
                         .foregroundStyle(Theme.textFaint)
                     TextField("", text: $fromText)
                         .textFieldStyle(.plain)
@@ -3121,7 +3121,7 @@ private struct ZoomGraph: View {
                 Spacer(minLength: 2)
                 HStack(spacing: 3) {
                     Text(z.mode == .zoomOut ? "To" : "From")
-                        .font(.system(size: 9.5, weight: .medium))
+                        .font(EditorTypeface.ui(size: 9.5, weight: .medium))
                         .foregroundStyle(Theme.textFaint)
                     TextField("", text: $fromText)
                         .textFieldStyle(.plain)
@@ -3452,7 +3452,7 @@ private struct AxisGraph: View {
                 Spacer(minLength: 2)
                 HStack(spacing: 3) {
                     Text(m.mode == .zoomOut ? "To" : "From")
-                        .font(.system(size: 9.5, weight: .medium))
+                        .font(EditorTypeface.ui(size: 9.5, weight: .medium))
                         .foregroundStyle(Theme.textFaint)
                     TextField("", text: $fromText)
                         .textFieldStyle(.plain)
@@ -3567,7 +3567,7 @@ private struct ShapeLabels<M: Hashable>: View {
             ForEach(options, id: \.0) { value, label, help in
                 Button { pick(value) } label: {
                     Text(label)
-                        .font(.system(size: 10, weight: .medium))
+                        .font(EditorTypeface.ui(size: 10, weight: .medium))
                         .foregroundStyle(Theme.text.opacity(picked == value ? 1 : 0.55))
                         .padding(.horizontal, 6)
                         .frame(height: 15)
@@ -3676,7 +3676,7 @@ private struct CaptionTextField: View {
     var body: some View {
         TextField("", text: $text, axis: .vertical)
             .textFieldStyle(.plain)
-            .font(.system(size: 12, weight: .medium))
+            .font(EditorTypeface.ui(size: 12, weight: .medium))
             .foregroundStyle(Theme.text)
             .lineLimit(1...4)
             .focused($focused)

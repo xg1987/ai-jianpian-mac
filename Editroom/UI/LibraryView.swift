@@ -109,7 +109,7 @@ struct LibraryView: View {
                     if model.project.assets.isEmpty && folders.isEmpty && model.incomingFiles.isEmpty {
                         SearchField(text: $search)
                         Text("Imported media\nappears here")
-                            .font(.system(size: 11.5))
+                            .font(EditorTypeface.ui(size: 11.5))
                             .foregroundStyle(Theme.textFaint)
                             .multilineTextAlignment(.center)
                             .frame(maxWidth: .infinity)
@@ -173,7 +173,7 @@ struct LibraryView: View {
                         }
                         if shown.isEmpty && folders.isEmpty && (model.incomingFiles.isEmpty || searching) {
                             Text(search.contains("\"") || search.contains("“") ? "Nothing says \(search)" : "No media matches “\(search)”")
-                                .font(.system(size: 11.5))
+                                .font(EditorTypeface.ui(size: 11.5))
                                 .foregroundStyle(Theme.textFaint)
                                 .frame(maxWidth: .infinity)
                                 .padding(.top, 8)
@@ -232,7 +232,7 @@ struct LibraryView: View {
                         .frame(height: 150)
                     HStack(spacing: 6) {
                         Image(systemName: "arrow.down.to.line").font(.system(size: 11, weight: .semibold))
-                        Text("Add to Media").font(.system(size: 12, weight: .semibold))
+                        Text("Add to Media").font(EditorTypeface.ui(size: 12, weight: .semibold))
                     }
                     .foregroundStyle(Color(hex: 0xF2F2F0))
                     .padding(.bottom, 22)
@@ -278,7 +278,7 @@ private struct SearchField: View {
                 .help(saying ? "Searching what's said in your clips" : "")
             TextField(prompt, text: $text)
                 .textFieldStyle(.plain)
-                .font(.system(size: 11.5))
+                .font(EditorTypeface.ui(size: 11.5))
                 .foregroundStyle(Theme.text)
                 .focused($focused)
                 .onExitCommand { text = ""; focused = false }
@@ -506,7 +506,7 @@ private struct AssetRow: View {
                 .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
             VStack(alignment: .leading, spacing: 2) {
                 Text(asset.name)
-                    .font(.system(size: 11.5, weight: .medium))
+                    .font(EditorTypeface.ui(size: 11.5, weight: .medium))
                     .foregroundStyle(hovering || selected || picked ? Theme.text : Theme.textDim)
                     .lineLimit(1)
                     .truncationMode(.middle)
@@ -575,7 +575,7 @@ private struct AssetTile: View {
                 .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous)
                     .strokeBorder(picked ? Theme.ink.opacity(0.85) : Theme.control.opacity(selected ? 1 : 0), lineWidth: picked ? 1.5 : 1))
             Text(asset.name)
-                .font(.system(size: 11, weight: .medium))
+                .font(EditorTypeface.ui(size: 11, weight: .medium))
                 .foregroundStyle(hovering || selected || picked ? Theme.text : Theme.textDim)
                 .lineLimit(1)
                 .truncationMode(.middle)
@@ -601,7 +601,7 @@ private struct SaidLine: View {
         (Text("“" + (snippet.before.isEmpty ? "" : snippet.before + " "))
             + Text(snippet.match).bold().foregroundColor(Theme.text)
             + Text((snippet.after.isEmpty ? "" : " " + snippet.after) + "”"))
-            .font(.system(size: 10))
+            .font(EditorTypeface.ui(size: 10))
             .foregroundStyle(Theme.textDim)
             .lineLimit(2)
             .fixedSize(horizontal: false, vertical: true)
@@ -615,7 +615,7 @@ private struct PlaceLine: View {
     let place: String
     var body: some View {
         Text(place)
-            .font(.system(size: 10.5))
+            .font(EditorTypeface.ui(size: 10.5))
             .foregroundStyle(Theme.textFaint)
             .lineLimit(1)
             .truncationMode(.head)
@@ -707,7 +707,7 @@ private struct FolderTile: View {
             // Its name, and how many items are in it at the right.
             HStack(spacing: 6) {
                 Text(tree.name(folder))
-                    .font(.system(size: 11, weight: .medium))
+                    .font(EditorTypeface.ui(size: 11, weight: .medium))
                     .foregroundStyle(hovering || picked ? Theme.text : Theme.textDim)
                     .lineLimit(1)
                     .truncationMode(.middle)
@@ -749,7 +749,7 @@ private struct FolderRow: View {
                 .frame(width: thumbWidth, height: (thumbWidth * 9 / 16).rounded())
             VStack(alignment: .leading, spacing: 2) {
                 Text(tree.name(folder))
-                    .font(.system(size: 11.5, weight: .medium))
+                    .font(EditorTypeface.ui(size: 11.5, weight: .medium))
                     .foregroundStyle(hovering || picked ? Theme.text : Theme.textDim)
                     .lineLimit(1)
                     .truncationMode(.middle)
@@ -818,13 +818,13 @@ private struct MissingFolder: View {
         HStack(spacing: 7) {
             Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 10.5)).foregroundStyle(.yellow)
             Text("“\(folder.name)” can't be found")
-                .font(.system(size: 11))
+                .font(EditorTypeface.ui(size: 11))
                 .foregroundStyle(Theme.text)
                 .lineLimit(1)
             Spacer(minLength: 0)
             Button("Locate…") { model.locateFolder(folder.id) }
                 .buttonStyle(.plain)
-                .font(.system(size: 11, weight: .medium))
+                .font(EditorTypeface.ui(size: 11, weight: .medium))
                 .foregroundStyle(Theme.onText)
                 .padding(.horizontal, 8)
                 .padding(.vertical, 3)
@@ -875,7 +875,7 @@ private struct IncomingTile: View {
             }
             .aspectRatio(16 / 9, contentMode: .fit)
             Text("Importing…")
-                .font(.system(size: 11, weight: .medium))
+                .font(EditorTypeface.ui(size: 11, weight: .medium))
                 .foregroundStyle(Theme.textFaint)
                 .lineLimit(1)
                 .padding(.horizontal, 2)
@@ -901,7 +901,7 @@ private struct IncomingRow: View {
             }
             .frame(width: thumbWidth, height: (thumbWidth * 9 / 16).rounded())
             Text("Importing…")
-                .font(.system(size: 11.5, weight: .medium))
+                .font(EditorTypeface.ui(size: 11.5, weight: .medium))
                 .foregroundStyle(Theme.textFaint)
             Spacer(minLength: 0)
         }

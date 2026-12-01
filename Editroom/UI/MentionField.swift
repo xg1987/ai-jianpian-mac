@@ -22,8 +22,8 @@ struct MentionField: NSViewRepresentable {
     let onKey: (Key) -> Bool
     let controller: MentionController
 
-    static let font = NSFont.systemFont(ofSize: 12.5)
-    static let mentionFont = NSFont.systemFont(ofSize: 12.5, weight: .bold)
+    static let font = EditorTypeface.font(ofSize: 12.5)
+    static let mentionFont = EditorTypeface.font(ofSize: 12.5, weight: .bold)
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
