@@ -13,13 +13,37 @@ struct FirstFrameCover: Codable, Equatable {
     var thumbnail: Data
     var classroomPlate: Data?
     var titleStyle: CoverTitleStyle?
+    var edgeFilled: Bool?
+
+    /// Old covers stored the composited first frame separately from the editable image.
+    mutating func upgradeClassroomEdges() {
+        guard edgeFilled != true, classroomPlate != nil, let source = NSImage(data: base),
+              let full = NSBitmapImageRep(data: picture), let small = NSBitmapImageRep(data: thumbnail) else { return }
+        var cleaned = base
+        if sourceTime != nil, let bitmap = source.cgImage(forProposedRect: nil, context: nil, hints: nil) {
+            let bounds = CGRect(x: 0, y: 0, width: bitmap.width, height: bitmap.height)
+            let inset = max(1, ceil(bounds.width / 360))
+            if let pixels = bitmap.cropping(to: bounds.insetBy(dx: inset, dy: inset)),
+               let data = NSBitmapImageRep(cgImage: pixels).representation(using: .png, properties: [:]) { cleaned = data }
+        }
+        guard let image = NSImage(data: cleaned) else { return }
+        func artwork(_ bitmap: NSBitmapImageRep) -> Data? {
+            CoverArtwork.jpeg(image, canvas: CGSize(width: bitmap.pixelsWide, height: bitmap.pixelsHigh),
+                              title: title, template: template, style: titleStyle ?? CoverTitleStyle(), classroom: true)
+        }
+        guard let updated = artwork(full), let thumb = artwork(small) else { return }
+        base = cleaned
+        picture = updated
+        thumbnail = thumb
+        edgeFilled = true
+    }
 }
 
 enum ClassroomLayout {
     // Reference is 360 × 640. Core Image and AppKit both measure from the bottom.
     static func window(_ size: CGSize) -> CGRect {
-        let bottom = (size.height * 140 / 640).rounded()
-        let top = (size.height * 469 / 640).rounded()
+        let bottom = (size.height * 138 / 640).rounded()
+        let top = (size.height * 472 / 640).rounded()
         return CGRect(x: 0, y: bottom, width: size.width, height: top - bottom)
     }
 
@@ -170,7 +194,7 @@ private enum CoverArtwork {
         }
         if !plateOnly {
             let sx = area.width / image.size.width, sy = area.height / image.size.height
-            let scale = classroom ? min(sx, sy) : max(sx, sy)
+            let scale = max(sx, sy)
             let size = CGSize(width: image.size.width * scale, height: image.size.height * scale)
             context.imageInterpolation = .high
             NSGraphicsContext.saveGraphicsState()
@@ -573,7 +597,7 @@ struct CoverDesigner: View {
             var original = model.project
             original.firstFrameCover = nil
             original.classroomBackground = false
-            original.captions = nil
+            original.removeCaptionTrack()
             try? await Task.sleep(for: .milliseconds(100))
             guard !Task.isCancelled else { return }
             let size = canvas(limit: 4096)
@@ -615,7 +639,7 @@ struct CoverDesigner: View {
         let plate = classroom ? compose(limit: 4096, plateOnly: true) : nil
         guard !classroom || plate != nil else { return }
         let cover = FirstFrameCover(sourceTime: sourceTime, excludesCaptions: sourceTime != nil, base: base, title: title, template: template,
-                                   picture: picture, thumbnail: thumbnail, classroomPlate: plate, titleStyle: style)
+                                   picture: picture, thumbnail: thumbnail, classroomPlate: plate, titleStyle: style, edgeFilled: true)
         model.mutate { $0.firstFrameCover = cover; $0.classroomBackground = classroom }
         model.seek(to: 0)
         dismiss()

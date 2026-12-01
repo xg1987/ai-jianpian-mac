@@ -293,6 +293,7 @@ final class PlaybackEngine {
                 }
             }
         }
+        h.combine(project.savedCaptionTracks)
         h.combine(project.captions)
         if let cap = project.captions, !cap.hidden {
             h.combine(project.captionFixes)
@@ -989,7 +990,7 @@ final class PlaybackEngine {
             var buffer: CVPixelBuffer?
             if let pool { CVPixelBufferPoolCreatePixelBuffer(nil, pool, &buffer) }
             if let buffer {
-                let image = job.still ?? TimelineCompositor.compose(instruction, at: job.time, output: size) { i, _ in job.pictures[i] }
+                let image = job.still ?? TimelineCompositor.compose(instruction, at: job.time, output: size, reconstructDetail: false) { i, _ in job.pictures[i] }
                 // Drawn and tagged as the player's frames are, so the viewer shows them in the same colours.
                 TimelineCompositor.render(image, to: buffer, size: size, hdr: hdr)
             }

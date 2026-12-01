@@ -715,8 +715,9 @@ enum WaveformReader {
 
     /// Decodes the sound once and sums it into short stretches. The sums use Accelerate's vector
     /// routines, so they run at full speed whatever the build settings.
-    static func read(asset: AVAsset, track: AVAssetTrack, peaksPerSecond: Double = 200) -> Waveform? {
+    static func read(asset: AVAsset, track: AVAssetTrack, peaksPerSecond: Double = 200, timeRange: CMTimeRange? = nil) -> Waveform? {
         guard let reader = try? AVAssetReader(asset: asset) else { return nil }
+        if let timeRange { reader.timeRange = timeRange }
         let settings: [String: Any] = [
             AVFormatIDKey: kAudioFormatLinearPCM,
             AVLinearPCMBitDepthKey: 32,
@@ -788,6 +789,7 @@ enum WaveformReader {
         }
         // A read cut short (its file moved mid-read) isn't kept: it's made again next time.
         guard !peaks.isEmpty, reader.status == .completed else { return nil }
+        guard reader.status == .completed else { return nil }
         return Waveform(peaksPerSecond: peaksPerSecond, peaks: peaks, left: left, right: right, rms: rms)
     }
 }

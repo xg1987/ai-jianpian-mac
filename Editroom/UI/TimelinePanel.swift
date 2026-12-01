@@ -431,9 +431,16 @@ struct TrackHeaders: View {
                         .offset(y: ruler + row.y - view.scrollY)
                 }
                 if let cy = layout.captionY, let track = model.project.captions {
-                    CaptionHeader(model: model, track: track)
+                    CaptionHeader(model: model, track: track, number: model.project.captionRowCount)
                         .frame(width: TimelineLayout.headerWidth, height: TimelineLayout.captionRow)
                         .offset(y: ruler + cy - view.scrollY)
+                }
+                if let cy = layout.captionY {
+                    ForEach(Array((model.project.savedCaptionTracks ?? []).reversed().enumerated()), id: \.element.id) { i, pass in
+                        CaptionHeader(model: model, track: pass.track, number: model.project.captionRowCount - 1 - i, savedID: pass.id)
+                            .frame(width: TimelineLayout.headerWidth, height: TimelineLayout.captionRow)
+                            .offset(y: ruler + cy + CGFloat(i + 1) * (TimelineLayout.captionRow + TimelineLayout.gap) - view.scrollY)
+                    }
                 }
                 // Corner above the headers, level with the ruler.
                 Theme.panel
@@ -489,16 +496,38 @@ private struct TimelineCoverSlot: View {
 struct CaptionHeader: View {
     @ObservedObject var model: EditorModel
     let track: CaptionTrack
+    let number: Int
+    var savedID: UUID?
+
+    private func toggleHidden() {
+        guard let id = savedID else { model.setCaptionsHidden(!track.hidden); return }
+        model.mutate { p in
+            if let i = p.savedCaptionTracks?.firstIndex(where: { $0.id == id }) { p.savedCaptionTracks?[i].track.hidden.toggle() }
+        }
+    }
+
+    private func removeRow() {
+        model.mutate { p in
+            if let id = savedID {
+                p.savedCaptionTracks?.removeAll { $0.id == id }
+                for i in p.clips.indices { p.clips[i].savedCaptionPasses?.remove(id) }
+            } else if let old = p.savedCaptionTracks?.popLast() {
+                p.captions = old.track; p.captionFixes = old.fixes
+                for i in p.clips.indices { p.clips[i].captioned = p.clips[i].savedCaptionPasses?.remove(old.id) != nil }
+            } else { p.removeCaptionTrack() }
+            if p.savedCaptionTracks?.isEmpty == true { p.savedCaptionTracks = nil }
+        }
+    }
 
     var body: some View {
         let focused = model.captionsFocused || !model.captionSelection.isEmpty
         HStack(spacing: 3) {
-            Text("C1")
+            Text("C\(number)")
                 .font(Theme.mono(11.5, .semibold))
                 .foregroundStyle(track.hidden ? Theme.textFaint : Theme.text)
                 .frame(width: 24, alignment: .leading)
             MiniKey(symbol: track.hidden ? "eye.slash" : "eye", on: track.hidden, help: track.hidden ? "Show Captions" : "Hide Captions") {
-                model.setCaptionsHidden(!track.hidden)
+                toggleHidden()
             }
             Text("Captions")
                 .font(EditorTypeface.ui(size: 10.5, weight: .medium))
@@ -515,9 +544,9 @@ struct CaptionHeader: View {
         .onTapGesture { model.focusCaptions() }
         .help("点击设置字幕样式")
         .contextMenu {
-            Button(track.hidden ? "Show Captions" : "Hide Captions") { model.setCaptionsHidden(!track.hidden) }
+            Button(track.hidden ? "Show Captions" : "Hide Captions") { toggleHidden() }
             Divider()
-            Button("Delete Caption Track") { model.removeCaptionTrack() }
+            Button("Delete Caption Track") { removeRow() }
         }
     }
 }

@@ -275,7 +275,8 @@ final class TimelineCanvas: NSView {
 
     /// A caption's block on the caption track.
     private func captionRect(_ b: CaptionBlock) -> CGRect? {
-        guard let cy = layout.captionY else { return nil }
+        guard let top = layout.captionY else { return nil }
+        let cy = top + CGFloat(b.row) * (TimelineLayout.captionRow + TimelineLayout.gap)
         return CGRect(x: x(b.start), y: TimelineLayout.ruler + cy - view.scrollY,
                       width: max(CGFloat(b.end - b.start) * pps, 2), height: TimelineLayout.captionRow)
     }
@@ -284,7 +285,7 @@ final class TimelineCanvas: NSView {
     private func inCaptionRow(_ p: CGPoint) -> Bool {
         guard let cy = layout.captionY, p.y >= TimelineLayout.ruler else { return false }
         let y = p.y - TimelineLayout.ruler + view.scrollY
-        return y >= cy && y < cy + TimelineLayout.captionRow
+        return y >= cy && y < cy + CGFloat(model.project.captionRowCount) * (TimelineLayout.captionRow + TimelineLayout.gap)
     }
 
     private func captionHit(at p: CGPoint) -> CaptionBlock? {
@@ -1478,14 +1479,17 @@ final class TimelineCanvas: NSView {
         }
 
         // The caption track: its captions as blocks of their words.
-        if let cy = layout.captionY {
+        if let top = layout.captionY {
+          for rowIndex in 0..<project.captionRowCount {
+            let cy = top + CGFloat(rowIndex) * (TimelineLayout.captionRow + TimelineLayout.gap)
             let lane = CGRect(x: 0, y: ruler + cy - view.scrollY, width: bounds.width, height: TimelineLayout.captionRow)
             if lane.maxY > ruler, lane.minY < bounds.height {
                 let hidden = project.captions?.hidden ?? false
                 (hidden ? Theme.NS.bg.blended(withFraction: 0.4, of: Theme.NS.lane)! : Theme.NS.lane).setFill()
                 lane.fill()
-                drawCaptions(ctx, lane: lane, dim: hidden)
+                drawCaptions(ctx, lane: lane, dim: hidden, row: rowIndex)
             }
+          }
         }
 
         // An empty timeline says how to fill it, across V1.
@@ -1704,11 +1708,11 @@ final class TimelineCanvas: NSView {
                 q.clips[i] = c
             }
         }
-        return CaptionLayout.blocks(q) { model.media.transcript($0.id) }
+        return CaptionLayout.allRows(q) { model.media.transcript($0.id) }
     }
 
-    private func drawCaptions(_ ctx: CGContext, lane: CGRect, dim: Bool) {
-        let blocks = shownCaptions
+    private func drawCaptions(_ ctx: CGContext, lane: CGRect, dim: Bool, row: Int) {
+        let blocks = shownCaptions.filter { $0.row == row }
         if blocks.isEmpty {
             let note = model.captionsWaiting ? "正在识别语音…"
                 : Transcripts.shared.unsupportedLanguage.map { "这台 Mac 暂不支持识别\($0)语音" }

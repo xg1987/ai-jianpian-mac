@@ -721,6 +721,7 @@ struct InspectorView: View {
                 for i in p.clips.indices where ids.contains(p.clips[i].id) { p.clips[i].transform = nil }
             }
         }), collapsedByDefault: true, marked: !tf.isIdentity) {
+            if let video = clips.first(where: { $0.kind == .video }) { TeacherFollowControl(model:model,clip:video) }
             ParamRow(icon: .symbol("arrow.up.left.and.arrow.down.right"), label: "Scale", value: tf.scale * 100,
                      // Whole numbers, so it fits beside the zoom button (a typed 128.4 is kept, shown as 128%).
                      range: 5...1000, logarithmic: true, step: 1, format: { "\(Int($0.rounded()))%" },

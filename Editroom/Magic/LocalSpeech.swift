@@ -1,4 +1,5 @@
 import Foundation
+import AVFoundation
 
 /// Local's cut for people talking: the pauses (and the "um"s, which the transcript leaves out, so they're
 /// pauses too) taken out of every shot where someone talks, each shot's own sound with it. Shots with no
@@ -46,8 +47,33 @@ enum LocalSpeech {
     /// Talking closer than this runs together; a gap must be at least this long to be cut.
     static let join = 0.45, keepBefore = 0.12, keepAfter = 0.2, shortest = 0.3
 
+    /// Sample just the source range in the edit; transcript segments often include trailing silence.
+    nonisolated static func quietRanges(url: URL, from start: Double, duration: Double) async -> [Range<Double>]? {
+        let asset = AVURLAsset(url: url)
+        guard let audio = try? await asset.loadTracks(withMediaType: .audio).first else { return nil }
+        let range = CMTimeRange(start: CMTime(seconds: start, preferredTimescale: 48000),
+                                duration: CMTime(seconds: duration, preferredTimescale: 48000))
+        guard let wave = WaveformReader.read(asset: asset, track: audio, peaksPerSecond: 50, timeRange: range),
+              !wave.peaks.isEmpty else { return nil }
+        var quiet = [Range<Double>]()
+        var first: Int?
+        for i in 0...wave.peaks.count {
+            if i < wave.peaks.count && wave.peaks[i] < 0.018 {
+                if first == nil { first = i }
+            } else if let begin = first {
+                let lo = Double(begin) / wave.peaksPerSecond, hi = min(duration, Double(i) / wave.peaksPerSecond)
+                if hi - lo >= 0.48 {
+                    let a = start + lo + 0.08, b = start + hi - 0.12
+                    if b > a { quiet.append(a..<b) }
+                }
+                first = nil
+            }
+        }
+        return quiet
+    }
+
     /// The cut, for these shots (nil: every shot on the main picture track).
-    static func plan(project p: Project, only: Set<UUID>?, removeFillers: Bool = false, removePauses: Bool = true, transcript: (UUID) -> Transcript?) -> LocalPointed.Outcome {
+    static func plan(project p: Project, only: Set<UUID>?, removeFillers: Bool = false, removePauses: Bool = true, measured: [UUID: [Range<Double>]] = [:], transcript: (UUID) -> Transcript?) -> LocalPointed.Outcome {
         guard let track = p.videoTracks.first(where: { t in p.clips.contains { $0.trackID == t.id && $0.kind == .video } }) else {
             return LocalPointed.Outcome(said: "There are no video shots on the timeline.")
         }
@@ -71,6 +97,10 @@ enum LocalSpeech {
                 cuts += ranges.map { (c.start + ($0.lowerBound - s0), c.start + ($0.upperBound - s0)) }
             }
             guard removePauses else { continue }
+            if let quiet = measured[c.id] {
+                cuts += quiet.map { (c.start + ($0.lowerBound - s0), c.start + ($0.upperBound - s0)) }
+                continue
+            }
             // Keep each stretch of talking with a little air around it; everything else in the shot goes.
             var keep: [(Double, Double)] = []
             for s in talk {
@@ -90,6 +120,14 @@ enum LocalSpeech {
                 : "Nobody talks in \(only == nil ? "the edit" : "those clips"), so there were no pauses to cut.")
         }
         guard !cuts.isEmpty else { return LocalPointed.Outcome(said: removeFillers ? "未找到可以安全剪掉的水词或长停顿。" : "没有需要剪掉的长停顿。") }
+        let rawCount = cuts.count
+        var disjoint: [(start: Double, end: Double)] = []
+        for cut in cuts.sorted(by: { $0.start < $1.start }) {
+            if let last = disjoint.last, cut.start <= last.end {
+                disjoint[disjoint.count - 1].end = max(last.end, cut.end)
+            } else { disjoint.append(cut) }
+        }
+        cuts = disjoint
         let total = cuts.reduce(0) { $0 + ($1.end - $1.start) }
         let ordered = cuts.sorted { $0.start > $1.start }
         // The main picture track and the tracks its shots' own sound is on: cut together, moved together,
@@ -102,7 +140,7 @@ enum LocalSpeech {
             for cut in ordered { q.rippleRemove(from: cut.start, to: cut.end, tracks: tracks) }
         }
         let detail = String(format: "合计 %.1f 秒。", total)
-        let message = removeFillers ? "剪去 \(fillerCount) 处水词、\(cuts.count - fillerCount) 处停顿，" : "剪去 \(cuts.count) 处停顿，"
+        let message = removeFillers ? "剪去 \(fillerCount) 处水词、\(rawCount - fillerCount) 处停顿，" : "剪去 \(cuts.count) 处停顿，"
         return LocalPointed.Outcome(plan: MCPDraft.plan(base: p, edits: [edit]), said: message + detail)
     }
 }

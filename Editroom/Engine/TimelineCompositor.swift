@@ -48,6 +48,8 @@ struct RenderLayer {
     let color: SourceColor
     let transform: ClipTransform?
     let framing: SourceFraming?
+    let teacherFollow: TeacherFollow?
+    let sourceClock: SourceClock
     /// Added effects that are on (nil when there's none, or it's switched off).
     let mask: ClipMask?
     let greenScreen: ChromaKey?
@@ -62,6 +64,8 @@ struct RenderLayer {
     init(clip: Clip, source: Source, cube: Data? = nil, color: SourceColor = .standard, plan: TransitionPlan = TransitionPlan(),
          scrub: ScrubSource? = nil, fillsCanvas: Bool = false) {
         self.scrub = scrub
+        teacherFollow = clip.teacherFollow
+        sourceClock = SourceClock(clip)
         framing = clip.framing
         self.fillsCanvas = fillsCanvas && clip.framing == nil
         self.cube = cube
@@ -294,7 +298,7 @@ class TimelineCompositor: NSObject, AVVideoCompositing {
 
     /// The frame at timeline time `t`: every layer showing then, bottom first. `picture` gives a video
     /// layer's own frame, as it comes from the file (the player's decoded frame, or a scrub frame).
-    static func compose(_ instruction: TimelineInstruction, at t: Double, output: CGSize,
+    static func compose(_ instruction: TimelineInstruction, at t: Double, output: CGSize, reconstructDetail: Bool = true,
                         picture: (Int, RenderLayer) -> CIImage?) -> CIImage {
         let fullCanvas = instruction.canvas
 
@@ -337,23 +341,46 @@ class TimelineCompositor: NSObject, AVVideoCompositing {
             case .track(_, let orientation), .reversed(_, let orientation, _, _, _), .decoded(_, let orientation, _, _):
                 guard var src = picture(index, layer) else { continue }
                 if orientation != .up { src = src.oriented(orientation) }
+                if let follow = layer.teacherFollow { src = follow.framed(src,time:layer.sourceClock.source(at:t),aspect:size.width/size.height) }
                 let e = src.extent
                 guard e.width > 0, e.height > 0 else { continue }
-                let s = min(size.width / e.width, size.height / e.height)
-                if instruction.upscale, s > 1.01,
-                   let up = Upscaler.shared.upscale(src.transformed(by: CGAffineTransform(translationX: -e.minX, y: -e.minY)),
+                let fill = instruction.whiteMatte || instruction.classroomPlate != nil
+                let s = fill ? max(size.width / e.width, size.height / e.height) : min(size.width / e.width, size.height / e.height)
+                let origin = CGAffineTransform(translationX: -e.minX, y: -e.minY)
+                if #available(macOS 26.0, *), reconstructDetail, s >= 1.4, instruction.classroomPlate != nil,
+                   !instruction.hdr, layer.color.isStandard,
+                   let doubled = ClassroomSuperResolution.shared.doubled(src.transformed(by: origin), context: context, time: t) {
+                    let scale = s / 2
+                    let transform = CGAffineTransform(a: scale, b: 0, c: 0, d: scale,
+                                                      tx: (size.width - e.width * s) / 2, ty: (size.height - e.height * s) / 2)
+                    image = doubled.clampedToExtent().transformed(by: transform).cropped(to: frame)
+                } else if instruction.upscale, s > 1.01,
+                   let up = Upscaler.shared.upscale(src.transformed(by: origin),
                                                     to: CGSize(width: e.width * s, height: e.height * s), slot: index, context: context) {
                     // Enlarged with detail rebuilt, then centred as the plain fit would be.
                     let u = up.extent
                     image = up.transformed(by: CGAffineTransform(translationX: (size.width - u.width) / 2 - u.minX,
                                                                  y: (size.height - u.height) / 2 - u.minY))
+                } else if instruction.classroomPlate != nil, s > 1.01 {
+                    // Reconstruct the cropped source samples before display enlargement. Keep
+                    // fractional crop edges opaque, just as in the normal classroom fill path.
+                    let source = src.transformed(by: origin)
+                    let scaled = source.clampedToExtent().applyingFilter("CILanczosScaleTransform", parameters: [
+                        "inputScale": s, "inputAspectRatio": 1
+                    ])
+                    image = scaled.transformed(by: CGAffineTransform(translationX: (size.width - e.width * s) / 2,
+                                                                     y: (size.height - e.height * s) / 2)).cropped(to: frame)
                 } else {
                     let tx = (size.width - e.width * s) / 2 - e.minX * s
                     let ty = (size.height - e.height * s) / 2 - e.minY * s
-                    image = src.transformed(by: CGAffineTransform(a: s, b: 0, c: 0, d: s, tx: tx, ty: ty))
+                    let transform = CGAffineTransform(a: s, b: 0, c: 0, d: s, tx: tx, ty: ty)
+                    // Subpixel face crops must sample their own edge pixels, including at reduced preview sizes.
+                    image = fill ? src.clampedToExtent().transformed(by: transform).cropped(to: frame)
+                                 : src.transformed(by: transform)
                 }
                 // After scaling, so a 4K source is converted at the output's size.
                 image = layer.color.toRec709(image)
+                if instruction.classroomPlate != nil { image = ClassroomPicture.enhanced(image) }
                 // HDR: HDR clips are HLG (PQ arrives as HLG); SDR and Log (Rec.709 by now) go in at standard white.
                 if instruction.hdr { image = image.matchedToWorkingSpace(from: layer.color.isHDR ? hlg : rec709) ?? image }
             case .image(let img):
@@ -421,6 +448,13 @@ class TimelineCompositor: NSObject, AVVideoCompositing {
         }
         var composed = out ?? matte
         if let plate = instruction.classroomPlate {
+            // Fractional source crops can carry a partially transparent outer texel through scaling.
+            // Repeat opaque interior pixels across that narrow rim before compositing over the paper.
+            if out != nil {
+                let inset = max(1, (frame.width / 180).rounded(.up))
+                let interior = frame.insetBy(dx: inset, dy: inset)
+                if !interior.isEmpty { composed = composed.cropped(to: interior).clampedToExtent() }
+            }
             for caption in instruction.captions where t >= caption.start && t < caption.end {
                 if let text = caption.image(output: size) { composed = text.composited(over: composed) }
             }

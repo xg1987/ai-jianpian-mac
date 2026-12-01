@@ -51,11 +51,17 @@ struct SpeechToolsPanel: View {
                     Toggle("智能去水词", isOn: $clean)
                     Toggle("字幕纠错与断句", isOn: $refine)
                     Toggle("自动剪停顿", isOn: $removePauses)
-                    if !message.isEmpty { Text(message).foregroundStyle(Theme.textDim) }
-                    else if targets.isEmpty { Text("请先将有声音的视频或音频加入时间线").foregroundStyle(Theme.textDim) }
+                    if targets.isEmpty { Text("请先将有声音的视频或音频加入时间线").foregroundStyle(Theme.textDim) }
                 }.padding(14).frame(maxWidth: .infinity, alignment: .leading)
             }
             Divider()
+            if !message.isEmpty {
+                HStack(spacing: 6) {
+                    if running { ProgressView().controlSize(.small) }
+                    Text(message).foregroundStyle(Theme.text).fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                }.padding(.horizontal, 12).padding(.top, 8)
+            }
             ViewThatFits(in: .horizontal) {
                 HStack { clearOption; Spacer(); startButton }
                 VStack(alignment: .leading, spacing: 8) { clearOption; startButton }
@@ -123,6 +129,7 @@ struct SpeechToolsPanel: View {
         guard !selected.isEmpty else { return }
         running = true
         message = "正在识别原声…"
+        await Task.yield()
         defer { running = false }
         do {
             let ids = Set(base.clips.filter { selected.contains($0.id) }.compactMap(\.assetID))
@@ -147,17 +154,37 @@ struct SpeechToolsPanel: View {
                 } else { throw PanelError("无法读取原声，请检查素材后重试。") }
             }
             var next = base
+            let currentBlocks = CaptionLayout.blocks(base) { model.media.transcript($0.id) }
+            let previousStyle = base.captions?.style
             if replace { next.removeCaptionTrack() }
+            else if !currentBlocks.isEmpty { next.retainCaptionPass() }
+            if !replace { next.restoreDeletedCaptionWords(for: selected, transcripts: scripts) }
             let creating = next.captions == nil
             next.addCaptions(selected)
             if creating, let style = PersonalLibrary.shared.defaultStyle { next.captions?.style = style }
+            if !replace, !currentBlocks.isEmpty, var style = previousStyle {
+                style.y = max(0.10, style.y - 0.12)
+                next.captions?.style = style
+            }
             next.captions?.refineChinese = refine
             next.captions?.style.highlight = highlight
             var stored = next.captions?.recognition ?? [:]
             stored.merge(scripts) { _, new in new }
             next.captions?.recognition = stored
+            var cutResult = ""
             if clean || removePauses {
-                let outcome = LocalSpeech.plan(project: next, only: next.linked(selected), removeFillers: clean, removePauses: removePauses) { scripts[$0] }
+                let linked = next.linked(selected)
+                var measured = [UUID: [Range<Double>]]()
+                if removePauses {
+                    message = "正在检测原声停顿…"
+                    for clip in next.clips where linked.contains(clip.id) && clip.kind == .video && !clip.isRamped && !clip.isReversed && abs(clip.speed - 1) < 0.001 {
+                        if let id = clip.assetID, let url = model.media.soundURL(id) {
+                            measured[clip.id] = await LocalSpeech.quietRanges(url: url, from: clip.sourceStart, duration: clip.duration)
+                        }
+                    }
+                }
+                let outcome = LocalSpeech.plan(project: next, only: linked, removeFillers: clean, removePauses: removePauses, measured: measured) { scripts[$0] }
+                cutResult = outcome.said
                 if let plan = outcome.plan { for task in plan.tasks { task.edit.apply(&next, 1) } }
             }
             let blocks = CaptionLayout.blocks(next) { model.media.transcript($0.id) }.filter { ids.contains($0.assetID) }
@@ -180,7 +207,7 @@ struct SpeechToolsPanel: View {
             next.captions?.translations = translated.isEmpty ? nil : translated
             guard model.fileURL == document, model.project == base else { throw PanelError("工程已更改，请在当前时间线上重新识别。") }
             model.mutate { $0 = next }
-            message = "识别完成，共 \(blocks.count) 条字幕。"
+            message = "识别完成，C\(next.captionRowCount) 共 \(blocks.count) 条字幕。" + cutResult
         } catch { message = error.localizedDescription }
     }
 

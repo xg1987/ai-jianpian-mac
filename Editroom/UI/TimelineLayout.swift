@@ -33,7 +33,7 @@ struct TimelineLayout {
     static let captionTopSpace: CGFloat = 32
 
     /// Height the caption track takes above the video tracks (none without one).
-    static func captionSpace(_ project: Project) -> CGFloat { project.captions == nil ? 0 : captionTopSpace + captionRow + gap }
+    static func captionSpace(_ project: Project) -> CGFloat { project.captions == nil ? 0 : captionTopSpace + CGFloat(project.captionRowCount) * (captionRow + gap) }
 
     init(project: Project, rowHeight: CGFloat) {
         videoZoneHeight = Self.videoDropHeight(project)
@@ -41,7 +41,7 @@ struct TimelineLayout {
         if project.captions != nil {
             y += Self.captionTopSpace
             captionY = y
-            y += Self.captionRow + Self.gap
+            y += CGFloat(project.captionRowCount) * (Self.captionRow + Self.gap)
         }
         videoZoneY = y
         y += videoZoneHeight

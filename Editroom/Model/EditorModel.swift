@@ -2336,6 +2336,8 @@ final class EditorModel: ObservableObject {
     var captionBlocks: [CaptionBlock] {
         guard project.captions != nil else { return [] }
         var h = Hasher()
+        h.combine(project.savedCaptionTracks)
+        if project.savedCaptionTracks != nil { h.combine(project.clips) }
         h.combine(project.captionedClips)
         h.combine(project.captionFixes)
         h.combine(project.captions?.refineChinese)
@@ -2346,7 +2348,7 @@ final class EditorModel: ObservableObject {
         for c in project.captionedClips { h.combine(c.assetID.map { media.soundURL($0) != nil } ?? false) }
         let key = h.finalize()
         if let c = captionCache, c.key == key { return c.blocks }
-        let blocks = CaptionLayout.blocks(project) { media.transcript($0.id) }
+        let blocks = CaptionLayout.allRows(project) { media.transcript($0.id) }
         captionCache = (key, blocks)
         return blocks
     }
@@ -3176,6 +3178,7 @@ final class EditorModel: ObservableObject {
         media.expect(p.assets)
         // Older projects: bookmarks for files and folders that are where they were.
         var p = p
+        p.firstFrameCover?.upgradeClassroomEdges()
         for i in p.assets.indices where p.assets[i].bookmark == nil { p.assets[i].bookmark = Bookmark.make(p.assets[i].path) }
         for i in (p.folders ?? []).indices where p.folders![i].bookmark == nil { p.folders![i].bookmark = Bookmark.make(p.folders![i].path) }
         project = p

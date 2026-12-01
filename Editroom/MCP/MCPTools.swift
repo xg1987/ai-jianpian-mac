@@ -379,7 +379,8 @@ enum MCPTools {
             }
             // Captions to fix, found on the captions as they'll be once these clips are captioned.
             var after = p
-            after.addCaptions(targets)
+            let initialStyle = PersonalLibrary.shared.defaultStyle
+            after.addCaptions(targets, initialStyle: initialStyle)
             let shown = CaptionLayout.blocks(after) { model.media.transcript($0.id) }
             var fixes: [(CaptionBlock, String)] = []
             for e in args["edit"] as? [[String: Any]] ?? [] {
@@ -397,7 +398,7 @@ enum MCPTools {
             let position = number("position").map { $0.clamped(to: 0.1...0.95) }
             let highlight = args["highlight"] as? Bool, hidden = args["hidden"] as? Bool
             try await perform([.change(targets.first, "Captions") { proj in
-                proj.addCaptions(targets)
+                proj.addCaptions(targets, initialStyle: initialStyle)
                 if let size { proj.captions?.style.size = size }
                 if let position { proj.captions?.style.y = position }
                 if let highlight { proj.captions?.style.highlight = highlight }

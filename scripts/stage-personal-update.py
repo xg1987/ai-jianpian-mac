@@ -52,6 +52,12 @@ with tempfile.TemporaryDirectory(dir=folder) as work:
         ET.SubElement(item, "description").text = "新建项目自动使用全片金色课堂背景，后续添加的视频也会沿用。封面标题输入浮窗调整了宽高，方便边输入边看完整画面。"
     if version == "0.1.12":
         ET.SubElement(item, "description").text = "本版收录当前课堂剪辑界面、全片金色课堂背景和可移动的封面标题编辑窗。"
+    if version == "0.1.13":
+        ET.SubElement(item, "description").text = "修复删除字幕后重新识别无法恢复的问题。关闭“同时清空已有字幕”时也可以重新生成已删除的字幕。"
+    if version == "0.1.14":
+        ET.SubElement(item, "description").text = "保留原字幕时重新识别会在上方新增一行。自动剪停顿检测原声，识别结果显示字幕条数及裁剪量。"
+    if version == "0.1.20":
+        ET.SubElement(item, "description").text = "课堂画面收回过强美白。在支持的 Mac 上，放大的课堂镜头自动使用本机超分辨率，改善眉眼和嘴型的清晰度。"
     for key, value in [("version", build), ("shortVersionString", version), ("minimumSystemVersion", info["LSMinimumSystemVersion"])]:
         ET.SubElement(item, f"{{{namespace}}}{key}").text = value
     ET.SubElement(item, "enclosure", {"url": archive.name, "length": str(archive.stat().st_size),

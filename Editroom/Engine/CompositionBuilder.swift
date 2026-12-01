@@ -392,11 +392,22 @@ enum CompositionBuilder {
         let range = CMTimeRange(start: .zero, duration: CMTimeMaximum(comp.duration, time(total)))
         // Captions: read from what's said in the captioned clips, unless the caption track is hidden.
         var captions: [CaptionLayer] = []
+        if includeVideo {
+            for pass in project.savedCaptionTracks ?? [] where !pass.track.hidden {
+                let saved = project.captionProject(for: pass)
+                captions += CaptionRenderer.layers(CaptionLayout.blocks(saved) { media.transcript($0.id) }, style: pass.track.style)
+            }
+        }
         if includeVideo, let track = project.captions, !track.hidden {
-            captions = CaptionRenderer.layers(CaptionLayout.blocks(project) { media.transcript($0.id) }, style: track.style)
+            captions += CaptionRenderer.layers(CaptionLayout.blocks(project) { media.transcript($0.id) }, style: track.style)
         }
         let fullInstruction = TimelineInstruction(timeRange: range, layers: layers, trackIDs: requiredTracks, canvas: fullCanvas, offset: offset,
-                                                  classroomPlate: plate, whiteMatte: whiteMatte || plate != nil, captions: captions, cover: includeVideo ? project.firstFrameCover.flatMap { CIImage(data: $0.picture) } : nil, coverEnd: frameDuration(fps: project.fps).seconds, upscale: upscale && !hdr, hdr: hdr)
+                                                  classroomPlate: plate, whiteMatte: whiteMatte || plate != nil, captions: captions, cover: includeVideo ? project.firstFrameCover.flatMap { saved in
+                                                      guard let picture = CIImage(data: saved.picture), saved.classroomPlate != nil else { return CIImage(data: saved.picture) }
+                                                      let area = ClassroomLayout.window(picture.extent.size)
+                                                      let video = picture.cropped(to: area)
+                                                      return ClassroomPicture.enhanced(video).composited(over: picture)
+                                                  } : nil, coverEnd: frameDuration(fps: project.fps).seconds, upscale: upscale && !hdr, hdr: hdr)
         // Split instructions by active composition tracks when multiple tracks exist, so AVFoundation only
         // decodes tracks visible at the current time instead of keeping every track's decoder running.
         vc.instructions = Self.buildInstructions(range: range, layers: layers, requiredTracks: requiredTracks,

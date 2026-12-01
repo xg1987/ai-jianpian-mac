@@ -164,6 +164,7 @@ struct Clip: Identifiable, Codable, Hashable {
     /// Size and placement for video, image and solid clips; nil means fitted to the frame.
     var transform: ClipTransform?
     var framing: SourceFraming?
+    var teacherFollow: TeacherFollow?
     /// A transition into this clip from the clip that ends where it starts, on the same track.
     var transitionIn: Transition?
     /// A freeze frame: shows the single frame at `sourceStart` for its whole length.
@@ -177,6 +178,7 @@ struct Clip: Identifiable, Codable, Hashable {
     var ramp: SpeedRamp?
     /// A sound clip whose speech shows on the caption track.
     var captioned: Bool?
+    var savedCaptionPasses: Set<UUID>?
     /// Effects added to a video, photo or solid (Add effect in the Inspector); nil until added.
     var mask: ClipMask?
     var greenScreen: ChromaKey?
@@ -518,6 +520,7 @@ struct Project: Codable, Equatable {
     /// The caption track, when there is one (see Captions.swift).
     var captions: CaptionTrack?
     /// Words fixed or left out on captions, by file.
+    var savedCaptionTracks: [SavedCaptionTrack]?
     var captionFixes: [UUID: [CaptionFix]]?
     /// Folders on disk brought in whole, which the Media panel mirrors (see MediaFolders.swift).
     var folders: [MediaFolder]?

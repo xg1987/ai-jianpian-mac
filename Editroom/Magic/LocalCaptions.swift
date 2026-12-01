@@ -29,7 +29,8 @@ enum LocalCaptions {
         for c in p.clips where targets.contains(c.id) {
             if let id = c.assetID, let url = model.media.soundURL(id) { _ = await Transcripts.shared.ready(url, limit: 60) }
         }
-        model.amendLastStep { $0.addCaptions(targets) }
+        let style = PersonalLibrary.shared.defaultStyle
+        model.amendLastStep { $0.addCaptions(targets, initialStyle: style) }
         let count = model.captionBlocks.count
         return count == 0 ? "Added a caption track, but no speech was heard in the cut."
             : "Captioned what's said: \(count) caption\(count == 1 ? "" : "s")."
@@ -59,9 +60,10 @@ enum LocalCaptions {
             return LocalPointed.Outcome(said: "There's no one talking to caption. Pick a clip with sound and ask again.")
         }
         var after = p
-        after.addCaptions(targets)
+        let style = PersonalLibrary.shared.defaultStyle
+        after.addCaptions(targets, initialStyle: style)
         let count = CaptionLayout.blocks(after, transcript: transcript).count
-        let edits: [MagicEdit] = [.change(targets.first, "Captions") { $0.addCaptions(targets) }]
+        let edits: [MagicEdit] = [.change(targets.first, "Captions") { $0.addCaptions(targets, initialStyle: style) }]
         let said = count == 0
             ? "Added a caption track, but no speech was heard in \(targets.count == 1 ? "that clip" : "those clips")."
             : "Captioned what's said: \(count) caption\(count == 1 ? "" : "s") on the caption track."

@@ -11,6 +11,12 @@ struct ManualCue: Codable, Hashable, Identifiable {
     var text: String
 }
 
+struct SavedCaptionTrack: Codable, Hashable, Identifiable {
+    var id = UUID()
+    var track: CaptionTrack
+    var fixes: [UUID: [CaptionFix]]?
+}
+
 struct CaptionTrack: Codable, Hashable {
     var recognition: [UUID: Transcript]?
     var translations: [UUID: [String: String]]?
@@ -77,7 +83,9 @@ struct CaptionBlock: Hashable, Identifiable {
     }
 
     /// The clip it comes from and its first word's time in the file: steady through trims and moves.
-    var id: String { "\(clipID.uuidString)@\(Int((words.first?.source ?? 0) * 1000))" }
+    var passID: UUID?
+    var row = 0
+    var id: String { "\(passID?.uuidString ?? "")\(clipID.uuidString)@\(Int((words.first?.source ?? 0) * 1000))" }
     var clipID: UUID
     var assetID: UUID
     var start: Double
@@ -193,10 +201,56 @@ extension Project {
         }.map(\.id))
     }
 
+    var captionRowCount: Int { (captions == nil ? 0 : 1) + (savedCaptionTracks?.count ?? 0) }
+
+    mutating func retainCaptionPass() {
+        guard let current = captions else { return }
+        let pass = SavedCaptionTrack(track: current, fixes: captionFixes)
+        savedCaptionTracks = (savedCaptionTracks ?? []) + [pass]
+        for i in clips.indices where clips[i].captioned == true {
+            clips[i].savedCaptionPasses = (clips[i].savedCaptionPasses ?? []).union([pass.id])
+            clips[i].captioned = nil
+        }
+        captions = nil
+        captionFixes = nil
+    }
+
+    func captionProject(for pass: SavedCaptionTrack) -> Project {
+        var copy = self
+        copy.captions = pass.track
+        copy.captionFixes = pass.fixes
+        copy.savedCaptionTracks = nil
+        for i in copy.clips.indices {
+            copy.clips[i].captioned = copy.clips[i].savedCaptionPasses?.contains(pass.id) == true
+        }
+        return copy
+    }
+
     /// Turns captions on for these sound clips, making the caption track if there isn't one.
-    mutating func addCaptions(_ ids: Set<UUID>) {
-        if captions == nil { captions = CaptionTrack() }
+    mutating func addCaptions(_ ids: Set<UUID>, initialStyle: CaptionStyle? = nil) {
+        if captions == nil {
+            var track = CaptionTrack()
+            if let initialStyle { track.style = initialStyle }
+            captions = track
+        }
         for i in clips.indices where ids.contains(clips[i].id) { clips[i].captioned = true }
+    }
+
+    /// Recognition is explicit: deleted words in these source ranges may be shown again.
+    /// Empty continuation records belong to a retyped phrase and must stay merged.
+    mutating func restoreDeletedCaptionWords(for selected: Set<UUID>, transcripts: [UUID: Transcript]) {
+        guard var fixes = captionFixes else { return }
+        for (assetID, transcript) in transcripts {
+            guard var entries = fixes[assetID] else { continue }
+            let ranges = clips.filter { selected.contains($0.id) && $0.assetID == assetID }
+                .map { $0.sourceStart..<($0.sourceStart + $0.sourceLength) }
+            let starts = Set(transcript.words.lazy.filter { word in
+                ranges.contains { $0.contains((word.start + word.end) / 2) }
+            }.map(\.start))
+            entries.removeAll { $0.text.isEmpty && $0.merged != true && starts.contains($0.start) }
+            fixes[assetID] = entries.isEmpty ? nil : entries
+        }
+        captionFixes = fixes.isEmpty ? nil : fixes
     }
 
     /// Turns captions off for these clips; the track goes when nothing's captioned any more. Words fixed or
@@ -211,6 +265,8 @@ extension Project {
 
     /// Removes the caption track, every clip's captions, and every word fixed or left out.
     mutating func removeCaptionTrack() {
+        savedCaptionTracks = nil
+        for i in clips.indices { clips[i].savedCaptionPasses = nil }
         captions = nil
         captionFixes = nil
         for i in clips.indices { clips[i].captioned = nil }
@@ -220,6 +276,16 @@ extension Project {
     /// word takes the whole text and the rest join it, so the caption keeps its time and the new words share
     /// it out. Empty text leaves them all out.
     mutating func setCaptionText(_ block: CaptionBlock, to text: String) {
+        if let passID = block.passID, let i = savedCaptionTracks?.firstIndex(where: { $0.id == passID }),
+           let pass = savedCaptionTracks?[i] {
+            var copy = captionProject(for: pass)
+            var local = block
+            local.passID = nil
+            copy.setCaptionText(local, to: text)
+            savedCaptionTracks?[i].fixes = copy.captionFixes
+            if let updated = copy.captions { savedCaptionTracks?[i].track = updated }
+            return
+        }
         if let idx = captions?.manual?.firstIndex(where: { $0.id == block.clipID }) {
             if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { captions?.manual?.remove(at: idx) }
             else { captions?.manual?[idx].text = text }
@@ -262,6 +328,16 @@ enum CaptionLayout {
     static let maxSeconds = 2.6
     /// A pause this long starts a new caption.
     static let pause = 0.5
+
+    static func allRows(_ project: Project, transcript: (MediaAsset) -> Transcript?) -> [CaptionBlock] {
+        var out = blocks(project, transcript: transcript)
+        for (index, pass) in (project.savedCaptionTracks ?? []).reversed().enumerated() {
+            var row = blocks(project.captionProject(for: pass), transcript: transcript)
+            for i in row.indices { row[i].passID = pass.id; row[i].row = index + 1 }
+            out += row
+        }
+        return out
+    }
 
     static func blocks(_ project: Project, transcript: (MediaAsset) -> Transcript?) -> [CaptionBlock] {
         var out: [CaptionBlock] = []
