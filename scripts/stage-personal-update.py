@@ -66,6 +66,10 @@ with tempfile.TemporaryDirectory(dir=folder) as work:
         ET.SubElement(item, "description").text = "中文口播字幕按标点和可用宽度逐行切换。标点用于断句，朗读中的文字沿用所选高亮颜色。"
     if version == "0.1.24":
         ET.SubElement(item, "description").text = "新课堂标题默认使用右倾宋体和黑字白边。单行和双行都以金色标题区的同一底边居中对齐。"
+    if version == "0.1.25":
+        ET.SubElement(item, "description").text = "剪接相机原声时自动柔和衔接。画面照常直切，配乐、提示音和已经设置的淡入淡出各自保留。"
+    if version == "0.1.26":
+        ET.SubElement(item, "description").text = "课堂原声接入下一段时默认用半秒淡入，上一段末尾轻收音。已手动设置的淡入淡出优先。"
     for key, value in [("version", build), ("shortVersionString", version), ("minimumSystemVersion", info["LSMinimumSystemVersion"])]:
         ET.SubElement(item, f"{{{namespace}}}{key}").text = value
     ET.SubElement(item, "enclosure", {"url": archive.name, "length": str(archive.stat().st_size),

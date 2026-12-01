@@ -116,6 +116,32 @@ struct AudioCrossfade: Hashable {
     var fadeOut: (start: Double, end: Double, power: Bool)?
     var isNone: Bool { fadeIn == nil && fadeOut == nil }
 
+    /// Apply the classroom voice envelope at audible edits. Work on mix copies so edits
+    /// that are moved apart or joined back to continuous source audio lose their automatic fades.
+    static func smoothCuts(_ clips: [Clip], cameraAudio: Set<UUID>,
+                           transitions: [UUID: AudioCrossfade]) -> [Clip] {
+        var result = clips
+        for (index, pair) in zip(clips, clips.dropFirst()).enumerated() {
+            let (a, b) = pair
+            guard abs(a.end - b.start) < 0.0001,
+                  let leftAsset = a.assetID, let rightAsset = b.assetID,
+                  cameraAudio.contains(leftAsset), cameraAudio.contains(rightAsset),
+                  !a.isReversed, !b.isReversed, !a.isRamped, !b.isRamped,
+                  transitions[a.id]?.fadeOut == nil, transitions[b.id]?.fadeIn == nil else { continue }
+            if leftAsset == rightAsset && abs(a.sourceTime(at: a.end) - b.sourceStart) < 0.0001 { continue }
+
+            if a.fadeOut == 0 {
+                result[index].fadeOut = min(0.025, a.duration / 2, max(0, a.duration - result[index].fadeIn))
+                result[index].fadeOutCurve = .linear
+            }
+            if b.fadeIn == 0 {
+                result[index + 1].fadeIn = min(0.5, b.duration / 2, max(0, b.duration - b.fadeOut))
+                result[index + 1].fadeInCurve = .linear
+            }
+        }
+        return result
+    }
+
     /// 0...1 at a time on the timeline.
     func gain(at t: Double) -> Double {
         var g = 1.0

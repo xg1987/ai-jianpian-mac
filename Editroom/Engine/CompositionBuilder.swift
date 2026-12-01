@@ -238,10 +238,16 @@ enum CompositionBuilder {
         var mixParams: [AVMutableAudioMixInputParameters] = []
         var audioTracks: [UUID: [CMPersistentTrackID]] = [:]
         if includeAudio {
+            let cameraAudio = Set(project.assets.filter { $0.kind == .video }.map(\.id))
             for track in project.audioTracks where keepAllTracks || project.isAudible(track) {
                 hasher.combine(track.id)
                 let audible = keepAllTracks || project.isAudible(track)
                 let clips = (clipsByTrack[track.id] ?? []).filter { $0.kind == .audio }
+                var transitions: [UUID: AudioCrossfade] = [:]
+                if hasTransitions {
+                    for clip in clips { transitions[clip.id] = project.audioCrossfade(clip) }
+                }
+                let mixedClips = AudioCrossfade.smoothCuts(clips, cameraAudio: cameraAudio, transitions: transitions)
                 // Sounds crossing under a transition overlap, so they take turns on two (or more) composition tracks.
                 var rolls: [(track: AVMutableCompositionTrack, params: AVMutableAudioMixInputParameters, cursor: CMTime)] = []
                 // Playback (`keepAllTracks`) applies per-track gain dynamically in `AudioStream`, so dragging track
@@ -253,7 +259,7 @@ enum CompositionBuilder {
                     return AudioLevels.activity(on: voice, project: project, media: media)
                 }
                 let duckLow = dbToLinear(track.duckDB)
-                for clip in clips {
+                for clip in mixedClips {
                     guard clip.speedRange.hi <= 32, clip.speedRange.lo >= 1.0 / 32,
                           let id = clip.assetID, let rt = media.runtimes[id], var src = rt.audioTrack else { continue }
                     var clip = clip
@@ -269,7 +275,7 @@ enum CompositionBuilder {
                         hasher.combine(-2)
                     }
                     // Under a transition the sound plays on past its edges, as its picture does.
-                    let x = hasTransitions ? project.audioCrossfade(clip) : AudioCrossfade()
+                    let x = transitions[clip.id] ?? AudioCrossfade()
                     let edges = clip
                     if x.leadIn > 0 || x.tailOut > 0 {
                         clip.start -= x.leadIn
