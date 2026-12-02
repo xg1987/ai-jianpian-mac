@@ -1,9 +1,15 @@
 import CoreImage
 
+struct ClassroomBeautySettings: Codable, Hashable {
+    var denoise = 35.0
+    var evenness = 30.0
+}
+
 struct ClassroomPictureSettings: Codable, Hashable {
     var midtonePercent = 61.5
     var redCorrection = 0.15
     var blueCorrection = 0.38
+    var beauty: ClassroomBeautySettings?
     var sharpness = 0.55
     var fixedRadius: Double?
     var superResolution = true
@@ -55,7 +61,15 @@ enum ClassroomPicture {
                     // A single monotonic curve across the whole shot keeps facial modelling
                     // continuous where warm front light meets cool side light.
                     let middle = 4 * y * (1 - y)
-                    let tone = y + lift * middle
+                    let tone: Float
+                    if abs(lift) <= 0.25 { tone = y + lift * middle }
+                    else {
+                        // Extend the boundary parabola monotonically while mapping middle gray to the requested value.
+                        let base = lift < 0 ? y*y : 1 - (1-y)*(1-y)
+                        let pivot: Float = lift < 0 ? 0.25 : 0.75
+                        let target = min(1, max(0, 0.5 + lift))
+                        tone = base <= pivot ? base * target / pivot : target + (base-pivot) * (1-target) / (1-pivot)
+                    }
                     let chroma = max(r, g, b) - min(r, g, b)
                     let balance = middle * (1 - chroma) * (1 - chroma)
                     let redDifference = (r - y) * (1 - redCorrection * balance)

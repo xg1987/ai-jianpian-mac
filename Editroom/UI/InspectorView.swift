@@ -1388,18 +1388,28 @@ private struct ClassroomPictureInspector: View {
     @ObservedObject var model: EditorModel
     let clip: Clip
     @State private var applying = false
+    @State private var pending: ClassroomPictureSettings?
+    @State private var inflight: ClassroomPictureSettings?
     @State private var error: String?
 
     private var settings: ClassroomPictureSettings { clip.classroomPicture ?? .standard }
 
     private func apply(_ edit: (inout ClassroomPictureSettings) -> Void) {
-        var value = settings
+        let latest = pending ?? inflight ?? settings
+        var value = latest
         edit(&value)
-        guard value != settings, !applying else { return }
+        guard value != latest else { return }
+        pending = value
+        guard !applying else { return }
         applying = true
         Task { @MainActor in
-            let saved = await model.setClassroomPicture(value, on: clip.id)
-            error = saved ? nil : "画面已变化或封面取帧失败，请重新调整。"
+            while let next = pending {
+                pending = nil
+                inflight = next
+                let saved = await model.setClassroomPicture(next, on: clip.id)
+                error = saved ? nil : "画面已变化或封面取帧失败，请重新调整。"
+            }
+            inflight = nil
             applying = false
         }
     }
@@ -1407,7 +1417,7 @@ private struct ClassroomPictureInspector: View {
     private func row(_ label: String, _ key: WritableKeyPath<ClassroomPictureSettings, Double>,
                      _ range: ClosedRange<Double>, _ digits: Int) -> some View {
         ClassroomNumberField(label: label, value: settings[keyPath: key],
-                             baseline: ClassroomPictureSettings.standard[keyPath: key], range: range, digits: digits) { number in
+                             baseline: ClassroomPictureSettings.standard[keyPath: key], range: range, digits: digits, liveInput: key == \.midtonePercent) { number in
             apply { $0[keyPath: key] = number }
         }
     }
@@ -1415,11 +1425,23 @@ private struct ClassroomPictureInspector: View {
     var body: some View {
         InspectorSection("课堂画面", marked: settings != .standard) {
             VStack(alignment: .leading, spacing: 7) {
-                row("中间调亮度 (%)", \.midtonePercent, 25...75, 1)
+                row("中间调亮度 (%)", \.midtonePercent, 0...100, 1)
                     .help("输入亮度为 50% 时的输出亮度")
+                Text("0–100%，50% 为中性").foregroundStyle(Theme.textDim)
                 row("红色偏色校正", \.redCorrection, 0...1, 2)
                 row("蓝色偏色校正", \.blueCorrection, 0...1, 2)
                 row("锐化强度", \.sharpness, 0...2, 2)
+                Toggle("跟随人脸美颜", isOn: Binding(get: { settings.beauty != nil }, set: { enabled in
+                    apply { $0.beauty = enabled ? ClassroomBeautySettings() : nil }
+                }))
+                if let beauty = settings.beauty {
+                    ClassroomNumberField(label: "面部降噪 (%)", value: beauty.denoise, baseline: 35, range: 0...100, digits: 0) { n in
+                        apply { $0.beauty?.denoise = n }
+                    }
+                    ClassroomNumberField(label: "肤色均匀 (%)", value: beauty.evenness, baseline: 30, range: 0...100, digits: 0) { n in
+                        apply { $0.beauty?.evenness = n }
+                    }
+                }
                 Toggle("自动锐化半径", isOn: Binding(get: { settings.fixedRadius == nil },
                             set: { auto in apply { $0.fixedRadius = auto ? nil : $0.radius(for: ClassroomLayout.window(CGSize(width: model.project.width, height: model.project.height)).height) } }))
                 if let radius = settings.fixedRadius {
@@ -1440,7 +1462,7 @@ private struct ClassroomPictureInspector: View {
             }
             .font(EditorTypeface.ui(size: 11.5)).foregroundStyle(Theme.text)
             .toggleStyle(.checkbox)
-            .disabled(applying || model.project.isLocked(clip.trackID))
+            .disabled(model.project.isLocked(clip.trackID))
         }
     }
 }
@@ -1451,6 +1473,7 @@ private struct ClassroomNumberField: View {
     let baseline: Double?
     let range: ClosedRange<Double>
     let digits: Int
+    var liveInput = false
     let commit: (Double) -> Void
     @State private var input = ""
     @FocusState private var focused: Bool
@@ -1473,6 +1496,11 @@ private struct ClassroomNumberField: View {
                 .textFieldStyle(.roundedBorder).multilineTextAlignment(.trailing)
                 .monospacedDigit().frame(width: 57)
                 .focused($focused)
+                .task(id: input) {
+                    guard liveInput, focused, let n = Double(input), range.contains(n) else { return }
+                    do { try await Task.sleep(nanoseconds: 220_000_000) } catch { return }
+                    if focused, let rounded = Double(formatted(n)), rounded != value { commit(rounded) }
+                }
                 .onSubmit { focused = false }
                 .onChange(of: focused) { _, on in if !on { submit() } }
         }

@@ -345,7 +345,17 @@ class TimelineCompositor: NSObject, AVVideoCompositing {
             case .track(_, let orientation), .reversed(_, let orientation, _, _, _), .decoded(_, let orientation, _, _):
                 guard var src = picture(index, layer) else { continue }
                 if orientation != .up { src = src.oriented(orientation) }
-                if let follow = layer.teacherFollow { src = follow.framed(src,time:layer.sourceClock.source(at:t),aspect:size.width/size.height) }
+                let sourceExtent = src.extent
+                let sourceTime = layer.sourceClock.source(at: t)
+                if let follow = layer.teacherFollow { src = follow.framed(src,time:sourceTime,aspect:size.width/size.height) }
+                if let beauty = layer.classroomPicture.beauty, instruction.classroomPlate != nil {
+                    let crop = src.extent
+                    let target = layer.teacherFollow?.center(at: sourceTime).map {
+                        CGPoint(x: (sourceExtent.minX + $0.x * sourceExtent.width - crop.minX) / crop.width,
+                                y: (sourceExtent.minY + $0.y * sourceExtent.height - crop.minY) / crop.height)
+                    }
+                    src = ClassroomBeauty.apply(src, options: beauty, target: target, context: context)
+                }
                 let e = src.extent
                 guard e.width > 0, e.height > 0 else { continue }
                 let fill = instruction.whiteMatte || instruction.classroomPlate != nil
