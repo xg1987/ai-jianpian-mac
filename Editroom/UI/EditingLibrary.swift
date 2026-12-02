@@ -175,21 +175,38 @@ struct EditingLibrary: View {
             let sounds = active == "已收藏音效" || active == "全部音效"
             let favorites = active == "已收藏音乐" || active == "已收藏音效"
             let rows = library.recordings.filter {
-                $0.group == (sounds ? "特效音" : "音乐") && (!favorites || library.items.favorites.contains($0.key)) && (active != "口播配乐" || $0.seconds > 100)
+                $0.group == (sounds ? "特效音" : "音乐") && (!favorites || library.items.favorites.contains($0.key)) && (active != "口播配乐" || $0.isNarrationMusic)
             }
             if rows.isEmpty { empty(favorites ? (sounds ? "还没有收藏音效" : "还没有收藏音乐") : "暂无音频") }
             ForEach(rows) { r in
                 HStack(spacing: 6) {
-                    Button { library.preview(r) } label: { Image(systemName: library.playing == r.id ? "stop.fill" : "play.fill") }
-                        .accessibilityLabel("试听 " + r.name)
-                    VStack(alignment:.leading,spacing:3) {
-                        Text(r.name).lineLimit(2)
+                    Button { library.preview(r) } label: {
+                        let symbol = library.playing == r.id ? "pause.fill" : "play.fill"
+                        if let cover = library.artwork(for: r) {
+                            Image(nsImage: cover).resizable().scaledToFill()
+                                .frame(width: 40, height: 40).clipShape(Circle())
+                                .overlay {
+                                    Image(systemName: symbol).font(.system(size: 10, weight: .semibold))
+                                        .foregroundStyle(.white).frame(width: 20, height: 20)
+                                        .background(.black.opacity(0.58), in: Circle())
+                                }
+                                .contentShape(Circle())
+                        } else {
+                            Image(systemName: symbol)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel((library.playing == r.id ? "暂停 " : "试听 ") + r.displayName)
+                    .help((library.playing == r.id ? "暂停 " : "试听 ") + r.displayName)
+                    VStack(alignment: r.isNarrationMusic ? .center : .leading, spacing: 3) {
+                        Text(r.displayName).lineLimit(2)
                         Text(String(format:"%d:%02d",Int(r.seconds)/60,Int(r.seconds)%60)).foregroundStyle(Theme.textDim)
                     }
-                    Spacer(minLength: 0)
+                    .multilineTextAlignment(r.isNarrationMusic ? .center : .leading)
+                    .frame(maxWidth: .infinity, alignment: r.isNarrationMusic ? .center : .leading)
                     Button { library.toggle(r.key) } label: { Image(systemName: library.items.favorites.contains(r.key) ? "star.fill" : "star") }
-                        .accessibilityLabel((library.items.favorites.contains(r.key) ? "取消收藏 " : "收藏 ") + r.name)
-                    Button { library.add(r,to:model) } label: { Image(systemName: "plus") }.accessibilityLabel("添加 " + r.name)
+                        .accessibilityLabel((library.items.favorites.contains(r.key) ? "取消收藏 " : "收藏 ") + r.displayName)
+                    Button { library.add(r,to:model) } label: { Image(systemName: "plus") }.accessibilityLabel("添加 " + r.displayName)
                 }.buttonStyle(.borderless).padding(8).background(Theme.raised,in:RoundedRectangle(cornerRadius:6))
             }
             if rows.contains(where: { $0.id == "qin-duyi" || $0.id == "satie-one" }), let url = Bundle.main.resourceURL?.appendingPathComponent("AudioLibrary/CREDITS.txt") {

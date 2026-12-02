@@ -27,7 +27,14 @@ final class PersonalLibrary: ObservableObject {
         var name: String
         var group: String
         var seconds: Double
+        var theme: String?
+        var localURL: URL?
         var key: String { "song-" + id }
+        var isNarrationMusic: Bool { group == "音乐" && theme == "口播配乐" }
+        var displayName: String {
+            guard localURL != nil else { return name }
+            return name.replacingOccurrences(of: #"^\d{2}\s+"#, with: "", options: .regularExpression)
+        }
     }
     static let shared = PersonalLibrary()
     static let folder = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -36,13 +43,17 @@ final class PersonalLibrary: ObservableObject {
     @Published var problem: String?
     @Published private(set) var playing: String?
     private var player: AVAudioPlayer?
+    private var previewID: String?
     private var playbackID = UUID()
+    private let artworkCache = NSCache<NSURL, NSImage>()
     private let file = folder.appendingPathComponent("收藏.json")
     private let audioFolder = Bundle.main.resourceURL!.appendingPathComponent("AudioLibrary")
     let recordings: [Recording]
 
     private init() {
-        recordings = (try? JSONDecoder().decode([Recording].self, from: Data(contentsOf: audioFolder.appendingPathComponent("catalog.json")))) ?? []
+        let bundled = (try? JSONDecoder().decode([Recording].self, from: Data(contentsOf: audioFolder.appendingPathComponent("catalog.json")))) ?? []
+        let personal = Self.narrationMusic()
+        recordings = personal.isEmpty ? bundled : personal + bundled.filter { !$0.isNarrationMusic }
         do {
             if FileManager.default.fileExists(atPath: file.path) {
                 items = try JSONDecoder().decode(Collection.self, from: Data(contentsOf: file))
@@ -52,6 +63,31 @@ final class PersonalLibrary: ObservableObject {
                 if items.presets.isEmpty { items.presets = [Preset(id: "font:", name: "系统宋体", style: CaptionStyle())] }
             }
         } catch { items = Collection(); problem = "读取个人收藏失败：" + error.localizedDescription }
+    }
+
+    private static func narrationMusic() -> [Recording] {
+        let directory = folder.appendingPathComponent("口播配乐", isDirectory: true)
+        let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil, options: .skipsHiddenFiles)) ?? []
+        return files.sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
+            .compactMap { url in
+                guard ["m4a", "mp3", "wav", "aif", "aiff", "caf"].contains(url.pathExtension.lowercased()) else { return nil }
+                let seconds = AVURLAsset(url: url).duration.seconds
+                guard seconds.isFinite, seconds > 0 else { return nil }
+                return Recording(id: "personal-" + url.lastPathComponent, name: url.deletingPathExtension().lastPathComponent,
+                                 group: "音乐", seconds: seconds, theme: "口播配乐", localURL: url)
+            }
+    }
+
+    private func audioURL(for recording: Recording) -> URL {
+        recording.localURL ?? audioFolder.appendingPathComponent(recording.id + ".mp3")
+    }
+
+    func artwork(for recording: Recording) -> NSImage? {
+        guard let url = recording.localURL?.deletingPathExtension().appendingPathExtension("jpg") else { return nil }
+        if let cached = artworkCache.object(forKey: url as NSURL) { return cached }
+        guard let image = NSImage(contentsOf: url) else { return nil }
+        artworkCache.setObject(image, forKey: url as NSURL)
+        return image
     }
 
     private static func readLegacy(_ url: URL) throws -> Collection {
@@ -103,27 +139,34 @@ final class PersonalLibrary: ObservableObject {
     var defaultStyle: CaptionStyle? { items.presets.first { $0.id == items.defaultPreset }?.style }
 
     func preview(_ r: Recording) {
-        let stopping = playing == r.id
-        stop()
-        guard !stopping else { return }
+        if playing == r.id {
+            player?.pause()
+            playbackID = UUID()
+            playing = nil
+            return
+        }
         do {
-            let sound = try AVAudioPlayer(contentsOf: audioFolder.appendingPathComponent(r.id + ".mp3"))
-            guard sound.play() else { return }
-            player = sound
+            if previewID != r.id {
+                stop()
+                player = try AVAudioPlayer(contentsOf: audioURL(for: r))
+                previewID = r.id
+            }
+            guard let sound = player, sound.play() else { stop(); return }
             playing = r.id
             let token = playbackID
+            let remaining = max(0, sound.duration - sound.currentTime)
             Task {
-                try? await Task.sleep(for: .seconds(sound.duration + 0.1))
+                try? await Task.sleep(for: .seconds(remaining + 0.1))
                 if playbackID == token { stop() }
             }
         } catch { problem = error.localizedDescription }
     }
-    func stop() { playbackID = UUID(); player?.stop(); player = nil; playing = nil }
+    func stop() { playbackID = UUID(); player?.stop(); player = nil; playing = nil; previewID = nil }
 
     func add(_ r: Recording, to model: EditorModel) {
-        let source = audioFolder.appendingPathComponent(r.id + ".mp3")
+        let source = audioURL(for: r)
         let dir = Self.folder.appendingPathComponent("音频文件")
-        let dest = dir.appendingPathComponent(r.name + ".mp3")
+        let dest = dir.appendingPathComponent(r.name).appendingPathExtension(source.pathExtension)
         do {
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             if !FileManager.default.fileExists(atPath: dest.path) { try FileManager.default.copyItem(at: source, to: dest) }

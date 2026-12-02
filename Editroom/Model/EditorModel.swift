@@ -2158,13 +2158,39 @@ final class EditorModel: ObservableObject {
         }
     }
 
+    private func splitTargets(_ ids: Set<UUID>, at time: Double) -> Set<UUID> {
+        let margin = 0.5 / project.fps
+        return Set(project.clips.lazy.filter { clip in
+            ids.contains(clip.id) && !self.project.isLocked(clip.trackID)
+                && clip.start + margin < time && time < clip.end - margin
+        }.map(\.id))
+    }
+
+    private func selectedCaptionsToSplit(at time: Double) -> [CaptionBlock] {
+        guard !captionSelection.isEmpty else { return [] }
+        let margin = 0.5 / project.fps
+        return captionBlocks.filter {
+            captionSelection.contains($0.id) && $0.start + margin < time && time < $0.end - margin
+        }
+    }
+
+    var canSplitAtPlayhead: Bool {
+        let time = project.snapFrame(playhead)
+        return !selectedCaptionsToSplit(at: time).isEmpty || !splitTargets(selection, at: time).isEmpty
+    }
+
     func splitAtPlayhead() {
-        let t = playhead
-        let under = project.clips.filter { $0.start < t && $0.end > t }
-        let selected = under.filter { selection.contains($0.id) }
-        let targets = project.unlocked(project.linked(Set((selected.isEmpty ? under : selected).map(\.id))))
-        guard !targets.isEmpty else { return }
-        mutate { p in _ = p.split(ids: targets, at: t) }
+        let time = project.snapFrame(playhead)
+        let blocks = selectedCaptionsToSplit(at: time)
+        let ids = splitTargets(selection, at: time)
+        guard !blocks.isEmpty || !ids.isEmpty else { return }
+        mutate { p in
+            for block in blocks { p.divideCaption(block, at: time) }
+            p.split(ids: ids, at: time, preserveCaptions: true)
+        }
+        if !blocks.isEmpty {
+            selectCaptions(Set(blocks.map { $0.id + "R" }))
+        }
     }
 
     /// Ripple Trim (Q and W, as in Premiere): takes out the clip under the playhead from its start up to the
@@ -2313,8 +2339,18 @@ final class EditorModel: ObservableObject {
     }
 
     func split(clip id: UUID, at t: Double) {
-        let targets = project.linked([id])
-        mutate { p in _ = p.split(ids: targets, at: t) }
+        let time = project.snapFrame(t)
+        let targets = splitTargets([id], at: time)
+        guard !targets.isEmpty else { return }
+        mutate { $0.split(ids: targets, at: time, preserveCaptions: true) }
+    }
+
+    func split(caption block: CaptionBlock, at t: Double) {
+        let time = project.snapFrame(t)
+        let margin = 0.5 / project.fps
+        guard block.start + margin < time, time < block.end - margin else { return }
+        mutate { $0.divideCaption(block, at: time) }
+        selectCaptions([block.id + "R"])
     }
 
     func detachAudio() {
@@ -2346,6 +2382,8 @@ final class EditorModel: ObservableObject {
         h.combine(project.captionFixes)
         h.combine(project.captions?.refineChinese)
         h.combine(project.captions?.manual)
+        h.combine(project.captions?.divisions)
+        h.combine(project.captions?.dividedText)
         if project.captions?.manual?.isEmpty == false { h.combine(project.duration) }
         h.combine(transcriptVersion)
         // Which of their files have loaded: a project just opened has none yet, and its captions come in as they do.

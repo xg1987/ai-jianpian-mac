@@ -9,6 +9,20 @@ import VideoToolbox
 enum SelfTest {
     nonisolated static func runIfRequested() {
         let args = CommandLine.arguments
+        // Focused regression against a saved project with a caption, picture and sound at the same time.
+        if args.contains("--selftest"), let i = args.firstIndex(of: "--timeline-splits"), args.count > i + 2,
+           let time = Double(args[i + 2]) {
+            Task { @MainActor in
+                do {
+                    let data = try Data(contentsOf: URL(fileURLWithPath: args[i + 1]))
+                    let project = try JSONDecoder().decode(SavedDocument.self, from: data).project
+                    try checkTimelineSplits(project, at: time)
+                    log("Independent timeline splits passed")
+                    exit(0)
+                } catch { log("Independent timeline splits failed: \(error.localizedDescription)"); exit(1) }
+            }
+            return
+        }
         // `--bench <dir>`: how fast the preview pipeline makes frames from the 4K clips in a folder.
         if let i = args.firstIndex(of: "--bench"), args.count > i + 1 {
             let dir = URL(fileURLWithPath: args[i + 1])
@@ -78,6 +92,74 @@ enum SelfTest {
         Task { @MainActor in
             await run(mediaDir: mediaDir, outDir: outDir)
             exit(0)
+        }
+    }
+
+    private static func checkTimelineSplits(_ fixture: Project, at time: Double) throws {
+        func check(_ condition: Bool, _ message: String) throws {
+            if !condition { throw NSError(domain: "SplitCheck", code: 1, userInfo: [NSLocalizedDescriptionKey: message]) }
+        }
+        let m = EditorModel()
+        m.mutate { $0 = fixture }
+        let original = m.project
+        m.seek(to: time)
+        let t = original.snapFrame(time)
+        let blocks = m.captionBlocks
+        guard let cue = blocks.first(where: { $0.start < t && t < $0.end }) else {
+            throw NSError(domain: "SplitCheck", code: 2, userInfo: [NSLocalizedDescriptionKey: "No subtitle at the test frame"])
+        }
+        m.selectCaptions([cue.id])
+        m.splitAtPlayhead()
+        let divided = m.captionBlocks
+        let pair = divided.filter { $0.id == cue.id + "L" || $0.id == cue.id + "R" }
+        try check(pair.count == 2 && m.project.clips == original.clips, "Caption split changed media or missed a half")
+        try check(abs(pair[0].end - t) < 0.000001 && abs(pair[1].start - t) < 0.000001, "Caption boundaries")
+        try check(pair.map(\.text).joined().filter { !$0.isWhitespace } == cue.text.filter { !$0.isWhitespace }, "Caption text")
+        try check(divided.filter { !pair.contains($0) } == blocks.filter { $0.id != cue.id }, "Unselected captions changed")
+        let saved = try JSONEncoder().encode(SavedDocument(project: m.project))
+        let reloaded = try JSONDecoder().decode(SavedDocument.self, from: saved).project
+        try check(CaptionLayout.allRows(reloaded) { _ in nil } == divided, "Reopened captions differ")
+        m.setCaptionText(pair[1], to: "改右半句")
+        try check(m.captionBlocks.contains(pair[0]) && m.captionBlocks.contains { $0.id == pair[1].id && $0.text == "改右半句" }, "Independent text edit")
+        m.undo()
+        m.undo()
+        try check(m.project == original, "Undo caption split")
+        m.redo()
+        try check(m.captionBlocks == divided, "Redo caption split")
+        m.undo()
+        let media = original.clips.filter { $0.start < t && t < $0.end }
+        try check(media.contains { $0.kind == .video } && media.contains { $0.kind == .audio }, "Missing A/V fixture")
+        let selections = media.map { Set([$0.id]) } + [Set(media.map(\.id))]
+        for ids in selections {
+            m.selection = ids
+            m.splitAtPlayhead()
+            let other = original.clips.filter { !ids.contains($0.id) }
+            try check(other.allSatisfy { m.project.clip($0.id) == $0 }, "Unselected media changed")
+            try check(m.project.clips.count == original.clips.count + ids.count, "Wrong number of media cuts")
+            try check(m.captionBlocks == blocks, "Media cut changed caption text, timings or identity")
+            m.undo()
+            try check(m.project == original, "Undo media cut")
+        }
+        m.selection = []
+        m.releaseCaptions()
+        m.splitAtPlayhead()
+        try check(m.project == original && !m.canSplitAtPlayhead, "Empty selection cut other tracks")
+        m.selectCaptions([cue.id]); m.seek(to: original.snapFrame(cue.start) - 1 / original.fps)
+        m.splitAtPlayhead()
+        try check(m.project == original, "Out of range selection cut other tracks")
+
+        var passes = original
+        passes.retainCaptionPass()
+        passes.captions = CaptionTrack(manual: [ManualCue(start: cue.start, end: cue.end, text: "单独编辑手动字幕")])
+        m.mutate { $0 = passes }
+        let rows = m.captionBlocks
+        let at = rows.filter { $0.start < t && t < $0.end }
+        try check(at.count == 2, "Missing manual and saved recognition rows")
+        for row in at {
+            m.split(caption: row, at: t)
+            try check(m.project.clips == passes.clips && m.captionBlocks.count == rows.count + 1, "Razor split in caption row")
+            try check(rows.filter { $0.id != row.id }.allSatisfy { m.captionBlocks.contains($0) }, "Other caption row changed")
+            m.undo()
         }
     }
 

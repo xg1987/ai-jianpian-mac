@@ -186,7 +186,7 @@ private struct CutControlGroup: View {
                 .foregroundStyle(Theme.text.opacity(0.86))
                 .accessibilityLabel(operation.rawValue)
                 .editorToolHint(operation.rawValue)
-                .disabled(!model.canRippleTrim)
+                .disabled(operation == .split ? !model.canSplitAtPlayhead : !model.canRippleTrim)
             }
         }
     }

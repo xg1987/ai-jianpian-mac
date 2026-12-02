@@ -162,6 +162,10 @@ enum MagicEdit {
                 guard let i = project.index(of: id), let newID = pieces[id] else { continue }
                 var right = project.clips[i]
                 guard at > right.start, at < right.end else { continue }
+                if right.kind == .audio {
+                    right.captionGroup = right.captionGroup ?? id
+                    project.clips[i].captionGroup = right.captionGroup
+                }
                 right.id = newID
                 right.linkID = project.clips[i].linkID == nil ? nil : link
                 right.fadeIn = 0

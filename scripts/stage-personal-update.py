@@ -72,6 +72,14 @@ with tempfile.TemporaryDirectory(dir=folder) as work:
         ET.SubElement(item, "description").text = "课堂原声接入下一段时默认用半秒淡入，上一段末尾轻收音。已手动设置的淡入淡出优先。"
     for key, value in [("version", build), ("shortVersionString", version), ("minimumSystemVersion", info["LSMinimumSystemVersion"])]:
         ET.SubElement(item, f"{{{namespace}}}{key}").text = value
+    if version == "0.1.27":
+        ET.SubElement(item, "description").text = "口播配乐支持本机个人曲库。点击曲目的圆形封面可以试听、暂停和继续播放。"
+    if version == "0.1.28":
+        ET.SubElement(item, "description").text = "口播配乐的中文曲名居中显示，列表隐藏排序编号，圆形封面支持试听和暂停。"
+    if version == "0.1.29":
+        ET.SubElement(item, "description").text = "清理旧配乐，全部音乐与口播配乐均显示个人曲库，特效音单独保留。"
+    if version == "0.1.30":
+        ET.SubElement(item, "description").text = "时间线分割按当前选区执行。字幕、画面、原声和配乐可单独剪开，支持撤销与保存，并保留逐词高亮。"
     ET.SubElement(item, "enclosure", {"url": archive.name, "length": str(archive.stat().st_size),
                   "type": "application/octet-stream", f"{{{namespace}}}edSignature": signature})
     feed = work / "appcast.xml"

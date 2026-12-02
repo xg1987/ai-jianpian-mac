@@ -21,6 +21,9 @@ struct CaptionTrack: Codable, Hashable {
     var recognition: [UUID: Transcript]?
     var translations: [UUID: [String: String]]?
     var manual: [ManualCue]?
+    // Keys are local to this recognition pass. Fractions follow the cue through moves and retiming.
+    var divisions: [String: Double]?
+    var dividedText: [String: String]?
     var refineChinese: Bool?
     var hidden = false
     var style = CaptionStyle()
@@ -85,7 +88,9 @@ struct CaptionBlock: Hashable, Identifiable {
     /// The clip it comes from and its first word's time in the file: steady through trims and moves.
     var passID: UUID?
     var row = 0
-    var id: String { "\(passID?.uuidString ?? "")\(clipID.uuidString)@\(Int((words.first?.source ?? 0) * 1000))" }
+    var pieceKey: String?
+    var localKey: String { pieceKey ?? "\(clipID.uuidString)@\(Int((words.first?.source ?? 0) * 1000))" }
+    var id: String { (passID?.uuidString ?? "") + localKey }
     var clipID: UUID
     var assetID: UUID
     var start: Double
@@ -272,6 +277,19 @@ extension Project {
         for i in clips.indices { clips[i].captioned = nil }
     }
 
+    mutating func divideCaption(_ block: CaptionBlock, at time: Double) {
+        let fraction = (time - block.start) / (block.end - block.start)
+        guard fraction > 0, fraction < 1 else { return }
+        if let pass = block.passID {
+            guard let i = savedCaptionTracks?.firstIndex(where: { $0.id == pass }) else { return }
+            if savedCaptionTracks?[i].track.divisions == nil { savedCaptionTracks?[i].track.divisions = [:] }
+            savedCaptionTracks?[i].track.divisions?[block.localKey] = fraction
+        } else {
+            if captions?.divisions == nil { captions?.divisions = [:] }
+            captions?.divisions?[block.localKey] = fraction
+        }
+    }
+
     /// Sets what a caption says. As many words as were said replace them one for one; otherwise the first
     /// word takes the whole text and the rest join it, so the caption keeps its time and the new words share
     /// it out. Empty text leaves them all out.
@@ -284,6 +302,11 @@ extension Project {
             copy.setCaptionText(local, to: text)
             savedCaptionTracks?[i].fixes = copy.captionFixes
             if let updated = copy.captions { savedCaptionTracks?[i].track = updated }
+            return
+        }
+        if let key = block.pieceKey {
+            if captions?.dividedText == nil { captions?.dividedText = [:] }
+            captions?.dividedText?[key] = text.trimmingCharacters(in: .whitespacesAndNewlines)
             return
         }
         if let idx = captions?.manual?.firstIndex(where: { $0.id == block.clipID }) {
@@ -341,7 +364,7 @@ enum CaptionLayout {
 
     static func blocks(_ project: Project, transcript: (MediaAsset) -> Transcript?) -> [CaptionBlock] {
         var out: [CaptionBlock] = []
-        for clip in project.captionedClips {
+        for clip in continuousSources(project.captionedClips) {
             guard let asset = project.asset(clip.assetID), let script = project.captions?.recognition?[asset.id] ?? transcript(asset), !script.isEmpty else { continue }
             out += blocks(for: clip, asset: asset, words: script.words, refine: project.captions?.refineChinese != false, fixes: project.captionFixes?[asset.id] ?? [])
         }
@@ -360,7 +383,82 @@ enum CaptionLayout {
         for i in out.indices.dropLast() where out[i].end > out[i + 1].start {
             out[i].end = max(out[i].start + 0.05, out[i + 1].start)
         }
-        return out
+        guard let track = project.captions, track.divisions?.isEmpty == false else { return out }
+        return out.flatMap { divided($0, track: track) }
+    }
+
+    // A blade cut in an audio item keeps its caption phrasing while the two halves still
+    // play contiguous source audio. An actual gap, move or change of speed ends the run.
+    private static func continuousSources(_ clips: [Clip]) -> [Clip] {
+        guard clips.contains(where: { $0.captionGroup != nil }) else { return clips }
+        let groups = Dictionary(grouping: clips, by: { $0.captionGroup ?? $0.id })
+        return groups.values.flatMap { fragments -> [Clip] in
+            var runs: [Clip] = []
+            for clip in fragments.sorted(by: { $0.start < $1.start }) {
+                if let previous = runs.last, previous.trackID == clip.trackID, previous.assetID == clip.assetID,
+                   previous.speed == clip.speed, previous.ramp == clip.ramp,
+                   abs(previous.end - clip.start) < 0.00001,
+                   abs(previous.sourceTime(at: previous.end) - clip.sourceStart) < 0.00001 {
+                    runs[runs.count - 1].duration = clip.end - previous.start
+                } else { runs.append(clip) }
+            }
+            return runs
+        }
+    }
+
+    private static func splitText(_ text: String, fraction: Double) -> (String, String) {
+        let chars = Array(text)
+        guard chars.count > 1 else { return (text, text) }
+        let desired = max(1, min(chars.count - 1, Int((fraction * Double(chars.count)).rounded())))
+        let spaces = (1..<chars.count).filter { chars[$0].isWhitespace && !chars[$0 - 1].isWhitespace }
+        let index = spaces.min { abs($0 - desired) < abs($1 - desired) } ?? desired
+        return (String(chars[..<index]).trimmingCharacters(in: .whitespaces),
+                String(chars[index...]).trimmingCharacters(in: .whitespaces))
+    }
+
+    private static func divided(_ source: CaptionBlock, track: CaptionTrack) -> [CaptionBlock] {
+        var block = source
+        let key = block.localKey
+        if let text = track.dividedText?[key] {
+            guard !text.isEmpty, var word = block.words.first else { return [] }
+            word.text = text
+            word.start = block.start
+            word.end = block.end
+            block.words = [word]
+        }
+        guard let fraction = track.divisions?[key], fraction > 0, fraction < 1,
+              let first = block.words.first else { return [block] }
+        let time = block.start + fraction * (block.end - block.start)
+        var left = block, right = block
+        left.pieceKey = key + "L"
+        right.pieceKey = key + "R"
+        left.end = time
+        right.start = time
+        if block.words.count == 1 {
+            let (a, b) = splitText(first.text, fraction: fraction)
+            left.words[0].text = a
+            right.words[0].text = b
+        } else {
+            // Preserve ASR word boundaries. A cut in a pause falls between the spoken words.
+            let index = (1..<block.words.count).min { a, b in
+                abs((block.words[a - 1].end + block.words[a].start) / 2 - time)
+                    < abs((block.words[b - 1].end + block.words[b].start) / 2 - time)
+            }!
+            left.words = Array(block.words[..<index])
+            right.words = Array(block.words[index...])
+        }
+        for i in left.words.indices {
+            left.words[i].start = min(left.words[i].start, time)
+            left.words[i].end = min(left.words[i].end, time)
+        }
+        for i in right.words.indices {
+            right.words[i].start = max(right.words[i].start, time)
+            right.words[i].end = max(right.words[i].end, time)
+        }
+        if let translation = block.translation {
+            (left.translation, right.translation) = splitText(translation, fraction: fraction)
+        }
+        return divided(left, track: track) + divided(right, track: track)
     }
 
     /// A run of talking cut into even phrases: as many as keep each within `maxChars` and `maxSeconds`,

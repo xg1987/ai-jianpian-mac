@@ -205,6 +205,8 @@ struct Clip: Identifiable, Codable, Hashable {
     /// A sound clip whose speech shows on the caption track.
     var captioned: Bool?
     var savedCaptionPasses: Set<UUID>?
+    /// Audio pieces made by an independent split share the original caption phrasing.
+    var captionGroup: UUID?
     /// Effects added to a video, photo or solid (Add effect in the Inspector); nil until added.
     var mask: ClipMask?
     var greenScreen: ChromaKey?
@@ -824,7 +826,7 @@ extension Project {
 
     /// Splits clips at a time. Returns ids of the new right-hand pieces.
     @discardableResult
-    mutating func split(ids: Set<UUID>, at t: Double) -> Set<UUID> {
+    mutating func split(ids: Set<UUID>, at t: Double, preserveCaptions: Bool = false) -> Set<UUID> {
         let minDur = 0.5 / fps
         var created = Set<UUID>()
         var linkMap: [UUID: UUID] = [:]
@@ -832,7 +834,8 @@ extension Project {
             guard let i = index(of: id) else { continue }
             let c = clips[i]
             guard t > c.start + minDur, t < c.end - minDur else { continue }
-            var right = c
+            if preserveCaptions, c.kind == .audio { clips[i].captionGroup = c.captionGroup ?? c.id }
+            var right = clips[i]
             right.id = UUID()
             right.fadeIn = 0
             right.trimHead(to: t)
@@ -1237,7 +1240,7 @@ extension Project {
         }
         // The caption track goes with the last captioned clip (deleted, or its captions taken off): it could
         // never show anything again. Undo brings both back.
-        if captions != nil, !clips.contains(where: { $0.captioned == true }) {
+        if captions != nil, captions?.manual?.isEmpty != false, !clips.contains(where: { $0.captioned == true }) {
             captions = nil
             captionFixes = nil
         }

@@ -102,7 +102,7 @@ enum MCPTools {
                            "items": ["type": "object", "properties": ["at": ["type": "number", "description": "Timeline seconds inside the caption."],
                                                                      "text": ["type": "string", "description": "What it should say."]],
                                      "required": ["at", "text"]]]]),
-            tool("split_clip", "Split clip", "Cuts a clip (and its linked clip) in two with the blade. Returns the new right-hand pieces.", ["clip_id": str("A clip's id."), "at": num("Timeline time inside the clip.")], required: ["clip_id", "at"]),
+            tool("split_clip", "Split clip", "Cuts only the specified clip in two with the blade. Returns the new right-hand pieces.", ["clip_id": str("A clip's id."), "at": num("Timeline time inside the clip.")], required: ["clip_id", "at"]),
             tool("delete_clips", "Delete clips", "Deletes clips and anything linked to them.", ["clip_ids": ["type": "array", "items": ["type": "string"]], "ripple": ["type": "boolean", "description": "Close the gap left behind (default false)."]], required: ["clip_ids"]),
             tool("set_grade", "Color", "The Color effect (look, exposure, contrast, saturation, temperature, wheels) for video and photo clips; titles and solids have their own color. Leave out what shouldn't change.",
                  ["clip_ids": ["type": "array", "items": ["type": "string"]], "look": str("A look from list_looks, a .cube file path, or \"none\"."),
@@ -438,7 +438,8 @@ enum MCPTools {
             let c = try clipArg(args, p)
             let at = p.snapFrame(try numArg(args, "at"))
             guard at > c.start + 0.5 / p.fps, at < c.end - 0.5 / p.fps else { throw MCPToolError("\(round3(at))s isn't inside the clip (\(round3(c.start))–\(round3(c.end))).") }
-            let ids = Array(p.unlocked(p.linked([c.id])))
+            guard !p.isLocked(c.trackID) else { throw MCPToolError("The clip's track is locked.") }
+            let ids = [c.id]
             var pieces: [UUID: UUID] = [:]
             for id in ids { pieces[id] = UUID() }
             try await perform([.blade(ids, at: at, pieces: pieces, link: UUID())], model, who, draft)

@@ -585,6 +585,11 @@ final class TimelineCanvas: NSView {
                 drag = .captionMarquee(origin: CGPoint(x: p.x + view.scrollX, y: p.y + view.scrollY), base: model.captionSelection)
                 return
             }
+            if model.tool == .cut {
+                model.split(caption: b, at: time(atX: p.x))
+                needsDisplay = true
+                return
+            }
             if extend {
                 var picked = model.captionSelection
                 if picked.contains(b.id) { picked.remove(b.id) } else { picked.insert(b.id) }
@@ -622,24 +627,23 @@ final class TimelineCanvas: NSView {
             return
         }
 
-        let group = model.project.unlocked(model.project.linked([h.clip.id]))
+        // Gain lines, fade handles and picture bodies all identify the item under the pointer.
+        // Keep a deliberate multi-selection for dragging; a plain click picks just this item on release.
+        let id = h.clip.id
+        if extend {
+            if model.selection.contains(id) { model.selection.remove(id) } else { model.selection.insert(id) }
+            return
+        }
+        if !model.selection.contains(id) { model.selection = [id] }
         switch h.zone {
         case .transitionEdge:
-            if !model.selection.contains(h.clip.id) { model.selection = group }
             model.commitLive()
-            drag = .transitionEdge(into: h.clip.id, cut: h.clip.start, outward: p.x < x(h.clip.start) ? -1 : 1, dip: h.clip.transitionIn?.kind == .dipToBlack, base: model.project)
+            drag = .transitionEdge(into: id, cut: h.clip.start, outward: p.x < x(h.clip.start) ? -1 : 1, dip: h.clip.transitionIn?.kind == .dipToBlack, base: model.project)
         case .body:
-            if extend {
-                if model.selection.contains(h.clip.id) { model.selection.subtract(group) } else { model.selection.formUnion(group) }
-                return
-            }
-            if !model.selection.contains(h.clip.id) { model.selection = group }
             drag = .pendingMove(grabbed: h.clip, point: p, time: time(atX: p.x))
         case .left, .right:
-            if !model.selection.contains(h.clip.id) { model.selection = group }
-            // Every selected clip's same edge moves together (any track, lined up or not), as in Premiere;
-            // with nothing else selected, that's this clip and what's linked to it.
-            let trimmed = model.project.unlocked(model.project.linked(model.selection.union(group)))
+            // Edge drags retain the editor's linked trimming behavior.
+            let trimmed = model.project.unlocked(model.project.linked(model.selection))
             let originals = model.project.clips.filter { trimmed.contains($0.id) }
             drag = .trim(grabbed: h.clip, left: h.zone == .left, time: time(atX: p.x), originals: originals)
         case .fadeIn, .fadeOut:
@@ -746,7 +750,6 @@ final class TimelineCanvas: NSView {
             for c in model.project.clips where !model.project.isLocked(c.trackID) {
                 if let cr = rect(for: c), cr.intersects(r) { ids.insert(c.id) }
             }
-            ids = model.project.unlocked(model.project.linked(ids))
             // A box drawn up over the caption track, touching no clips, picks the captions in it.
             let boxed = Set(model.captionBlocks.filter { captionRect($0)?.intersects(r) == true }.map(\.id))
             let captions = boxed.isEmpty ? boxed : boxed.union(captionBase)
@@ -781,6 +784,8 @@ final class TimelineCanvas: NSView {
             model.engine.endStill()
         }
         switch finished {
+        case .pendingMove(let grabbed, _, _):
+            if model.selection.count > 1 { model.selection = [grabbed.id] }
         case .move where duplicating:
             // ⌥-drag: the clips stay where they were and copies land where they were dropped.
             let moved = Array(overrides.values)
@@ -1185,6 +1190,7 @@ final class TimelineCanvas: NSView {
         if inCaptionRow(p) {
             if let b = captionHit(at: p) {
                 if !model.captionSelection.contains(b.id) { model.selectCaptions([b.id]) }
+                menu.addItem(ActionItem("Split at Playhead", enabled: model.canSplitAtPlayhead) { model.splitAtPlayhead() })
                 menu.addItem(ActionItem("Edit Caption") {
                     model.seek(to: (b.start + b.end) / 2)
                     model.captionEditRequest = b.id
@@ -1200,9 +1206,9 @@ final class TimelineCanvas: NSView {
         }
 
         if let h = hit(at: p) {
-            if !model.selection.contains(h.clip.id) { model.selection = model.project.linked([h.clip.id]) }
+            if !model.selection.contains(h.clip.id) { model.selection = [h.clip.id] }
             let t = model.playhead
-            menu.addItem(ActionItem("Split at Playhead", enabled: t > h.clip.start && t < h.clip.end) { model.splitAtPlayhead() })
+            menu.addItem(ActionItem("Split at Playhead", enabled: model.canSplitAtPlayhead) { model.splitAtPlayhead() })
             menu.addItem(ActionItem("Detach Audio", enabled: model.selectionIsLinked) { model.detachAudio() })
             menu.addItem(ActionItem("Reveal in Media", enabled: h.clip.assetID.flatMap { model.project.asset($0) } != nil) { model.revealInMedia(h.clip.id) })
             if h.clip.kind.usesSource {
