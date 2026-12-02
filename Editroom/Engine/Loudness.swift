@@ -107,9 +107,10 @@ enum LoudnessMeter {
     }
 
     /// `gainDB` and a limiter at `limitDB` are applied as the sound is read, as an export with them would make it.
-    static func measure(_ asset: AVAsset, mix: AVAudioMix?, gainDB: Double = 0, limitDB: Double? = nil) -> Result? {
+    static func measure(_ asset: AVAsset, mix: AVAudioMix?, gainDB: Double = 0, limitDB: Double? = nil, range: CMTimeRange? = nil) -> Result? {
         let tracks = asset.tracks(withMediaType: .audio)
         guard !tracks.isEmpty, let reader = try? AVAssetReader(asset: asset) else { return nil }
+        if let range { reader.timeRange = range }
         let settings: [String: Any] = [
             AVFormatIDKey: kAudioFormatLinearPCM,
             AVSampleRateKey: 48000,

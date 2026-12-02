@@ -9,6 +9,15 @@ import VideoToolbox
 enum SelfTest {
     nonisolated static func runIfRequested() {
         let args = CommandLine.arguments
+        if args.contains("--selftest"), let i = args.firstIndex(of: "--classroom-cut"), args.count > i + 2 {
+            Task { @MainActor in
+                do {
+                    try await classroomCut(input: URL(fileURLWithPath: args[i+1]), directory: URL(fileURLWithPath: args[i+2]))
+                    exit(0)
+                } catch { log("Classroom cut failed: \(error.localizedDescription)"); exit(1) }
+            }
+            return
+        }
         // Focused regression against a saved project with a caption, picture and sound at the same time.
         if args.contains("--selftest"), let i = args.firstIndex(of: "--timeline-splits"), args.count > i + 2,
            let time = Double(args[i + 2]) {
@@ -391,6 +400,59 @@ enum SelfTest {
         defer { CVPixelBufferUnlockBaseAddress(b, .readOnly) }
         let base = CVPixelBufferGetBaseAddressOfPlane(b, 0)!.assumingMemoryBound(to: UInt16.self), row = CVPixelBufferGetBytesPerRowOfPlane(b, 0) / 2
         return points.map { x, y in (Double(base[y * row + x] >> 6) - 64) / 876 }
+    }
+
+    /// A real speech-led draft that previously had a timeline heading, custom caption overrides and no mix.
+    private static func classroomCut(input: URL, directory: URL) async throws {
+        func check(_ condition: Bool, _ message: String) throws {
+            if !condition { throw NSError(domain: "ClassroomCutTest", code: 1, userInfo: [NSLocalizedDescriptionKey: message]) }
+        }
+        await BaseVideo.load()
+        let base = try JSONDecoder().decode(SavedDocument.self, from: Data(contentsOf: input)).project
+        let model = EditorModel(background: true)
+        _ = await model.media.restore(base.assets)
+        try check(!ClassroomCut.applies(base: base, draft: base, request: "只列选题，先不剪成片"), "Assessment changed timeline")
+        // Simulate a newly selected shot without saved tracking and an explicitly named topic.
+        var fresh = base
+        if let i = fresh.clips.firstIndex(where: { $0.kind == .video }) { fresh.clips[i].teacherFollow = nil }
+        let pickedTitle = base.clips.first(where: { $0.kind == .text })?.text.string.components(separatedBy: .newlines).joined() ?? "课堂观点"
+        let request = "按选题完成这条课堂成片，标题为“" + pickedTitle + "”。"
+        try check(ClassroomCut.applies(base: base, draft: base, request: request), "Completion was skipped")
+        let result = try await ClassroomCut.finish(fresh, base: base, request: request, model: model) { log($0) }
+        let p = result.project
+        try check(p.firstFrameCover?.classroomPlate != nil && p.firstFrameCover?.titleStyle?.fixedClassroomHeading == true, "Missing fixed title")
+        try check(p.firstFrameCover?.title == pickedTitle, "Requested heading differs")
+        try check(!p.clips.contains { $0.kind == .text && $0.duration >= p.duration - 1/p.fps }, "Duplicate title")
+        try check(p.captions?.style == (PersonalLibrary.shared.defaultStyle ?? .classroomDefault), "Wrong caption style")
+        try check(!CaptionLayout.blocks(p) { model.media.transcript($0.id) }.isEmpty, "Missing speech cues")
+        try check(p.clips.filter { $0.kind == .video }.allSatisfy { $0.teacherFollow?.samples.isEmpty == false }, "Missing teacher follow")
+        let sounds = p.clips.filter { $0.kind == .audio && p.asset($0.assetID)?.kind == .audio }
+        try check(sounds.contains { $0.duration >= p.duration - 1/p.fps } && sounds.contains { $0.duration < 2 }, "Missing music or cue")
+        try check(abs(base.duration-p.duration) < 1/p.fps, "Changed cut length")
+        let again = try await ClassroomCut.finish(p, base: p, request: request, model: model) { _ in }
+        try check(again.project == p, "Repeated finish changed the cut")
+        let show = MCPDraft.resultPlan(base: base, edits: [.change(nil, "课堂成片") { $0 = p }])
+        var played = show.base
+        for task in show.tasks { task.edit.apply(&played, 1) }
+        let expectedClips = Set(p.clips)
+        try check(Set(played.clips) == expectedClips && played.clips.count == p.clips.count, "Timeline clips differ")
+        played.clips = p.clips
+        try check(played == p, "Timeline layout and finished draft differ")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let data = try JSONEncoder().encode(SavedDocument(project: p))
+        try data.write(to: directory.appendingPathComponent("课堂成片.room"), options: .atomic)
+        try check(try JSONDecoder().decode(SavedDocument.self, from: data).project == p, "Reopen differs")
+        try check(await export(p, model.media, ExportSettings(), to: directory.appendingPathComponent("课堂成片.mp4")), "Movie export failed")
+        // Independent PCM references for checking that the audible mix includes both layers.
+        var wav = ExportSettings()
+        wav.format = .wav
+        for (label, keep) in [("人声", [Clip]()), ("人声和配乐", sounds.filter { $0.duration >= 2 }), ("完整混音", sounds)] {
+            var variant = p
+            let ids = Set(keep.map(\.id))
+            variant.clips.removeAll { c in sounds.contains { $0.id == c.id } && !ids.contains(c.id) }
+            try check(await export(variant, model.media, wav, to: directory.appendingPathComponent(label+".wav")), "Mix export failed")
+        }
+        log("Classroom cut passed: cover, captions, follow, soundtrack, cue, replay, save and export")
     }
 
     private static func export(_ project: Project, _ media: MediaStore, _ settings: ExportSettings, to url: URL) async -> Bool {

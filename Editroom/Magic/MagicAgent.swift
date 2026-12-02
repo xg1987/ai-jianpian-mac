@@ -59,6 +59,7 @@ final class MagicAgent: ObservableObject {
     private var started = Date()
     /// The request being worked on, so it can be asked again after signing back in.
     private var lastRun: (request: String, kind: Kind, pointers: MagicPointers)?
+    private var finishing: Task<Void, Never>?
     /// From the AI's output: its last words, and whether it said it failed.
     private var lastMessage = ""
     private var failure: String?
@@ -205,6 +206,11 @@ final class MagicAgent: ObservableObject {
                 : "They didn't ask for anything in particular: make the best short video you can from the library, the way a skilled editor would cut it to share.")
         } else {
             lines.append("What they asked for: \"\(ask)\"")
+        }
+        if p.classroomBackground == true {
+            lines.append("""
+            For a completed spoken classroom short, select the actual spoken passages. Supply one concise Chinese heading with add_title             spanning the cut, in normal reading order. The app moves it into the fixed cover and applies the saved classroom style.             Use set_captions for speech without size, position or highlight overrides unless requested. The app finishes teacher tracking,             personal-library backing music and a quiet cue automatically. Leave choosing or downloading music to the app unless the user names it.             For a topic assessment, just report candidates and make no draft edits.
+            """)
         }
         if let pointers, let said = pointing(pointers, request: ask, project: p) { lines.append(said) }
         if hasEdit {
@@ -441,12 +447,15 @@ final class MagicAgent: ObservableObject {
     func stop() {
         MagicThinking.current?.end()
         stopped = true
+        finishing?.cancel()
+        finishing = nil
         ready = nil
         process?.terminate()
         if process == nil, running { done() }
     }
 
     private func done() {
+        finishing = nil
         draft?.close()
         draft = nil
         process = nil
@@ -682,9 +691,49 @@ final class MagicAgent: ObservableObject {
     private func finish(code: Int32) {
         guard running, let kind = agent else { return }
         let draft = self.draft
-        let edits = draft?.edits ?? []
+        let request = lastRun?.request ?? ""
+        let edits = ClassroomCut.assessmentOnly(request) ? [] : (draft?.edits ?? [])
         let seconds = Date().timeIntervalSince(started)
         lastSeconds = seconds
+        let said = lastMessage.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !stopped, !edits.isEmpty, code != 0 || failure != nil, let draft,
+           ClassroomCut.applies(base: draft.base, draft: draft.project, request: request) {
+            MagicThinking.current?.end()
+            done()
+            model?.magicNote = Note(agent: kind, text: "智能剪辑中断，课堂草稿未应用。可以重新开始。", changed: false, detail: noteDetail)
+            return
+        }
+        if !stopped, !edits.isEmpty, code == 0, failure == nil, let draft, let model,
+           ClassroomCut.applies(base: draft.base, draft: draft.project, request: request) {
+            process = nil
+            let snapshot = model.project
+            let document = model.fileURL
+            finishing = Task { @MainActor in
+                do {
+                    let result = try await ClassroomCut.finish(draft.project, base: draft.base, request: request, model: model) { self.status = $0 }
+                    try Task.checkCancellation()
+                    guard self.draft === draft, !stopped else { return }
+                    guard model.project == snapshot, model.fileURL == document else {
+                        MagicThinking.current?.end()
+                        done()
+                        model.magicNote = Note(agent: kind, text: "工程已改变，本次草稿未应用。请重新开始剪辑。", changed: false, detail: noteDetail)
+                        return
+                    }
+                    var completed = edits
+                    if result.project != draft.project { completed.append(.change(nil, "课堂成片") { $0 = result.project }) }
+                    lastSeconds = Date().timeIntervalSince(started)
+                    done()
+                    if completed.isEmpty { MagicThinking.current?.end() }
+                    reveal(kind, completed, result.summary)
+                } catch {
+                    guard !Task.isCancelled, self.draft === draft else { return }
+                    MagicThinking.current?.end()
+                    done()
+                    model.magicNote = Note(agent: kind, text: "课堂成片未完成：" + error.localizedDescription, changed: false, detail: noteDetail)
+                }
+            }
+            return
+        }
         done()
         if stopped { return log("MAGIC AI stopped") }
         let stderr = String(data: errorText, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -703,7 +752,6 @@ final class MagicAgent: ObservableObject {
             log("MAGIC AI failure: exit \(code) \(stderr.suffix(400))")
             return alert("\(kind.name) couldn't make the edit", String((stderr.isEmpty ? "It stopped (code \(code))." : stderr).suffix(600)))
         }
-        let said = lastMessage.trimmingCharacters(in: .whitespacesAndNewlines)
         // Played now, even from another app: it doesn't wait to be watched (the Dock icon bounces to say so).
         if !NSApp.isActive { NSApp.requestUserAttention(.informationalRequest) }
         reveal(kind, edits, said)

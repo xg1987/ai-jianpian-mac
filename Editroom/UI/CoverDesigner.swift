@@ -194,7 +194,42 @@ private struct CoverLettering {
     }
 }
 
+extension FirstFrameCover {
+    /// The smart editor samples the same composed frame and paper aperture as the cover designer.
+    @MainActor static func classroom(for project: Project, title: String, first: Clip, model: EditorModel) async -> FirstFrameCover? {
+        var clean = project
+        clean.firstFrameCover = nil
+        clean.savedCaptionTracks = nil
+        clean.removeCaptionTrack()
+        let time = first.start
+        guard let generator = model.frameGenerator(for: clean, maxDimension: 4096),
+              let cg = try? await generator.image(at: CompositionBuilder.time(time)).image,
+              let base = CoverArtwork.sample(cg, classroom: true), let image = NSImage(data: base) else { return nil }
+        let size = CGSize(width: project.width, height: project.height)
+        let ratio = 96 / max(size.width, size.height)
+        let thumb = CGSize(width: max(1,(size.width*ratio).rounded()), height: max(1,(size.height*ratio).rounded()))
+        func render(_ canvas: CGSize, plate: Bool = false) -> Data? {
+            CoverArtwork.jpeg(image, canvas: canvas, title: title, style: .classroomDefault, classroom: true, plateOnly: plate)
+        }
+        guard let picture = render(size), let small = render(thumb), let plate = render(size, plate: true) else { return nil }
+        return FirstFrameCover(sourceTime: time, excludesCaptions: true, base: base, title: title, template: .plain,
+                               picture: picture, thumbnail: small, classroomPlate: plate, titleStyle: .classroomDefault,
+                               edgeFilled: true, pictureMatchesPreview: true)
+    }
+}
+
 private enum CoverArtwork {
+    static func sample(_ cg: CGImage, classroom: Bool) -> Data? {
+        let size = CGSize(width: cg.width, height: cg.height)
+        var region = CGRect(origin: .zero, size: size)
+        if classroom {
+            let window = ClassroomLayout.window(size)
+            region = CGRect(x: window.minX, y: size.height - window.maxY, width: window.width, height: window.height)
+        }
+        guard let pixels = cg.cropping(to: region) else { return nil }
+        return NSBitmapImageRep(cgImage: pixels).representation(using: .png, properties: [:])
+    }
+
     static func jpeg(_ image: NSImage, canvas: CGSize, title: String = "", template: CoverTemplate = .plain, style: CoverTitleStyle = CoverTitleStyle(), classroom: Bool = false, plateOnly: Bool = false) -> Data? {
         let w = Int(canvas.width), h = Int(canvas.height)
         // Keep the sampled frame's transfer curve. AVFoundation's tagged HDTV images
@@ -748,6 +783,7 @@ struct CoverDesigner: View {
                     var original = model.project
                     original.firstFrameCover = nil
                     original.classroomBackground = usePaper
+                    original.savedCaptionTracks = nil
                     original.removeCaptionTrack()
                     generator = model.frameGenerator(for: original, maxDimension: 4096)
                     generatorClassroom = usePaper
@@ -756,14 +792,7 @@ struct CoverDesigner: View {
                 guard !Task.isCancelled else { return }
                 guard frameRequest != nil, classroom == usePaper else { continue }
                 if let cg = sampled?.image {
-                    let size = CGSize(width: cg.width, height: cg.height)
-                    var region = CGRect(origin: .zero, size: size)
-                    if usePaper {
-                        let window = ClassroomLayout.window(size)
-                        region = CGRect(x: window.minX, y: size.height - window.maxY, width: window.width, height: window.height)
-                    }
-                    if let pixels = cg.cropping(to: region),
-                       let data = NSBitmapImageRep(cgImage: pixels).representation(using: .png, properties: [:]) {
+                    if let data = CoverArtwork.sample(cg, classroom: usePaper) {
                         base = data
                         sourceTime = t
                     } else { error = "无法读取所选画面。" }

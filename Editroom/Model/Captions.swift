@@ -44,6 +44,16 @@ struct CaptionStyle: Codable, Hashable {
     var outline = true
     var outlineColor = RGBA.black
 
+    static let classroomDefault: CaptionStyle = {
+        var style = CaptionStyle()
+        style.size = 79
+        style.y = 0.854
+        style.textColor = .black
+        style.outlineColor = .white
+        style.highlightColor = RGBA(r: 0.477, g: 0.505, b: 1, a: 1)
+        return style
+    }()
+
     static let sizeRange = 28.0...140.0
 
     init() {}

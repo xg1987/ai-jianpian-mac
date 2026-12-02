@@ -163,13 +163,18 @@ final class PersonalLibrary: ObservableObject {
     }
     func stop() { playbackID = UUID(); player?.stop(); player = nil; playing = nil; previewID = nil }
 
-    func add(_ r: Recording, to model: EditorModel) {
+    func timelineURL(for r: Recording) throws -> URL {
         let source = audioURL(for: r)
         let dir = Self.folder.appendingPathComponent("音频文件")
         let dest = dir.appendingPathComponent(r.name).appendingPathExtension(source.pathExtension)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        if !FileManager.default.fileExists(atPath: dest.path) { try FileManager.default.copyItem(at: source, to: dest) }
+        return dest
+    }
+
+    func add(_ r: Recording, to model: EditorModel) {
         do {
-            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            if !FileManager.default.fileExists(atPath: dest.path) { try FileManager.default.copyItem(at: source, to: dest) }
+            let dest = try timelineURL(for: r)
             if let existing = model.project.assets.first(where: { $0.path == dest.path }) { model.addAtPlayhead(.asset(existing.id)); return }
             model.importFiles([dest], offerMatch: false) { assets in
                 if let asset = assets.first { model.addAtPlayhead(.asset(asset.id)) }

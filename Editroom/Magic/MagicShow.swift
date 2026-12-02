@@ -179,7 +179,7 @@ final class MagicShow: NSObject {
     /// mouse was when this was called; otherwise from the Magic button.
     /// `recipe` is what the person asked for in the Local tab (read by Apple's on-device model); `done` gets
     /// a sentence on what changed (and anything it couldn't do) once the show is over, and whether it changed anything.
-    static func start(model: EditorModel, fromMouse: Bool, recipe: LocalRecipe = .plain, done: ((String, Bool) -> Void)? = nil) {
+    static func start(model: EditorModel, fromMouse: Bool, recipe: LocalRecipe = .plain, request: String = "", done: ((String, Bool) -> Void)? = nil) {
         let state = MagicState.shared
         guard current == nil, !state.busy, let canvas = TimelineCanvas.current, let window = canvas.window else { return }
         let click = fromMouse ? window.mouseLocationOutsideOfEventStream : nil
@@ -319,6 +319,29 @@ final class MagicShow: NSObject {
                 }
                 if CommandLine.arguments.contains("--magic"), let decision {
                     log(decision, found.music?.1, seconds: CACurrentMediaTime() - started)
+                }
+            }
+            if let cut = plan {
+                var proposed = cut.base
+                for task in cut.tasks { task.edit.apply(&proposed, 1) }
+                if ClassroomCut.applies(base: model.project, draft: proposed, request: request) {
+                    let snapshot = model.project
+                    do {
+                        let finished = try await ClassroomCut.finish(proposed, base: snapshot, request: request, model: model) { state.status = $0 }
+                        guard run == runID else { return }
+                        guard model.project == snapshot else {
+                            state.busy = false; state.status = nil; MagicThinking.current?.end()
+                            done?("工程已改变，请重新开始剪辑。", false)
+                            return
+                        }
+                        plan = MCPDraft.resultPlan(base: snapshot, edits: [.change(nil, "课堂成片") { $0 = finished.project }])
+                        said += "\n" + finished.summary
+                    } catch {
+                        guard run == runID else { return }
+                        state.busy = false; state.status = nil; MagicThinking.current?.end()
+                        done?("课堂成片未完成：" + error.localizedDescription, false)
+                        return
+                    }
                 }
             }
             if !notes.isEmpty { said += " It couldn't do everything you asked: " + notes.joined(separator: "; ") + "." }

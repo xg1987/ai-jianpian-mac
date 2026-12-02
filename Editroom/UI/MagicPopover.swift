@@ -1097,6 +1097,10 @@ enum LocalMagic {
         })
         let request = MagicMention.plain(typed, media: media, clips: MagicMention.clipLabels(model.project), folders: folders)
         let namedFolder = MagicMention.find(in: typed, media: media, folders: folders).contains { if case .folder = $0.mention { return true } else { return false } }
+        if ClassroomCut.assessmentOnly(request) {
+            note(model, "要评估原声和列出选题，请选 ChatGPT 或 Claude。本次保留了原时间线。", changed: false, detail: ["在本机运行"])
+            return
+        }
         // No request: Local's own improvement, with the same note at the end (Undo, Done).
         guard !request.isEmpty else {
             let started = Date()
@@ -1341,11 +1345,11 @@ enum LocalMagic {
             }
             let started = Date()
             let captions = LocalCaptions.wantedWithCut(request)
-            MagicShow.start(model: model, fromMouse: false, recipe: recipe) { said, changed in
+            MagicShow.start(model: model, fromMouse: false, recipe: recipe, request: request) { said, changed in
                 // Captions asked for with the cut: put on the cut once it's made.
                 Task { @MainActor in
                     var said = said
-                    if captions, changed {
+                    if captions, changed, model.project.captions == nil {
                         state.status = "正在识别语音"
                         said += (said.isEmpty ? "" : " ") + (await LocalCaptions.addToCut(model: model))
                         state.status = nil
