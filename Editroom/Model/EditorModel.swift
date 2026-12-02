@@ -980,17 +980,22 @@ final class EditorModel: ObservableObject {
 
     /// Commit the picture settings together with the cached first frame made from this clip.
     /// A custom image cover has no source time and keeps its own artwork.
-    func setClassroomPicture(_ value: ClassroomPictureSettings, on id: UUID) async -> Bool {
+    func setClassroomPictures(_ settings: [UUID: ClassroomPictureSettings]) async -> Bool {
         commitLive()
         let original = project
-        guard let i = original.index(of: id), !original.isLocked(original.clips[i].trackID) else { return false }
-        let clip = original.clips[i]
-        let setting: ClassroomPictureSettings? = value == .standard ? nil : value
-        guard setting != clip.classroomPicture else { return true }
         var edited = original
-        edited.clips[i].classroomPicture = setting
-        if let cover = original.firstFrameCover, cover.classroomPlate != nil,
-           let t = cover.sourceTime, t >= clip.start, t < clip.end {
+        var refreshCover = false
+        for (id, value) in settings {
+            guard let i = original.index(of: id), original.clips[i].kind == .video,
+                  !original.isLocked(original.clips[i].trackID) else { return false }
+            let clip = original.clips[i]
+            let setting: ClassroomPictureSettings? = value == .standard ? nil : value
+            guard setting != clip.classroomPicture else { continue }
+            edited.clips[i].classroomPicture = setting
+            if let t = original.firstFrameCover?.sourceTime, t >= clip.start, t < clip.end { refreshCover = true }
+        }
+        guard edited != original else { return true }
+        if refreshCover, let cover = original.firstFrameCover, cover.classroomPlate != nil, let t = cover.sourceTime {
             guard let refreshed = await FirstFrameCover.classroom(for: edited, title: cover.title, at: t,
                       model: self, style: cover.titleStyle ?? .classroomDefault, template: cover.template) else { return false }
             edited.firstFrameCover = refreshed

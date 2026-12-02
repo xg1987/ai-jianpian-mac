@@ -247,9 +247,10 @@ struct InspectorView: View {
         let offSpeed = sourced.first.map { abs($0.speed - 1) > 0.001 } ?? false
         let offGain = audio.first.map { abs($0.gainDB) > 0.001 } ?? false
 
-        if visual.count == 1, let clip = visual.first, clip.kind == .video,
+        let videos = visual.filter { $0.kind == .video }
+        if !videos.isEmpty,
            model.project.firstFrameCover.map({ $0.classroomPlate != nil }) ?? (model.project.classroomBackground == true) {
-            ClassroomPictureInspector(model: model, clip: clip).id(clip.id)
+            ClassroomPictureInspector(model: model, clips: videos).id(videos.map(\.id))
         }
 
         // What a title or a solid is comes first: its words, or its colour.
@@ -1386,27 +1387,37 @@ enum InspectorSectionState {
 
 private struct ClassroomPictureInspector: View {
     @ObservedObject var model: EditorModel
-    let clip: Clip
+    let clips: [Clip]
     @State private var applying = false
-    @State private var pending: ClassroomPictureSettings?
-    @State private var inflight: ClassroomPictureSettings?
+    @State private var pending: [UUID: ClassroomPictureSettings]?
+    @State private var inflight: [UUID: ClassroomPictureSettings]?
     @State private var error: String?
 
-    private var settings: ClassroomPictureSettings { clip.classroomPicture ?? .standard }
+    private var editable: [Clip] { clips.filter { !model.project.isLocked($0.trackID) } }
+    private var values: [ClassroomPictureSettings] { (editable.isEmpty ? clips : editable).map { $0.classroomPicture ?? .standard } }
+    private var settings: ClassroomPictureSettings { values.first ?? .standard }
+
+    private func mixed<T: Equatable>(_ get: (ClassroomPictureSettings) -> T) -> Bool {
+        let first = get(settings)
+        return values.contains { get($0) != first }
+    }
 
     private func apply(_ edit: (inout ClassroomPictureSettings) -> Void) {
-        let latest = pending ?? inflight ?? settings
-        var value = latest
-        edit(&value)
-        guard value != latest else { return }
-        pending = value
+        let latest = pending ?? inflight ?? Dictionary(uniqueKeysWithValues: editable.map { ($0.id, $0.classroomPicture ?? .standard) })
+        let updated = latest.mapValues { original in
+            var result = original
+            edit(&result)
+            return result
+        }
+        guard updated != latest else { return }
+        pending = updated
         guard !applying else { return }
         applying = true
         Task { @MainActor in
             while let next = pending {
                 pending = nil
                 inflight = next
-                let saved = await model.setClassroomPicture(next, on: clip.id)
+                let saved = await model.setClassroomPictures(next)
                 error = saved ? nil : "画面已变化或封面取帧失败，请重新调整。"
             }
             inflight = nil
@@ -1417,56 +1428,57 @@ private struct ClassroomPictureInspector: View {
     private func row(_ label: String, _ key: WritableKeyPath<ClassroomPictureSettings, Double>,
                      _ range: ClosedRange<Double>, _ digits: Int) -> some View {
         ClassroomNumberField(label: label, value: settings[keyPath: key],
-                             baseline: ClassroomPictureSettings.standard[keyPath: key], range: range, digits: digits, liveInput: key == \.midtonePercent) { number in
+                             baseline: ClassroomPictureSettings.standard[keyPath: key], range: range, digits: digits, mixed: mixed { $0[keyPath: key] }, liveInput: key == \.midtonePercent) { number in
             apply { $0[keyPath: key] = number }
         }
     }
 
     var body: some View {
-        InspectorSection("课堂画面", marked: settings != .standard) {
+        InspectorSection("课堂画面", marked: values.contains { $0 != .standard }) {
             VStack(alignment: .leading, spacing: 7) {
+                if clips.count > 1 { Text("所选可调视频：\(editable.count) 段").foregroundStyle(Theme.textDim) }
                 row("中间调亮度 (%)", \.midtonePercent, 0...100, 1)
                 row("红色偏色校正", \.redCorrection, 0...1, 2)
                 row("蓝色偏色校正", \.blueCorrection, 0...1, 2)
                 row("锐化强度", \.sharpness, 0...2, 2)
-                Toggle("跟随人脸美颜", isOn: Binding(get: { settings.beauty != nil }, set: { enabled in
-                    apply { $0.beauty = enabled ? ClassroomBeautySettings() : nil }
+                Toggle(mixed { $0.beauty != nil } ? "跟随人脸美颜（部分开启）" : "跟随人脸美颜", isOn: Binding(get: { values.allSatisfy { $0.beauty != nil } }, set: { enabled in
+                    apply { $0.beauty = enabled ? ($0.beauty ?? ClassroomBeautySettings()) : nil }
                 }))
-                if let beauty = settings.beauty {
-                    ClassroomNumberField(label: "面部提亮 (%)", value: beauty.brightening ?? 0, baseline: 0, range: 0...100, digits: 0, liveInput: true) { n in
+                if let beauty = settings.beauty, values.allSatisfy({ $0.beauty != nil }) {
+                    ClassroomNumberField(label: "面部提亮 (%)", value: beauty.brightening ?? 0, baseline: 0, range: 0...100, digits: 0, mixed: mixed { $0.beauty?.brightening ?? 0 }, liveInput: true) { n in
                         apply { $0.beauty?.brightening = n == 0 ? nil : n }
                     }
-                    ClassroomNumberField(label: "面部降噪 (%)", value: beauty.denoise, baseline: 35, range: 0...100, digits: 0, liveInput: true) { n in
+                    ClassroomNumberField(label: "面部降噪 (%)", value: beauty.denoise, baseline: 35, range: 0...100, digits: 0, mixed: mixed { $0.beauty?.denoise }, liveInput: true) { n in
                         apply { $0.beauty?.denoise = n }
                     }
-                    ClassroomNumberField(label: "面部磨皮 (%)", value: beauty.smoothing ?? 0, baseline: 0, range: 0...100, digits: 0, liveInput: true) { n in
+                    ClassroomNumberField(label: "面部磨皮 (%)", value: beauty.smoothing ?? 0, baseline: 0, range: 0...100, digits: 0, mixed: mixed { $0.beauty?.smoothing ?? 0 }, liveInput: true) { n in
                         apply { $0.beauty?.smoothing = n == 0 ? nil : n }
                     }
-                    ClassroomNumberField(label: "肤色均匀 (%)", value: beauty.evenness, baseline: 30, range: 0...100, digits: 0, liveInput: true) { n in
+                    ClassroomNumberField(label: "肤色均匀 (%)", value: beauty.evenness, baseline: 30, range: 0...100, digits: 0, mixed: mixed { $0.beauty?.evenness }, liveInput: true) { n in
                         apply { $0.beauty?.evenness = n }
                     }
                 }
-                Toggle("自动锐化半径", isOn: Binding(get: { settings.fixedRadius == nil },
+                Toggle(mixed { $0.fixedRadius == nil } ? "自动锐化半径（部分开启）" : "自动锐化半径", isOn: Binding(get: { values.allSatisfy { $0.fixedRadius == nil } },
                             set: { auto in apply { $0.fixedRadius = auto ? nil : $0.radius(for: ClassroomLayout.window(CGSize(width: model.project.width, height: model.project.height)).height) } }))
-                if let radius = settings.fixedRadius {
-                    ClassroomNumberField(label: "锐化半径 (px)", value: radius, baseline: nil, range: 0.1...4, digits: 2) { number in
+                if let radius = settings.fixedRadius, values.allSatisfy({ $0.fixedRadius != nil }) {
+                    ClassroomNumberField(label: "锐化半径 (px)", value: radius, baseline: nil, range: 0.1...4, digits: 2, mixed: mixed { $0.fixedRadius }) { number in
                         apply { $0.fixedRadius = number }
                     }
-                } else {
+                } else if values.allSatisfy({ $0.fixedRadius == nil }) {
                     let limits = ClassroomPictureSettings.automaticRadius
                     Text(String(format: "随画面高度调整，%.1f–%.1f px", limits.lowerBound, limits.upperBound))
                         .foregroundStyle(Theme.textDim)
                 }
-                Toggle("自动 2× 超分辨率", isOn: Binding(get: { settings.superResolution },
+                Toggle(mixed { $0.superResolution } ? "自动 2× 超分辨率（部分开启）" : "自动 2× 超分辨率", isOn: Binding(get: { values.allSatisfy { $0.superResolution } },
                           set: { enabled in apply { $0.superResolution = enabled } }))
                     .help("适用的标准动态范围镜头达到放大门槛时，使用此 Mac 支持的系统超分辨率")
-                if settings.superResolution { row("放大门槛 (倍)", \.enlargementThreshold, 1...4, 1) }
-                Button("恢复课堂默认值") { apply { $0 = .standard } }.disabled(settings == .standard)
+                if values.allSatisfy(\.superResolution) { row("放大门槛 (倍)", \.enlargementThreshold, 1...4, 1) }
+                Button("恢复课堂默认值") { apply { $0 = .standard } }.disabled(values.allSatisfy { $0 == .standard })
                 if let error { Text(error).foregroundStyle(.orange) }
             }
             .font(EditorTypeface.ui(size: 11.5)).foregroundStyle(Theme.text)
             .toggleStyle(.checkbox)
-            .disabled(model.project.isLocked(clip.trackID))
+            .disabled(editable.isEmpty)
         }
     }
 }
@@ -1477,39 +1489,41 @@ private struct ClassroomNumberField: View {
     let baseline: Double?
     let range: ClosedRange<Double>
     let digits: Int
+    var mixed = false
     var liveInput = false
     let commit: (Double) -> Void
     @State private var input = ""
     @FocusState private var focused: Bool
 
     private func formatted(_ number: Double) -> String { String(format: "%.*f", digits, number) }
+    private var displayValue: String { mixed ? "" : formatted(value) }
     private func submit() {
-        guard let number = Double(input), number.isFinite else { input = formatted(value); return }
+        guard let number = Double(input), number.isFinite else { input = displayValue; return }
         let rounded = Double(formatted(min(range.upperBound, max(range.lowerBound, number)))) ?? value
         input = formatted(rounded)
-        if rounded != value { commit(rounded) }
+        if mixed || rounded != value { commit(rounded) }
     }
     var body: some View {
         HStack {
             Text(label)
             Spacer()
-            if let baseline, baseline != value {
+            if let baseline, !mixed, baseline != value {
                 Text("默认 " + formatted(baseline)).foregroundStyle(Theme.textDim)
             }
-            TextField("", text: $input).accessibilityLabel(label)
+            TextField(mixed ? "多值" : "", text: $input).accessibilityLabel(label)
                 .textFieldStyle(.roundedBorder).multilineTextAlignment(.trailing)
                 .monospacedDigit().frame(width: 57)
                 .focused($focused)
                 .task(id: input) {
                     guard liveInput, focused, let n = Double(input), range.contains(n) else { return }
                     do { try await Task.sleep(nanoseconds: 220_000_000) } catch { return }
-                    if focused, let rounded = Double(formatted(n)), rounded != value { commit(rounded) }
+                    if focused, let rounded = Double(formatted(n)), mixed || rounded != value { commit(rounded) }
                 }
                 .onSubmit { focused = false }
                 .onChange(of: focused) { _, on in if !on { submit() } }
         }
-        .onAppear { input = formatted(value) }
-        .onChange(of: value) { _, number in if !focused { input = formatted(number) } }
+        .onAppear { input = displayValue }
+        .onChange(of: displayValue) { _, text in if !focused { input = text } }
     }
 }
 
