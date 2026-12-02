@@ -861,8 +861,9 @@ private struct UpdateSettings: View {
                 Row(name: "基于", value: "Editroom 1.2.2 · MIT")
                 Toggle("自动检查更新", isOn: Binding(get: { updates.automatic }, set: { updates.automatic = $0 }))
                 HStack {
-                    PillButton(title: "检查更新…", prominent: true) { updates.check() }.disabled(!updates.canCheck)
-                    PillButton(title: "打开本机更新目录", prominent: false) { NSWorkspace.shared.open(PersonalUpdateFeed.folder) }
+                    PillButton(title: updates.contacting ? "正在联网检查…" : "检查更新…", prominent: true) { updates.check() }.disabled(!updates.canCheck || updates.contacting)
+                    PillButton(title: "配置更新访问", prominent: false) { updates.configureAccess() }.disabled(updates.contacting)
+                    PillButton(title: "查看发布页", prominent: false) { NSWorkspace.shared.open(UpdateAccess.releasePage) }
                 }
                 if let message = updates.problem { Text(message) }
             }

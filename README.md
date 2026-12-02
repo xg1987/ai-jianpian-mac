@@ -4,6 +4,14 @@
 
 运行 `scripts/build-personal.sh` 构建个人版，产物为 `build/AI剪片 Mac.app`。本地脚本使用 Swift 和 macOS 26.5 SDK，采用临时签名。将应用复制到个人应用程序目录即可运行，原项目的发布脚本只适用于上游。打开工程后，在“剪辑”菜单使用“识别并添加字幕”或“自动剪停顿”。
 
+## 个人版在线更新
+
+首次安装或从 0.1.30 及更早版本迁移，请在 Apple 芯片 Mac（macOS 14 或以上）用有权限的 GitHub 账号打开[个人版最新正式发布](https://github.com/xg1987/ai-jianpian-mac/releases/latest)，下载签名的 ZIP，解压后把 App 拖进“应用程序”。此后在 App 中点“检查更新”，多台 Mac 读取同一个私有发布渠道。
+
+App 可以沿用已登录的 GitHub CLI。新电脑也可以在“设置 → 更新 → 配置更新访问”中设置细粒度令牌，仅选择本仓库并赋予 Contents 只读权限。App 验证权限后将它保存在该 Mac 的钥匙串中。
+
+发布个人版时，先构建并运行 `scripts/stage-personal-update.py`。在本仓库创建新版本的发布草稿，将生成的 `appcast.xml` 和同一构建的 `AIJianpian-构建号.zip` 原样上传。核对签名和附件后将草稿发布为最新正式版本，各台 Mac 会读取该版本。
+
 ## 上游项目说明
 
 <p align="center"><img src="docs/icon.png" width="128" alt="Editroom icon"></p>

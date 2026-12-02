@@ -3,34 +3,32 @@ import Combine
 import Network
 import Sparkle
 
-/// Personal releases stay in a folder on this Mac. Sparkle accepts HTTP(S) enclosures
-/// and verifies each archive with this application's own Ed25519 public key.
+/// Sparkle resolves relative enclosures against this per-launch, loopback-only URL.
 final class PersonalUpdateFeed {
-    static let folder = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        .appendingPathComponent("AIJianpianMac/Updates", isDirectory: true)
+    let source = PrivateReleaseSource()
+    private let route = "/" + UUID().uuidString + "/"
     private var listener: NWListener?
     private let queue = DispatchQueue(label: "cn.yishangyuan.update-feed")
 
     func start(ready: @escaping (Result<URL, Error>) -> Void) throws {
-        try FileManager.default.createDirectory(at: Self.folder, withIntermediateDirectories: true)
         let parameters = NWParameters.tcp
         parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
         let listener = try NWListener(using: parameters)
         self.listener = listener
-        listener.stateUpdateHandler = { [weak listener] state in
+        listener.stateUpdateHandler = { [weak listener, route] state in
             if case .ready = state, let port = listener?.port {
-                ready(.success(URL(string: "http://127.0.0.1:\(port)/appcast.xml")!))
+                ready(.success(URL(string: "http://127.0.0.1:\(port)\(route)appcast.xml")!))
             } else if case .failed(let error) = state { ready(.failure(error)) }
         }
-        listener.newConnectionHandler = { [queue] connection in
+        listener.newConnectionHandler = { [weak self, queue] connection in
             connection.start(queue: queue)
-            Self.receive(connection, data: Data())
+            self?.receive(connection, data: Data())
         }
         listener.start(queue: queue)
     }
 
-    private static func receive(_ connection: NWConnection, data: Data) {
-        connection.receive(minimumIncompleteLength: 1, maximumLength: 8192) { chunk, _, done, error in
+    private func receive(_ connection: NWConnection, data: Data) {
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 8192) { [self] chunk, _, done, error in
             var request = data
             if let chunk { request.append(chunk) }
             guard error == nil, request.count <= 16384 else { connection.cancel(); return }
@@ -40,23 +38,34 @@ final class PersonalUpdateFeed {
             }
             let line = String(decoding: request[..<end.lowerBound], as: UTF8.self).components(separatedBy: "\r\n")[0]
             let parts = line.components(separatedBy: " ")
-            var body: Data?
-            if parts.count == 3, parts[0] == "GET" {
-                let path = parts[1].components(separatedBy: "?")[0]
-                if path == "/appcast.xml" {
-                    body = try? Data(contentsOf: folder.appendingPathComponent("appcast.xml"))
-                    if body == nil { body = Data("<rss version=\"2.0\"><channel><title>AI剪片 Mac</title></channel></rss>".utf8) }
-                } else if path.range(of: #"^/AIJianpian-[0-9]+\.zip$"#, options: .regularExpression) != nil {
-                    body = try? Data(contentsOf: folder.appendingPathComponent(String(path.dropFirst())), options: .mappedIfSafe)
+            let path = parts.count == 3 ? parts[1].components(separatedBy: "?")[0] : ""
+            guard parts.first == "GET", path.hasPrefix(route) else {
+                Self.reply(connection, status: "404 Not Found"); return
+            }
+            let name = String(path.dropFirst(route.count))
+            Task {
+                do {
+                    let data: Data
+                    if name == "appcast.xml" {
+                        data = try await source.feedForSparkle()
+                    } else if name.range(of: #"^AIJianpian-[0-9]+\.zip$"#, options: .regularExpression) != nil {
+                        data = try await source.archive(name)
+                    } else { Self.reply(connection, status: "404 Not Found"); return }
+                    Self.reply(connection, status: "200 OK", body: data)
+                } catch {
+                    Self.reply(connection, status: "502 Bad Gateway")
                 }
             }
-            let header = "HTTP/1.1 \(body == nil ? "404 Not Found" : "200 OK")\r\nContent-Length: \(body?.count ?? 0)\r\nConnection: close\r\n\r\n"
-            connection.send(content: Data(header.utf8), completion: .contentProcessed { err in
-                if err != nil { connection.cancel(); return }
-                connection.send(content: body ?? Data(), completion: .contentProcessed { _ in connection.cancel() })
-            })
         }
     }
+    private static func reply(_ connection: NWConnection, status: String, body: Data = Data()) {
+        let header = "HTTP/1.1 \(status)\r\nContent-Length: \(body.count)\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n"
+        connection.send(content: Data(header.utf8), completion: .contentProcessed { error in
+            guard error == nil else { connection.cancel(); return }
+            connection.send(content: body, completion: .contentProcessed { _ in connection.cancel() })
+        })
+    }
+
 }
 
 private final class PersonalFeedDelegate: NSObject, SPUUpdaterDelegate {
@@ -94,5 +103,55 @@ final class Updates: ObservableObject {
         get { controller.updater.automaticallyChecksForUpdates }
         set { objectWillChange.send(); controller.updater.automaticallyChecksForUpdates = newValue }
     }
-    func check() { controller.updater.checkForUpdates() }
+    @Published private(set) var contacting = false
+
+    func check() {
+        guard canCheck, !contacting else { return }
+        checkOnline()
+    }
+
+    func configureAccess() {
+        guard !contacting else { return }
+        let alert = NSAlert()
+        alert.messageText = "连接私有更新库"
+        alert.informativeText = "为这台 Mac 创建仅能读取 ai-jianpian-mac 仓库内容的 GitHub 令牌。验证成功后会保存到本机钥匙串。"
+        let field = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 325, height: 24))
+        field.placeholderString = "GitHub 只读令牌"
+        alert.accessoryView = field
+        alert.addButton(withTitle: "验证并检查更新")
+        alert.addButton(withTitle: "去 GitHub 创建")
+        alert.addButton(withTitle: "取消")
+        alert.window.initialFirstResponder = field
+        switch alert.runModal() {
+        case .alertFirstButtonReturn:
+            let value = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !value.isEmpty { checkOnline(token: value) }
+        case .alertSecondButtonReturn:
+            NSWorkspace.shared.open(UpdateAccess.tokenPage)
+        default: break
+        }
+    }
+
+    private func checkOnline(token: String? = nil) {
+        guard canCheck, !contacting else { return }
+        contacting = true
+        problem = nil
+        Task {
+            do {
+                try await feed.source.prepareCheck(token: token)
+                contacting = false
+                controller.updater.checkForUpdates()
+            } catch {
+                contacting = false
+                problem = error.localizedDescription
+                if case UpdateAccessError.authorization = error {
+                    if token == nil { configureAccess(); return }
+                }
+                let alert = NSAlert()
+                alert.messageText = "在线检查更新失败"
+                alert.informativeText = error.localizedDescription
+                alert.runModal()
+            }
+        }
+    }
 }
