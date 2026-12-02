@@ -1,20 +1,19 @@
 import AppKit
 import SwiftUI
 
-/// The Magic button's popover. A switch (like the timeline's select and cut tools) picks Claude,
+/// The pinned request composer for the selected assistant. The provider switch picks Claude,
 /// ChatGPT or Local. An AI that's ready shows the prompt; one that isn't walks through connecting it
 /// right here. Disconnecting lives in AI Agents.
-struct MagicPopover: View {
+struct MagicRequestForm: View {
     @ObservedObject var model: EditorModel
     @ObservedObject var ai: MagicAgent
     @ObservedObject var connections = AgentConnect.shared
     @ObservedObject var server = MCPServer.shared
-    let close: () -> Void
 
-    /// What they're typing: kept on MagicAgent, so closing the popover to look around doesn't lose it.
+    /// A draft belongs to its project across sidebar and window presentations.
     private var request: String {
-        get { ai.prompt }
-        nonmutating set { ai.prompt = newValue }
+        get { model.magicPrompt }
+        nonmutating set { model.magicPrompt = newValue }
     }
     /// Just connected from here: a moment to say so before the prompt.
     @State private var justConnected: MagicAgent.Kind?
@@ -24,13 +23,9 @@ struct MagicPopover: View {
     private var hasEdit: Bool { model.project.clips.contains { $0.kind != .audio } }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            AITabs(selection: $ai.tab)
-            content
-                .padding(.top, 12)
-        }
+        content
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(14)
-        .frame(width: 380)
         .background(Theme.panel)
         .onAppear { connections.refresh() }
         .onChange(of: ai.available) { _, now in
@@ -94,8 +89,8 @@ struct MagicPopover: View {
                     }
                 }
             } else {
-                PromptForm(model: model, ai: ai, kind: kind, request: $ai.prompt, hasEdit: hasEdit,
-                           manage: { close(); model.showAgents = true }) { go(kind) }
+                PromptForm(model: model, ai: ai, kind: kind, request: $model.magicPrompt, hasEdit: hasEdit,
+                           manage: { model.showAgents = true }) { go(kind) }
             }
         } else {
             // Laid out like the AI tabs, with ideas Local can do.
@@ -117,7 +112,7 @@ struct MagicPopover: View {
                 .padding(.bottom, 8)
                 if LocalBrain.available {
                     // Apple's on-device model reads the request into settings Local follows.
-                    PromptBox(model: model, text: $ai.prompt,
+                    PromptBox(model: model, text: $model.magicPrompt,
                               placeholder: hasEdit
                                 ? "输入想调整的时长、节奏、色调、配乐或画面比例，也可留空自动调整。"
                                 : "描述想要的时长、节奏、色调或配乐，也可留空自动剪辑。",
@@ -176,25 +171,21 @@ struct MagicPopover: View {
     }
 
     private func goLocal() {
-        close()
         let text = request.trimmingCharacters(in: .whitespacesAndNewlines)
-        request = ""
         model.addMagicPrompt(text, tab: .local)
         LocalMagic.run(text, model: model)
     }
 
     private func go(_ kind: MagicAgent.Kind) {
-        close()
         model.addMagicPrompt(request, tab: kind == .claude ? .claude : .chatgpt)
         ai.start(request: request, with: kind, model: model)
-        request = ""
     }
 }
 
 // MARK: Pieces
 
 /// Claude, ChatGPT or Local, in the style of the timeline's select and cut switch.
-private struct AITabs: View {
+struct AITabs: View {
     @Binding var selection: MagicAgent.Tab
 
     var body: some View {
@@ -306,33 +297,33 @@ private struct PromptForm: View {
 
     private static let make: [Idea] = [
         ("故事剪辑", "book",
-         "Make the best story you can from this footage: a clear beginning, middle and end, the strongest moments where they land hardest, and shots left to breathe where it matters."),
+         "按起承转合剪一个故事，把最有力量的片段放在关键处，并给观众留出消化的时间。"),
         ("精彩集锦", "sparkles",
-         "Make a 30 to 60 second highlight reel of the best moments, cut to the beat of the music, opening on the strongest shot and ending on a bar."),
+         "挑最精彩的画面剪成三十到六十秒，第一镜就抓住注意力，配合音乐节拍剪切，在乐句结束时收尾。"),
         ("延时摄影", "timer",
-         "Make a timelapse over the music: speed the footage up, cut out the dead space where nothing changes, keep the moments where something happens, and end on the strongest shot."),
+         "配合音乐加速素材，删掉没有变化的等待，保留动作发生的瞬间，以最好的镜头收尾。"),
         ("生活记录", "person.wave.2",
-         "Make an engaging vlog, up to 8 minutes: hook in the first few seconds, keep the parts where someone is talking or something happens, cut pauses, retakes and repeats, and add short titles to mark each part."),
+         "剪一条八分钟以内的生活记录，开头几秒吸引观众，保留讲话和事件，删掉停顿和重拍，每部分加一个简短标题。"),
         ("竖屏短片", "iphone",
-         "Make a fast, punchy 15 to 30 second vertical video for Reels and TikTok: 1080 by 1920, a hook in the first second, quick cuts on the beat."),
+         "剪一条十五到三十秒的竖屏短片，画幅用 1080 × 1920，第一秒吸引观众，随后按音乐节拍快切。"),
     ]
 
     private static let improve: [Idea] = [
         ("精简内容", "scissors",
-         "Make this shorter so people keep watching: open on the strongest moment, cut the slow starts and ends of shots, and drop weak or repeated shots."),
+         "用最有力量的一句话或画面开场，修剪拖沓的开头和结尾，去掉重复或无关片段。"),
         ("节奏卡点", "metronome",
-         "Recut this to the beat of the music: cuts on beats, the biggest moments on bar starts, and end on a bar."),
+         "让切点贴合音乐节拍，把重点画面放在重拍上，在乐句结束时收尾。"),
         ("平滑衔接", "wind",
-         "Smooth this out: fix jumpy cuts, add a dissolve only where the scene changes, even out the sound, and fade in and out."),
+         "把突兀的切点接顺，只有场景变化时才叠化，统一音量并做淡入淡出。"),
         ("统一色调", "camera.filters",
-         "Give it one consistent look: the same warm film grade on every shot, matched in brightness so it feels like one film."),
+         "统一各镜头的亮度和色调，采用温暖的电影风格。"),
     ]
 
     private static let sound: [Idea] = [
         ("查找配乐", "magnifyingglass",
-         "Find music that suits this video and add it to the timeline. Make sure the music is royalty free and does not require attribution."),
+         "找适合这条视频的配乐并加入时间线，使用可免版税使用且无需署名的音乐。"),
         ("配乐与音量", "music.note",
-         "Pick the best music in my Media for this edit, cut so the music and pictures land together, keep voices clear over it, and fade in and out."),
+         "从素材库选合适的配乐，画面贴合节拍，人声清楚，音乐自然淡入淡出。"),
     ]
 
     private var placeholder: String {
@@ -563,7 +554,7 @@ private struct PlanNote: View {
     }
 }
 
-/// The prompt box. It's as tall as its text, three lines at least, up to three times that; past that it
+/// The prompt box grows with the text up to its maximum height, then it
 /// scrolls. Return sends; ⇧Return adds a line. Typing `@` lists what to point at: the playhead, the
 /// selected clips, the in/out range and the files in Media.
 private struct PromptBox: View {
@@ -578,7 +569,7 @@ private struct PromptBox: View {
     @State private var picked = 0
     @State private var controller = MentionController()
 
-    static let baseHeight = 66.0
+    static let baseHeight = 132.0
     static let maxHeight = baseHeight * 3
     private static let font = EditorTypeface.ui(size: 12.5)
 
@@ -1017,7 +1008,7 @@ struct MagicNoteView: View {
                         .frame(width: 18, height: 18)
                         .offset(y: -1.5)
                 }
-                Text(note.agent?.name ?? "Local").font(EditorTypeface.ui(size: 12, weight: .semibold)).foregroundStyle(Theme.text)
+                Text(note.agent?.name ?? "本机剪辑").font(EditorTypeface.ui(size: 12, weight: .semibold)).foregroundStyle(Theme.text)
                 if !note.detail.isEmpty {
                     Text(note.detail).font(EditorTypeface.ui(size: 11)).foregroundStyle(Theme.textFaint)
                 }
@@ -1032,35 +1023,29 @@ struct MagicNoteView: View {
                 .lineSpacing(2)
                 .fixedSize(horizontal: false, vertical: true)
                 .textSelection(.enabled)
-            HStack {
-                if note.changed {
-                    PillButton(title: "Undo", prominent: false) {
-                        close()
-                        model.undo()
+                .environment(\.openURL, OpenURLAction { url in
+                    guard url.scheme == "editroom-source" else {
+                        return ["http", "https"].contains(url.scheme ?? "") ? .systemAction : .discarded
                     }
+                    guard let host = url.host, let id = UUID(uuidString: host),
+                          let seconds = Double(url.lastPathComponent), seconds.isFinite,
+                          let asset = model.project.assets.first(where: { $0.id == id && $0.kind == .video }),
+                          seconds >= 0, seconds < asset.duration else { return .discarded }
+                    model.pause()
+                    model.sourcePreview.clear()
+                    model.sourcePreview.show(asset, at: seconds, media: model.media)
+                    return .handled
+                })
+            if model.canUndoMagicResult {
+                PillButton(title: "撤销这次剪辑", prominent: false) {
+                    guard model.canUndoMagicResult else { return }
+                    model.undo()
+                    close()
                 }
-                Spacer()
-                // Return closes it (given to the pill itself: one put around it doesn't reach its button).
-                PillButton(title: "Done", prominent: true, shortcut: .defaultAction, action: close)
             }
         }
-        // Space plays and pauses, as it does in the edit, so the result can be watched straight away
-        // (the note stays up, Undo with it).
-        .background(
-            Button("") { model.togglePlay() }
-                .keyboardShortcut(.space, modifiers: [])
-                .opacity(0)
-                .allowsHitTesting(false)
-        )
-        // esc closes it too, like Done.
-        .background(
-            Button("", action: close)
-                .keyboardShortcut(.cancelAction)
-                .opacity(0)
-                .allowsHitTesting(false)
-        )
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(14)
-        .frame(width: 340)
         .background(Theme.panel)
     }
 }
@@ -1092,7 +1077,7 @@ enum LocalMagic {
             let started = Date()
             return MagicShow.start(model: model, fromMouse: false) { said, changed in
                 if CommandLine.arguments.contains("--magic-local") { logTitles(model) }
-                note(said, changed: changed, detail: ["在本机运行", "\(Int(Date().timeIntervalSince(started).rounded()))s"])
+                note(model, said, changed: changed, detail: ["在本机运行", "\(Int(Date().timeIntervalSince(started).rounded()))s"])
             }
         }
         let state = MagicState.shared
@@ -1287,7 +1272,7 @@ enum LocalMagic {
                 }
                 guard let plan = pointedEdit.plan, !plan.tasks.isEmpty else {
                     MagicThinking.current?.end()
-                    MagicAgent.shared.note = MagicAgent.Note(agent: nil, text: pointedEdit.said, changed: false, detail: "在本机运行")
+                    model.magicNote = MagicAgent.Note(agent: nil, text: pointedEdit.said, changed: false, detail: "在本机运行")
                     return
                 }
                 let started = Date()
@@ -1305,11 +1290,11 @@ enum LocalMagic {
                     if CommandLine.arguments.contains("--magic-local") {
                         FileHandle.standardError.write("MAGIC LOCAL said: \(pointedEdit.said)\n".data(using: .utf8)!)
                     }
-                    note(pointedEdit.said, changed: true, detail: ["在本机运行", "\(Int(Date().timeIntervalSince(started).rounded()))s"])
+                    note(model, pointedEdit.said, changed: true, detail: ["在本机运行", "\(Int(Date().timeIntervalSince(started).rounded()))s"])
                 }
                 if !played {
                     model.mutate { q in for task in plan.tasks { task.edit.apply(&q, 1) } }
-                    note(pointedEdit.said, changed: true, detail: ["在本机运行"])
+                    note(model, pointedEdit.said, changed: true, detail: ["在本机运行"])
                 }
                 return
             }
@@ -1319,12 +1304,10 @@ enum LocalMagic {
                 let what = recipe.cannotDo.isEmpty ? "that" : recipe.cannotDo
                 // A question (not about the edit): Local only edits, so it says so and leaves the edit alone.
                 let question = request.contains("?") && recipe.cannotDo.isEmpty
-                MagicAgent.shared.note = MagicAgent.Note(agent: nil, text: question ? """
-                    Local only edits your video, so it left it as it was. To ask a question, use Claude or ChatGPT.
+                model.magicNote = MagicAgent.Note(agent: nil, text: question ? """
+                    本机剪辑只能执行剪辑操作。要提问或评估选题，请切换到 ChatGPT 或 Claude。
                     """ : """
-                    Local can't do \(what). It can change the length, the pace, the look, the music, the frame shape \
-                    (vertical, square), and which files to use or take out, by name. For anything that needs \
-                    understanding what's in your shots, use Claude or ChatGPT.
+                    本机可以调整时长、节奏、色调、配乐和画面比例，也可以按名称增减素材。这次要求超出了本机支持的范围，可以切换到 ChatGPT 或 Claude 继续。
                     """, changed: false, detail: "在本机运行")
                 if CommandLine.arguments.contains("--magic-local") {
                     FileHandle.standardError.write("MAGIC LOCAL said: (nothing done) \(what)\n".data(using: .utf8)!)
@@ -1347,7 +1330,7 @@ enum LocalMagic {
                         logTitles(model)
                         FileHandle.standardError.write("MAGIC LOCAL captions \(model.captionBlocks.count)\n".data(using: .utf8)!)
                     }
-                    note(said, changed: changed, detail: ["在本机运行", "\(Int(Date().timeIntervalSince(started).rounded()))s"])
+                    note(model, said, changed: changed, detail: ["在本机运行", "\(Int(Date().timeIntervalSince(started).rounded()))s"])
                 }
             }
         }
@@ -1358,7 +1341,7 @@ enum LocalMagic {
     private static func perform(_ outcome: LocalPointed.Outcome, model: EditorModel, run: Int) async {
         guard let plan = outcome.plan, !plan.tasks.isEmpty else {
             MagicThinking.current?.end()
-            MagicAgent.shared.note = MagicAgent.Note(agent: nil, text: outcome.said, changed: false, detail: "在本机运行")
+            model.magicNote = MagicAgent.Note(agent: nil, text: outcome.said, changed: false, detail: "在本机运行")
             return
         }
         let started = Date()
@@ -1377,11 +1360,11 @@ enum LocalMagic {
                 FileHandle.standardError.write("MAGIC LOCAL said: \(outcome.said)\n".data(using: .utf8)!)
                 logTitles(model)
             }
-            note(outcome.said, changed: true, detail: ["在本机运行", "\(Int(Date().timeIntervalSince(started).rounded()))s"])
+            note(model, outcome.said, changed: true, detail: ["在本机运行", "\(Int(Date().timeIntervalSince(started).rounded()))s"])
         }
         if !played {
             model.mutate { q in for task in plan.tasks { task.edit.apply(&q, 1) } }
-            note(outcome.said, changed: true, detail: ["在本机运行"])
+            note(model, outcome.said, changed: true, detail: ["在本机运行"])
         }
     }
 
@@ -1396,11 +1379,11 @@ enum LocalMagic {
     }
 
     /// The note on the Magic button once it's done: what it did, with Undo and Done.
-    private static func note(_ said: String, changed: Bool, detail: [String]) {
+    private static func note(_ model: EditorModel, _ said: String, changed: Bool, detail: [String]) {
         if CommandLine.arguments.contains("--magic") {
             FileHandle.standardError.write("MAGIC NOTE \(changed ? "changed" : "unchanged"): \(said)\n".data(using: .utf8)!)
         }
-        MagicAgent.shared.note = MagicAgent.Note(agent: nil, text: said, changed: changed,
+        model.magicNote = MagicAgent.Note(agent: nil, text: said, changed: changed,
                                                 detail: detail.filter { !$0.isEmpty }.joined(separator: " · "))
     }
 }

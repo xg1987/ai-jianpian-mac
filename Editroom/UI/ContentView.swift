@@ -4,6 +4,7 @@ import AppKit
 struct ContentView: View {
     @ObservedObject var model: EditorModel
     @ObservedObject private var layout = PanelLayout.shared
+    @AppStorage("magicEnabled") private var magicEnabled = true
     @State private var dropTargeted = false
     @State private var section = EditingSection.media
     /// While Magic works the editor is locked: nothing under the mouse reacts (hover, scrubbing).
@@ -34,32 +35,44 @@ struct ContentView: View {
                 .background(Theme.panel)
                 Hairline()
                 HStack(spacing: 0) {
-                    EditingLibrary(model: model, section: section,
-                                   directoryWidth: min(layout.directoryWidth, maxDirectoryWidth)) { x in
-                        layout.directoryWidth = min(maxDirectoryWidth, max(80, x - frame.minX))
+                    Group {
+                        EditingLibrary(model: model, section: section,
+                                       directoryWidth: min(layout.directoryWidth, maxDirectoryWidth)) { x in
+                            layout.directoryWidth = min(maxDirectoryWidth, max(80, x - frame.minX))
+                        }
+                            .id(section)
+                            .frame(width: libraryWidth)
+                            // `--library-width N` (testing): the Media panel that wide.
+                            .onAppear {
+                                let args = CommandLine.arguments
+                                if let k = args.firstIndex(of: "--library-width"), args.count > k + 1, let w = Double(args[k + 1]) {
+                                    layout.libraryWidth = min(620, max(320, w))
+                                }
+                            }
+                            .background(MagicAnchor(key: "library"))
+                        Splitter(vertical: true) { x in
+                            layout.libraryWidth = min(maxLibraryWidth, max(320, x - frame.minX))
+                        }
+                        PreviewView(model: model)
+                        Splitter(vertical: true) { x in
+                            layout.inspectorWidth = min(maxInspectorWidth, max(260, frame.maxX - x))
+                        }
                     }
-                        .id(section)
-                        .frame(width: libraryWidth)
-                        // `--library-width N` (testing): the Media panel that wide.
-                        .onAppear {
-                            let args = CommandLine.arguments
-                            if let k = args.firstIndex(of: "--library-width"), args.count > k + 1, let w = Double(args[k + 1]) {
-                                layout.libraryWidth = min(620, max(320, w))
+                    .allowsHitTesting(!locked)
+                    let showingMagic = magicEnabled && model.magicPlacement == .sidebar
+                    InspectorView(model: model)
+                        .opacity(showingMagic ? 0 : 1)
+                        .accessibilityHidden(showingMagic)
+                        .allowsHitTesting(!locked && !showingMagic)
+                        .overlay {
+                            if showingMagic {
+                                MagicPanel(model: model)
+                                    .background(MagicAnchor(key: "magicSidebar"))
                             }
                         }
-                        .background(MagicAnchor(key: "library"))
-                    Splitter(vertical: true) { x in
-                        layout.libraryWidth = min(maxLibraryWidth, max(320, x - frame.minX))
-                    }
-                    PreviewView(model: model)
-                    Splitter(vertical: true) { x in
-                        layout.inspectorWidth = min(maxInspectorWidth, max(260, frame.maxX - x))
-                    }
-                    InspectorView(model: model)
                         .frame(width: min(layout.inspectorWidth, maxInspectorWidth))
                         .background(MagicAnchor(key: "inspector"))
                 }
-                .allowsHitTesting(!locked)
                 Splitter(vertical: false) { y in
                     layout.timelineHeight = min(max(200, geo.size.height - 240), max(170, frame.maxY - y))
                 }
@@ -221,6 +234,13 @@ struct WindowRoot: View {
         ContentView(model: model)
             .font(EditorTypeface.ui(size: NSFont.systemFontSize))
             .id(ObjectIdentifier(model))
+            .onChange(of: ObjectIdentifier(model)) { _, _ in MagicPanelWindow.shared.close() }
+            .onChange(of: magicEnabled) { _, enabled in
+                if !enabled {
+                    MagicPanelWindow.shared.close()
+                    model.magicPlacement = .hidden
+                }
+            }
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
             // The title bar in the panel black, not macOS's lighter default.
             .toolbarBackground(Theme.panel, for: .windowToolbar)
@@ -388,13 +408,12 @@ extension ToolbarContent {
 
 /// Starts the magic edit. With Claude or ChatGPT on this Mac, it asks what to make first, the AI works
 /// it out in the background, and the swarm plays it onto the timeline. Without one, the swarm builds a
-/// cut on its own. While the AI works, a click stops it.
+/// cut on its own. The toolbar toggles the panel even while an edit is running.
 struct MagicButton: View {
     @ObservedObject var model: EditorModel
     @ObservedObject var state = MagicState.shared
     @ObservedObject var ai = MagicAgent.shared
     @ObservedObject var connections = AgentConnect.shared
-    @State private var hovering = false
 
     private var hasMedia: Bool { model.project.assets.contains { $0.kind != .audio } || !model.project.clips.isEmpty }
     /// What Magic is doing, shown beside the button ("Looking at kareoke", "Analyzing 3 of 5", "Editing");
@@ -419,12 +438,6 @@ struct MagicButton: View {
         if ai.running { return ai.agent?.name }
         return state.busy || state.stage != nil ? "Local" : nil
     }
-    /// While Magic works, hovering offers Stop in the same space.
-    private var offerStop: Bool { working && hovering }
-    /// Anything Magic is doing that Stop (or esc) can stop: an AI working, Local reading or studying, the
-    /// thinking show, or the swarm.
-    private var working: Bool { ai.running || state.busy || state.stage != nil }
-
     /// One of the button's faces.
     private func face(_ text: String, spinning: Bool = false, icon: String = "wand.and.sparkles") -> some View {
         HStack(spacing: 5) {
@@ -463,70 +476,26 @@ struct MagicButton: View {
 
     private var button: some View {
         Button {
-            if working { MagicShow.stopAll() }
-            else {
+            if model.magicPlacement == .hidden {
                 connections.refresh()
-                ai.note = nil
-                ai.asking = true
+                model.magicPlacement = .sidebar
+            } else {
+                model.magicPlacement = .hidden
+                MagicPanelWindow.shared.close()
             }
         } label: {
-            ZStack {
-                // Sized for who's working (or Magic), with room for Stop: it changes size only when a run
-                // starts or ends, never during one.
-                face(worker ?? "智能剪辑", spinning: worker != nil).hidden()
-                face("Stop", icon: "stop.fill").hidden()
-                Group {
-                    if let worker {
-                        face(worker, spinning: true)
-                    } else {
-                        // Finished while away: sparkles until they're back.
-                        face("智能剪辑", icon: ai.ready != nil ? "sparkles" : "wand.and.sparkles")
-                    }
-                }
-                .opacity(offerStop ? 0 : 1)
-                HStack(spacing: 5) {
-                    Image(systemName: "stop.fill")
-                        .font(.system(size: 9, weight: .semibold))
-                        .foregroundStyle(Theme.accent)
-                    Text("Stop")
-                        .font(EditorTypeface.ui(size: 11.5, weight: .semibold))
-                        .foregroundStyle(Theme.text)
-                }
-                .opacity(offerStop ? 1 : 0)
-            }
-            .padding(.horizontal, 11)
-            .frame(height: 26)
-            .fixedSize()
-            .background(Capsule().fill(Theme.ink.opacity(hovering ? 0.14 : 0.08)))
-            .overlay(Capsule().strokeBorder(Theme.ink.opacity(0.05)))
-            .contentShape(Capsule())
+            face("智能剪辑", spinning: worker != nil,
+                 icon: model.magicPlacement == .hidden ? "wand.and.sparkles" : "sidebar.right")
+                .padding(.horizontal, 11)
+                .frame(height: 26)
+                .background(Capsule().fill(Theme.ink.opacity(model.magicPlacement == .hidden ? 0.08 : 0.18)))
+                .overlay(Capsule().strokeBorder(Theme.ink.opacity(0.05)))
+                .contentShape(Capsule())
         }
         .buttonStyle(.plain)
+        .accessibilityLabel("智能剪辑")
         .background(MagicAnchor(key: "magicButton"))
-        .disabled(!working && (!hasMedia || MagicShow.isRunning))
-        .opacity(hasMedia || working ? 1 : 0.4)
-        .onHover { hovering = $0 }
-        .animation(.easeOut(duration: 0.12), value: hovering)
-        // Which AIs are connected can change in AI Agents or in the apps themselves.
-        .onAppear { connections.refresh() }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            connections.refresh()
-        }
-        .help(working ? "停止智能剪辑（Esc）" : !hasMedia ? "请先导入素材"
-              : "使用智能助手或快速剪辑")
-        // One popover: what to make, or what the AI said when it finished.
-        .popover(isPresented: Binding(get: { ai.asking || ai.note != nil },
-                                      set: { if !$0 { ai.asking = false; ai.note = nil } }), arrowEdge: .bottom) {
-            Group {
-                if let note = ai.note {
-                    MagicNoteView(note: note, model: model) { ai.note = nil }
-                } else {
-                    MagicPopover(model: model, ai: ai) { ai.asking = false }
-                }
-            }
-            // The whole popover, arrow included, in the panel colour: otherwise its lighter system
-            // background flickers through at the top while it resizes.
-            .presentationBackground(Theme.panel)
-        }
+        .disabled(!hasMedia && model.magicPlacement == .hidden && worker == nil)
+        .help(model.magicPlacement == .hidden ? "打开智能剪辑" : "收起智能剪辑")
     }
 }

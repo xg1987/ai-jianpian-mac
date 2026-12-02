@@ -561,6 +561,8 @@ enum MagicLock {
     static func judge(_ e: NSEvent, in window: NSWindow?, allowSpace: Bool) -> Verdict {
         guard let window, e.window === window else { return .pass }
         let button = MagicAnchors.rect("magicButton")
+        if let sidebar = MagicAnchors.rect("magicSidebar"), sidebar.contains(e.locationInWindow),
+           e.type == .leftMouseDown || e.type == .scrollWheel { return .pass }
         switch e.type {
         case .keyDown:
             if e.keyCode == 53 { return .stop }
@@ -569,7 +571,7 @@ enum MagicLock {
             if allowSpace, e.keyCode == 49, mods.isEmpty { return .pass }
             return .blocked
         case .leftMouseDown:
-            if let button, button.contains(e.locationInWindow) { return .stop }
+            if let button, button.contains(e.locationInWindow) { return .pass }
             // The title strip, left of the Magic button (Export is to its right).
             let fromTop = window.frame.height - e.locationInWindow.y
             if fromTop < 50, e.locationInWindow.x < (button?.minX ?? window.frame.width - 200) { return .pass }

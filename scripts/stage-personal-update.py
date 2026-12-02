@@ -82,6 +82,8 @@ with tempfile.TemporaryDirectory(dir=folder) as work:
         ET.SubElement(item, "description").text = "时间线分割按当前选区执行。字幕、画面、原声和配乐可单独剪开，支持撤销与保存，并保留逐词高亮。"
     if version == "0.1.31":
         ET.SubElement(item, "description").text = "检查更新会连接 GitHub 的私有正式发布渠道。其他 Mac 可联网获取签名安装包，首次使用可在设置中配置只读访问。"
+    if version == "0.1.32":
+        ET.SubElement(item, "description").text = "智能剪辑在右侧栏中展开，再点可返回工程参数。收起后保留输入、进度和结果，支持独立窗口和原片时间码预览。"
     ET.SubElement(item, "enclosure", {"url": archive.name, "length": str(archive.stat().st_size),
                   "type": "application/octet-stream", f"{{{namespace}}}edSignature": signature})
     feed = work / "appcast.xml"

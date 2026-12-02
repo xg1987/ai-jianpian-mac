@@ -39,14 +39,10 @@ final class MagicAgent: ObservableObject {
     @Published private(set) var agent: Kind?
     /// What the AI is doing, for the Magic button.
     @Published private(set) var status: String?
-    @Published var note: Note?
     /// The Magic button's "what should it make?" popover is open.
-    @Published var asking = false
     /// Finished while the person was in another app: shown on the button until they come back.
     @Published private(set) var ready: String?
     /// The popover's tab, remembered.
-    /// The prompt being typed in the Magic box, kept while it's closed and cleared when it's sent.
-    @Published var prompt = ""
     @Published var tab: Tab = Tab(rawValue: UserDefaults.standard.string(forKey: "magicTab") ?? "") ?? .claude {
         didSet { UserDefaults.standard.set(tab.rawValue, forKey: "magicTab") }
     }
@@ -199,7 +195,7 @@ final class MagicAgent: ObservableObject {
         let hasEdit = !onTimeline.isEmpty
         var lines: [String] = []
         lines.append("""
-        You're the editor in Editroom, the video editor open on this Mac. Use only the editroom tools, and don't stop \
+        Write all user-facing replies, including assessment lists and final edit summaries, in Simplified Chinese. Preserve source titles, brand names and timecodes. You're the editor in Editroom, the video editor open on this Mac. Use only the editroom tools, and don't stop \
         to ask anything: nobody can answer until you've finished. If what they wrote isn't about the video (a \
         question, a chat), just answer it in a sentence or two: don't look at the media or change anything.
         """)
@@ -220,6 +216,9 @@ final class MagicAgent: ObservableObject {
             lines.append("The timeline is empty: build the video from the library.")
         }
         lines.append("""
+        When the person asks for an assessment or a list of short video topics, present the candidates without editing. \
+        For each candidate write its topic on its own line and link the original source time using Markdown: \
+        [mm:ss](editroom-source://ASSET_UUID/SECONDS). Use the asset id from list_media and time from get_transcript. \
         Use what's in the library (list_media) and Editroom's own titles, transitions, colour and sound levels. \
         The one thing you can add is music or sound you find online, with download_media (see below). If what \
         they asked for needs something else the library doesn't have (a logo, more footage), do the best you can \
@@ -277,7 +276,7 @@ final class MagicAgent: ObservableObject {
         8. Check a few moments with get_frame and fix what's wrong.
 
         When you're done, write one or two short sentences for the person: what you made or changed, and anything \
-        you couldn't do and why. Plain words, no lists, no ids.
+        you couldn't do and why. Use plain Simplified Chinese. For an assessment, list each candidate separately with its source time link.
         """)
         return lines.joined(separator: "\n\n")
     }
@@ -416,8 +415,8 @@ final class MagicAgent: ObservableObject {
         stopped = false
         running = true
         agent = kind
-        note = nil
-        status = "\(kind.name) is starting"
+        model.magicNote = nil
+        status = "\(kind.name) 正在启动"
         started = Date()
         runDetail = modelLabel(for: kind)
         log("MAGIC AI \(kind.rawValue) request \"\(request)\"")
@@ -431,7 +430,7 @@ final class MagicAgent: ObservableObject {
             let d = MCPDraft.open(model.project, model: model)
             d.playhead = pointers.playhead
             draft = d
-            status = "\(kind.name) is thinking"
+            status = "\(kind.name) 正在思考"
             // The thinking show, driven by its tool calls (see MCPHandler).
             MagicThinking.begin(model: model, name: kind.name, color: MCPTools.color(for: kind == .claude ? "Claude" : "ChatGPT"))
             launch(kind, cli, url: "\(endpoint)?draft=\(d.token)", brief: Self.brief(request: request, project: model.project, pointers: pointers))
@@ -479,7 +478,7 @@ final class MagicAgent: ObservableObject {
         ask.addButton(withTitle: "Sign In")
         ask.addButton(withTitle: "Cancel")
         guard ask.runModal() == .alertFirstButtonReturn else { return false }
-        status = "Signing in to \(kind.name)"
+        status = "正在登录 \(kind.name)"
         let out = await run(cli, kind == .claude ? ["auth", "login", "--claudeai"] : ["login"])
         guard !stopped else { return false }
         if await signedIn(kind, cli) { return true }
@@ -658,25 +657,25 @@ final class MagicAgent: ObservableObject {
     private func toolCalled(_ tool: String) {
         guard let kind = agent else { return }
         log("MAGIC AI tool \(tool)")
-        status = "\(kind.name) is " + Self.doing(tool)
+        status = "\(kind.name) " + Self.doing(tool)
     }
 
     private static func doing(_ tool: String) -> String {
         switch tool {
-        case "list_media", "get_project", "list_looks": "reading"
-        case "look_at_media": "watching"
-        case "note_media": "noting"
-        case "analyze_media": "studying"
-        case "get_transcript": "listening"
-        case "add_clip", "trim_clip", "move_clip", "split_clip", "delete_clips", "set_sequence", "add_track": "cutting"
-        case "set_grade": "grading"
-        case "add_title", "set_title_style": "titling"
-        case "search_media": "searching"
-        case "set_marker", "delete_markers", "set_in_out": "marking"
-        case "set_transform", "freeze_frame", "reverse_clip", "detach_audio", "duplicate_clip", "add_solid", "set_solid_color", "set_track": "editing"
-        case "set_audio", "set_transition": "finishing"
-        case "get_frame", "playback", "history": "checking"
-        default: "thinking"
+        case "list_media", "get_project", "list_looks": "正在读取素材"
+        case "look_at_media": "正在查看画面"
+        case "note_media": "正在记录镜头"
+        case "analyze_media": "正在分析素材"
+        case "get_transcript": "正在读取讲稿"
+        case "add_clip", "trim_clip", "move_clip", "split_clip", "delete_clips", "set_sequence", "add_track": "正在剪辑片段"
+        case "set_grade": "正在调色"
+        case "add_title", "set_title_style": "正在编辑标题"
+        case "search_media": "正在搜索素材"
+        case "set_marker", "delete_markers", "set_in_out": "正在设置标记"
+        case "set_transform", "freeze_frame", "reverse_clip", "detach_audio", "duplicate_clip", "add_solid", "set_solid_color", "set_track": "正在编辑画面"
+        case "set_audio", "set_transition": "正在处理衔接"
+        case "get_frame", "playback", "history": "正在核对结果"
+        default: "正在思考"
         }
     }
 
@@ -732,7 +731,7 @@ final class MagicAgent: ObservableObject {
         let retry = lastRun
         running = true
         stopped = false
-        status = "Signing in to \(kind.name)"
+        status = "正在登录 \(kind.name)"
         Task {
             let out = await run(cli, kind == .claude ? ["auth", "login", "--claudeai"] : ["login"])
             running = false
@@ -751,8 +750,9 @@ final class MagicAgent: ObservableObject {
     /// Plays the AI's edits onto the timeline with the swarm, then shows what it said.
     private func reveal(_ kind: Kind, _ edits: [MagicEdit], _ said: String) {
         guard !stopped else { return }
-        guard let model, !edits.isEmpty else {
-            note = Note(agent: kind, text: said.isEmpty ? "\(kind.name) didn't change anything." : said, changed: false, detail: noteDetail)
+        guard let model else { return }
+        guard !edits.isEmpty else {
+            model.magicNote = Note(agent: kind, text: said.isEmpty ? "\(kind.name) 本次未修改时间线。" : said, changed: false, detail: noteDetail)
             return
         }
         // Played onto the timeline as it is now (in case it changed while the AI was thinking).
@@ -763,12 +763,12 @@ final class MagicAgent: ObservableObject {
         let play = { [weak self] in
             guard self?.stopped == false else { return }
             // The same multicolour swarm as Local's: who made it is said before (the thinking show) and after (the note).
-            let shown = MagicShow.play(model: model, plan: plan) { [weak self] in
-                self?.note = Note(agent: kind, text: said, changed: true, detail: detail)
+            let shown = MagicShow.play(model: model, plan: plan) {
+                model.magicNote = Note(agent: kind, text: said, changed: true, detail: detail)
             }
             if !shown {
                 model.mutate { p in for e in edits { e.apply(&p, 1) } }
-                self?.note = Note(agent: kind, text: said, changed: true, detail: detail)
+                model.magicNote = Note(agent: kind, text: said, changed: true, detail: detail)
             }
         }
         // The thinking show hands over to the swarm, which sets off as it fades: the timeline laid out
@@ -781,7 +781,7 @@ final class MagicAgent: ObservableObject {
     }
 
     private var noteDetail: String {
-        "\(runDetail) · \(Int(lastSeconds.rounded()))s"
+        "\(runDetail) · \(Int(lastSeconds.rounded())) 秒"
     }
 
     private func alert(_ title: String, _ text: String) {

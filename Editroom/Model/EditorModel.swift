@@ -182,6 +182,15 @@ final class EditorModel: ObservableObject {
     let clock = Clock()
     let media = MediaStore()
     let meters = MeterState()
+    enum MagicPlacement { case hidden, sidebar, window }
+    @Published var magicPlacement = MagicPlacement.hidden
+    @Published var magicPrompt = ""
+    @Published var magicNote: MagicAgent.Note? {
+        didSet { magicNoteEdit = lastEdit }
+    }
+    private var magicNoteEdit = Date.distantPast
+    var canUndoMagicResult: Bool { magicNote?.changed == true && canUndo && lastEdit == magicNoteEdit }
+
     let sourcePreview = SourcePreviewState()
     let engine = PlaybackEngine()
     let exports = ExportQueue()
@@ -614,20 +623,23 @@ final class EditorModel: ObservableObject {
                     if let k = args.firstIndex(of: "--magic-tab"), args.count > k + 1, let tab = MagicAgent.Tab(rawValue: args[k + 1]) {
                         MagicAgent.shared.tab = tab
                     }
-                    MagicAgent.shared.asking = true
+                    self.magicPlacement = .sidebar
                     // `--magic-reopen` (testing): close the popover and open it again, as after looking around.
                     if args.contains("--magic-reopen") {
                         try? await Task.sleep(nanoseconds: 2_500_000_000)
-                        MagicAgent.shared.asking = false
+                        self.magicPlacement = .hidden
                         try? await Task.sleep(nanoseconds: 1_000_000_000)
-                        FileHandle.standardError.write("MAGIC REOPEN kept \"\(MagicAgent.shared.prompt)\"\n".data(using: .utf8)!)
-                        MagicAgent.shared.asking = true
+                        FileHandle.standardError.write("MAGIC REOPEN kept \"\(self.magicPrompt)\"\n".data(using: .utf8)!)
+                        self.magicPlacement = .sidebar
                     }
                 }
                 // `--magic-note` (testing): shows a sample finished note.
                 if args.contains("--magic-note") {
                     try? await Task.sleep(nanoseconds: 1_500_000_000)
-                    MagicAgent.shared.note = MagicAgent.Note(agent: .chatgpt, text: "I cut it from 12 seconds to 8, took out the repeated shots, and timed the cuts to the music. Your library has no sound effects, so I couldn't add any.", changed: true, detail: "GPT-6.2-Sol · Low · 56s")
+                    self.magicPlacement = .sidebar
+                    let link = self.project.assets.first(where: { $0.kind == .video && $0.duration > 2 })
+                        .map { " [00:02](editroom-source://\($0.id.uuidString)/2)" } ?? ""
+                    self.magicNote = MagicAgent.Note(agent: .chatgpt, text: "示例：这段视频从 12 秒精简到 8 秒，删去了重复镜头，切点已对齐音乐节拍。素材库中没有可用音效。" + link, changed: true, detail: "低推理强度 · 56 秒")
                 }
                 // `--magic-local "request"` (testing): Local Magic with a request, read on this Mac.
                 if let k = args.firstIndex(of: "--magic-local"), args.count > k + 1 {
@@ -3206,6 +3218,8 @@ final class EditorModel: ObservableObject {
     func load(_ p: Project, url: URL?, offerLocate: Bool = false) {
         // Something's open now: what was open last time isn't reopened over it.
         needsRestore = false
+        magicPrompt = ""
+        magicNote = nil
         if isPlaying { pause() }
         commitLive()
         undoStack.removeAll()
