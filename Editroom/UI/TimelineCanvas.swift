@@ -91,6 +91,7 @@ final class TimelineCanvas: NSView {
         case fade(id: UUID, fadeIn: Bool)
         case gain(id: UUID, startY: CGFloat, startNorm: CGFloat, height: CGFloat)
         case marquee(origin: CGPoint, base: Set<UUID>, captionBase: Set<String>)
+        case captionEnd(block: CaptionBlock, limit: Double, grab: Double)
         /// Dragging out a box on the caption track: picks the captions it touches.
         case captionMarquee(origin: CGPoint, base: Set<String>)
         /// A marker's flag: a click opens its panel, a drag moves it.
@@ -291,6 +292,14 @@ final class TimelineCanvas: NSView {
     private func captionHit(at p: CGPoint) -> CaptionBlock? {
         guard inCaptionRow(p) else { return nil }
         return model.captionBlocks.last { captionRect($0)?.insetBy(dx: -2, dy: 0).contains(p) == true }
+    }
+
+    private func captionEndHit(at p: CGPoint) -> CaptionBlock? {
+        guard model.tool == .move, inCaptionRow(p) else { return nil }
+        return model.captionBlocks.last { block in
+            guard let rect = captionRect(block) else { return false }
+            return rect.minY...rect.maxY ~= p.y && p.x >= rect.maxX - min(6, rect.width / 2) && p.x <= rect.maxX + 2
+        }
     }
 
     private func lane(atY y: CGFloat) -> Lane {
@@ -517,6 +526,8 @@ final class TimelineCanvas: NSView {
                     newHover = (h.clip.id, .body)
                 }
             }
+        } else if captionEndHit(at: p) != nil {
+            newCursor = .resizeLeftRight
         } else if let h = hit(at: p) {
             newHover = (h.clip.id, h.zone)
             switch h.zone {
@@ -580,6 +591,13 @@ final class TimelineCanvas: NSView {
         }
         if inCaptionRow(p) {
             drag = .none
+            if !extend, event.clickCount == 1, let b = captionEndHit(at: p) {
+                let next = model.captionBlocks.first { $0.row == b.row && $0.start > b.start }
+                model.selectCaptions([b.id])
+                drag = .captionEnd(block: b, limit: next?.start ?? model.project.duration, grab: time(atX: p.x))
+                NSCursor.resizeLeftRight.set()
+                return
+            }
             guard let b = captionHit(at: p) else {
                 if !extend { model.selectCaptions([]) }
                 drag = .captionMarquee(origin: CGPoint(x: p.x + view.scrollX, y: p.y + view.scrollY), base: model.captionSelection)
@@ -664,7 +682,7 @@ final class TimelineCanvas: NSView {
         lastDragPoint = p
         handleDrag(at: p)
         switch drag {
-        case .scrub, .move, .trim, .marquee, .captionMarquee: updateAutoscroll(p)
+        case .scrub, .move, .trim, .marquee, .captionMarquee, .captionEnd: updateAutoscroll(p)
         default: break
         }
     }
@@ -760,6 +778,13 @@ final class TimelineCanvas: NSView {
                 if ids != model.selection { model.selection = ids }
             }
             needsDisplay = true
+        case .captionEnd(let block, let limit, let grab):
+            let proposed = model.project.snapFrame(block.end + time(atX: p.x) - grab)
+            let end = min(limit, max(block.start + 1 / model.project.fps, proposed))
+            guard end > block.start else { return }
+            model.live(autoCommit: false) { $0.setCaptionLength(block, seconds: end - block.start) }
+            bubble = (Timecode.string(end, fps: model.project.fps), CGPoint(x: p.x, y: p.y - 22))
+            needsDisplay = true
         case .captionMarquee(let origin, let base):
             let current = CGPoint(x: p.x + view.scrollX, y: p.y + view.scrollY)
             let r = CGRect(x: min(origin.x, current.x), y: min(origin.y, current.y),
@@ -816,7 +841,7 @@ final class TimelineCanvas: NSView {
         case .rangeEdge:
             scrubReadout = nil
             model.commitLive()
-        case .fade, .gain:
+        case .fade, .gain, .captionEnd:
             model.commitLive()
         case .transitionEdge:
             model.commitLive()

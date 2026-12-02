@@ -230,7 +230,7 @@
 				CODE_SIGN_IDENTITY = "-";
 				PROVISIONING_PROFILE_SPECIFIER = "";
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 46;
+				CURRENT_PROJECT_VERSION = 47;
 				DEVELOPMENT_TEAM = "";
 				ENABLE_APP_SANDBOX = NO;
 				ENABLE_HARDENED_RUNTIME = YES;
@@ -244,7 +244,7 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 0.1.42;
+				MARKETING_VERSION = 0.1.43;
 				PRODUCT_BUNDLE_IDENTIFIER = cn.yishangyuan.aijianpian.mac;
 				PRODUCT_MODULE_NAME = Editroom;
 				PRODUCT_NAME = "一宸国学文化";
@@ -263,7 +263,7 @@
 				CODE_SIGN_IDENTITY = "-";
 				PROVISIONING_PROFILE_SPECIFIER = "";
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 46;
+				CURRENT_PROJECT_VERSION = 47;
 				DEVELOPMENT_TEAM = "";
 				ENABLE_APP_SANDBOX = NO;
 				ENABLE_HARDENED_RUNTIME = YES;
@@ -277,7 +277,7 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 0.1.42;
+				MARKETING_VERSION = 0.1.43;
 				PRODUCT_BUNDLE_IDENTIFIER = cn.yishangyuan.aijianpian.mac;
 				PRODUCT_MODULE_NAME = Editroom;
 				PRODUCT_NAME = "一宸国学文化";

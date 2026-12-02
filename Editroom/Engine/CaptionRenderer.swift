@@ -35,7 +35,7 @@ enum CaptionRenderer {
             }
             for (i, w) in b.words.enumerated() {
                 let start = i == 0 ? b.start : w.start
-                let end = i + 1 < b.words.count ? b.words[i + 1].start : b.end
+                let end = i + 1 < b.words.count ? min(b.end, b.words[i + 1].start) : b.end
                 guard end > start else { continue }
                 out.append(CaptionLayer(start: start, end: end, words: words, lit: i, style: style))
             }

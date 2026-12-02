@@ -404,6 +404,7 @@ final class MagicAgent: ObservableObject {
 
     private func start(request: String, with kind: Kind, model: EditorModel, pointers given: MagicPointers?) {
         guard !running, !MagicShow.isRunning else { return }
+        if LocalSpeech.cutOpening(request, model: model) { return }
         // Disconnected in AI Agents means Magic doesn't use it either.
         AgentConnect.shared.refresh()
         guard available.contains(kind) else {

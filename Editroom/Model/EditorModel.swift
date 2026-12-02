@@ -2433,7 +2433,8 @@ final class EditorModel: ObservableObject {
         h.combine(project.captions?.manual)
         h.combine(project.captions?.divisions)
         h.combine(project.captions?.dividedText)
-        if project.captions?.manual?.isEmpty == false { h.combine(project.duration) }
+        h.combine(project.captions?.displayLengths)
+        h.combine(project.duration)
         h.combine(transcriptVersion)
         // Which of their files have loaded: a project just opened has none yet, and its captions come in as they do.
         for c in project.captionedClips { h.combine(c.assetID.map { media.soundURL($0) != nil } ?? false) }

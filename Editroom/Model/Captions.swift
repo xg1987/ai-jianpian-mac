@@ -24,6 +24,8 @@ struct CaptionTrack: Codable, Hashable {
     // Keys are local to this recognition pass. Fractions follow the cue through moves and retiming.
     var divisions: [String: Double]?
     var dividedText: [String: String]?
+    /// User-set display length in timeline seconds, independent of spoken word timing.
+    var displayLengths: [String: Double]?
     var refineChinese: Bool?
     var hidden = false
     var style = CaptionStyle()
@@ -287,6 +289,17 @@ extension Project {
         for i in clips.indices { clips[i].captioned = nil }
     }
 
+    mutating func setCaptionLength(_ block: CaptionBlock, seconds: Double) {
+        if let pass = block.passID {
+            guard let i = savedCaptionTracks?.firstIndex(where: { $0.id == pass }) else { return }
+            if savedCaptionTracks?[i].track.displayLengths == nil { savedCaptionTracks?[i].track.displayLengths = [:] }
+            savedCaptionTracks?[i].track.displayLengths?[block.localKey] = seconds
+        } else {
+            if captions?.displayLengths == nil { captions?.displayLengths = [:] }
+            captions?.displayLengths?[block.localKey] = seconds
+        }
+    }
+
     mutating func divideCaption(_ block: CaptionBlock, at time: Double) {
         let fraction = (time - block.start) / (block.end - block.start)
         guard fraction > 0, fraction < 1 else { return }
@@ -393,8 +406,13 @@ enum CaptionLayout {
         for i in out.indices.dropLast() where out[i].end > out[i + 1].start {
             out[i].end = max(out[i].start + 0.05, out[i + 1].start)
         }
-        guard let track = project.captions, track.divisions?.isEmpty == false else { return out }
-        return out.flatMap { divided($0, track: track) }
+        guard let track = project.captions, track.divisions?.isEmpty == false || track.displayLengths?.isEmpty == false else { return out }
+        var visible = out.flatMap { divided($0, track: track, limit: project.duration) }
+        // An erased split piece leaves real space before the next visible caption.
+        for i in visible.indices.dropLast() where visible[i + 1].start > visible[i].start {
+            visible[i].end = min(visible[i].end, visible[i + 1].start)
+        }
+        return visible
     }
 
     // A blade cut in an audio item keeps its caption phrasing while the two halves still
@@ -426,9 +444,12 @@ enum CaptionLayout {
                 String(chars[index...]).trimmingCharacters(in: .whitespaces))
     }
 
-    private static func divided(_ source: CaptionBlock, track: CaptionTrack) -> [CaptionBlock] {
+    private static func divided(_ source: CaptionBlock, track: CaptionTrack, limit: Double) -> [CaptionBlock] {
         var block = source
         let key = block.localKey
+        if let length = track.displayLengths?[key], length.isFinite, length > 0, limit > block.start {
+            block.end = min(limit, block.start + length)
+        }
         if let text = track.dividedText?[key] {
             guard !text.isEmpty, var word = block.words.first else { return [] }
             word.text = text
@@ -468,7 +489,7 @@ enum CaptionLayout {
         if let translation = block.translation {
             (left.translation, right.translation) = splitText(translation, fraction: fraction)
         }
-        return divided(left, track: track) + divided(right, track: track)
+        return divided(left, track: track, limit: limit) + divided(right, track: track, limit: limit)
     }
 
     /// A run of talking cut into even phrases: as many as keep each within `maxChars` and `maxSeconds`,

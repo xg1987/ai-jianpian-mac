@@ -1080,6 +1080,7 @@ struct MagicNoteView: View {
 @MainActor
 enum LocalMagic {
     static func run(_ typedWithMarkers: String, model: EditorModel) {
+        if LocalSpeech.cutOpening(typedWithMarkers, model: model) { return }
         // Markers named with @ are read as their times ("from @Jump to @Landing" is "from 0:12 to 0:18").
         let typed = MagicMention.markersAsTimes(typedWithMarkers, project: model.project)
         // What they're pointing at, before Magic locks the window and clears the selection; and the

@@ -6,6 +6,87 @@ import AVFoundation
 /// talking are left alone.
 @MainActor
 enum LocalSpeech {
+    /// An explicit opening-word edit can use the saved recognition without starting an agent.
+    static func openingPhrase(_ request: String) -> String? {
+        let text = request.filter { !$0.isWhitespace }.trimmingCharacters(in: CharacterSet(charactersIn: "。！.!"))
+        let intro = #"(?:请你|请|你)?(?:现在)?(?:帮我)?(?:把|将)?(?:这个|这段)?(?:素材|视频|片子|成片|片子里)?(?:里面|里)?的?(?:开头|片头)的?"#
+        let word = #"[“「『"]?([\p{Han}]{1,12}?)[”」』"]?(?:这两个字|两个字|二字|这几个字|这个词)?"#
+        let action = #"(?:删掉|删除|剪掉|去掉)"#
+        let audio = #"(?:[，,]?(?:以及|及|和|连同|还有)(?:其|相)?对应的?(?:音频|原声|声音)(?:也?(?:删掉|删除|剪掉|去掉))?)?"#
+        for pattern in ["^" + intro + word + action + audio + "$",
+                        "^(?:请你|请|你)?(?:现在)?(?:帮我)?" + action + intro + word + audio + "$"] {
+            guard let regex = try? NSRegularExpression(pattern: pattern),
+                  let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+                  let range = Range(match.range(at: 1), in: text) else { continue }
+            return String(text[range])
+        }
+        return nil
+    }
+
+    static func cutOpening(_ request: String, model: EditorModel) -> Bool {
+        guard let phrase = openingPhrase(request) else { return false }
+        func report(_ text: String, changed: Bool = false) {
+            model.magicNote = MagicAgent.Note(agent: nil, text: text, changed: changed, detail: "本机片头快剪")
+        }
+        let p = model.project
+        guard let track = p.videoTracks.first,
+              let head = p.clips.first(where: { $0.trackID == track.id && $0.kind == .video && $0.start == 0 }),
+              let id = head.assetID, let link = head.linkID,
+              let voice = p.clips.first(where: { $0.linkID == link && $0.kind == .audio && $0.assetID == id }),
+              voice.start == 0, voice.sourceStart == head.sourceStart, voice.speed == head.speed,
+              !voice.isRamped, !head.isRamped, head.reversed != true, voice.reversed != true,
+              let transcript = p.captions?.recognition?[id] ?? model.media.transcript(id) else {
+            report("当前片头没有可直接匹配的画面、原声和逐字时间。"); return true
+        }
+        var spoken = ""
+        var boundary: Double?
+        for word in transcript.words where word.end > voice.sourceStart {
+            guard word.start < voice.sourceTime(at: voice.end) else { break }
+            let chars = word.text.filter { $0.isLetter || $0.isNumber }
+            if chars.isEmpty { continue }
+            guard word.start >= voice.sourceStart - 0.001 else { break }
+            spoken += chars
+            if spoken == phrase { boundary = word.end; break }
+            if !phrase.hasPrefix(spoken) { break }
+        }
+        guard let boundary else {
+            report("片头逐字时间与“\(phrase)”不匹配，工程保持原样。"); return true
+        }
+        let end = p.snapFrame(voice.timelineSpan(from: voice.sourceStart, to: boundary))
+        guard end > 0, end < min(voice.duration, head.duration),
+              !p.clips.contains(where: { p.isLocked($0.trackID) }),
+              p.captions?.manual?.isEmpty != false,
+              !(p.savedCaptionTracks ?? []).contains(where: { $0.track.manual?.isEmpty == false }),
+              !p.clips.contains(where: { $0.start < end && $0.id != head.id && $0.id != voice.id &&
+                  !($0.kind == .audio && $0.start == 0 && $0.end >= p.duration - 0.5 / p.fps) }) else {
+            report("片头有锁定轨道、独立字幕或重叠片段，无法安全联剪。"); return true
+        }
+        model.pause()
+        model.mutate { next in
+            for i in next.clips.indices {
+                let c = next.clips[i]
+                if c.id == head.id || c.id == voice.id {
+                    next.clips[i].trimHead(to: end)
+                    next.clips[i].start = 0
+                } else if c.start >= end {
+                    next.clips[i].start -= end
+                } else {
+                    // Keep the music intro and fit its ending to the shortened picture.
+                    next.clips[i].trimTail(to: c.end - end)
+                }
+            }
+            if var markers = next.markers {
+                for i in markers.indices { markers[i].time = max(0, markers[i].time - end) }
+                next.markers = markers
+            }
+            next.inPoint = next.inPoint.map { max(0, $0 - end) }
+            next.outPoint = next.outPoint.map { max(0, $0 - end) }
+        }
+        model.seek(to: 0)
+        report("已剪掉片头“\(phrase)”及对应原声，后面的画面和字幕已同步前移。", changed: true)
+        return true
+    }
+
     /// "Cut the pauses", "remove the dead space", "tighten the talking", "take out the ums".
     static func asks(_ request: String) -> Bool {
         let t = request.lowercased()
