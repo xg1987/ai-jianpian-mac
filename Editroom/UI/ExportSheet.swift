@@ -350,7 +350,7 @@ struct ExportSheet: View {
     // MARK: Actions
 
     private func setUp() {
-        name = model.project.exportName ?? model.title
+        name = model.project.suggestedExportName(fallback: model.title)
         if let dir = model.project.exportDir, FileManager.default.fileExists(atPath: dir) {
             folder = URL(fileURLWithPath: dir)
         } else {
@@ -385,8 +385,8 @@ struct ExportSheet: View {
     private func start() {
         model.pause()
         player.pause()
-        var clean = name.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "/", with: "-")
-        if clean.isEmpty { clean = model.title }
+        var clean = Project.exportFileStem(name)
+        if clean.isEmpty { clean = model.project.defaultExportName(fallback: model.title) }
         name = clean
         let url = folder.appendingPathComponent(clean + "." + settings.fileExtension)
         if FileManager.default.fileExists(atPath: url.path) {

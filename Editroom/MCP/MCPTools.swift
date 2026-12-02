@@ -1051,9 +1051,8 @@ extension MCPTools {
                 if let f = model.fileURL?.deletingLastPathComponent() { return f }
                 return fm.urls(for: .moviesDirectory, in: .userDomainMask)[0]
             }()
-            var base = ((args["name"] as? String) ?? q.exportName ?? model.title).trimmingCharacters(in: .whitespacesAndNewlines)
-                .replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-")
-            if base.isEmpty { base = model.title }
+            let requestedName = Project.exportFileStem(args["name"] as? String ?? "")
+            let base = requestedName.isEmpty ? q.suggestedExportName(fallback: model.title) : requestedName
             var url = folder.appendingPathComponent(base + "." + s.fileExtension)
             var n = 2
             while fm.fileExists(atPath: url.path) || model.exports.items.contains(where: { $0.url == url }) {

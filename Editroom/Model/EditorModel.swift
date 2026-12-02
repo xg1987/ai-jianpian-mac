@@ -922,11 +922,7 @@ final class EditorModel: ObservableObject {
         if needsRestore, let last = lastSession, last != "untitled" { return URL(fileURLWithPath: last).deletingPathExtension().lastPathComponent }
         return fileURL?.deletingPathExtension().lastPathComponent ?? "Untitled"
     }
-    /// The title printed on the cover, on one line for the project tab.
-    var tabDisplayTitle: String {
-        let words = project.firstFrameCover?.title.split(whereSeparator: { $0.isWhitespace }) ?? []
-        return words.isEmpty ? title : words.joined(separator: " ")
-    }
+    var tabDisplayTitle: String { project.displayTitle(fallback: title) }
 
     /// For its tab: unsaved changes, including ones waiting in a tab not reopened yet.
     var showsUnsaved: Bool {
@@ -1988,8 +1984,11 @@ final class EditorModel: ObservableObject {
 
     /// Remembers where exports go. Not an undoable edit.
     func setExportTarget(name: String, directory: String) {
-        guard project.exportName != name || project.exportDir != directory else { return }
-        project.exportName = name
+        let custom = name == project.defaultExportName(fallback: title) ? nil : name
+        let isCustom: Bool? = custom == nil ? nil : true
+        guard project.exportName != custom || project.exportNameIsCustom != isCustom || project.exportDir != directory else { return }
+        project.exportName = custom
+        project.exportNameIsCustom = isCustom
         project.exportDir = directory
         isDirty = true
     }

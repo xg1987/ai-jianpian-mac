@@ -538,6 +538,7 @@ struct Project: Codable, Equatable {
     var assets: [MediaAsset] = []
     /// Remembered so repeat exports don't ask again.
     var exportName: String?
+    var exportNameIsCustom: Bool?
     var exportDir: String?
     /// Named points on the timeline (optional so older projects open).
     var markers: [Marker]?
@@ -581,6 +582,29 @@ struct Marker: Codable, Hashable, Identifiable {
 
 extension Project {
     static let minClip = 1.0 / 60.0
+
+    func displayTitle(fallback: String) -> String {
+        let words = firstFrameCover?.title.split(whereSeparator: { $0.isWhitespace }) ?? []
+        return words.isEmpty ? fallback : words.joined(separator: " ")
+    }
+
+    static func exportFileStem(_ name: String) -> String {
+        name.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-")
+    }
+
+    func defaultExportName(fallback: String) -> String {
+        Self.exportFileStem(displayTitle(fallback: fallback))
+    }
+
+    func suggestedExportName(fallback: String) -> String {
+        // Earlier builds also stored the automatic project filename as an export name.
+        if let exportName {
+            let saved = Self.exportFileStem(exportName)
+            if !saved.isEmpty, exportNameIsCustom == true || saved != Self.exportFileStem(fallback) { return saved }
+        }
+        return defaultExportName(fallback: fallback)
+    }
 
     var duration: Double { clips.reduce(0) { max($0, $1.end) } }
     var size: CGSize { CGSize(width: width, height: height) }
