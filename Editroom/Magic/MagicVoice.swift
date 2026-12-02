@@ -16,7 +16,6 @@ final class MagicVoice: ObservableObject {
     private var file: URL?
     private var timeout: Task<Void, Never>?
     private var token = UUID()
-    private var localAfterFailure = false
     private var legacyTask: SFSpeechRecognitionTask?
     private var append: ((String) -> Void)?
     private var fixture: URL? {
@@ -27,7 +26,7 @@ final class MagicVoice: ObservableObject {
 
     func title(preferLive: Bool) -> String {
         switch phase {
-        case .idle: return preferLive && !localAfterFailure ? "实时语音" : "语音转文字"
+        case .idle: return preferLive ? "实时语音" : "语音转文字"
         case .authorizing: return "等待麦克风权限"
         case .connecting: return "正在连接语音"
         case .live: return "结束通话"
@@ -36,14 +35,13 @@ final class MagicVoice: ObservableObject {
         }
     }
 
-    func toggle(model: EditorModel, preferLive: Bool, retry: Bool = false) {
+    func toggle(model: EditorModel, preferLive: Bool) {
         switch phase {
         case .live, .authorizing, .connecting: cancel(); return
         case .recording: finishRecording(); return
         case .transcribing: return
         case .idle: break
         }
-        if retry { localAfterFailure = false }
         hint = ""
         let id = UUID()
         token = id
@@ -59,7 +57,7 @@ final class MagicVoice: ObservableObject {
             let allowed = fixture != nil ? true : await AVCaptureDevice.requestAccess(for: .audio)
             guard token == id else { return }
             guard allowed else { cancel(); hint = "请在系统设置的“隐私与安全性 → 麦克风”中允许 AI 剪片使用麦克风。"; return }
-            if preferLive, !localAfterFailure, let cli = AgentConnect.shared.codexCLI {
+            if preferLive, let cli = AgentConnect.shared.codexCLI {
                 phase = .connecting
                 hint = "连接后即可开始说话"
                 let session = RealtimeVoice(cli: cli, testAudio: fixture) { [weak self] event in
@@ -105,9 +103,8 @@ final class MagicVoice: ObservableObject {
         live?.stop()
         live = nil
         timeout?.cancel()
-        localAfterFailure = true
         beginRecording()
-        if phase == .recording { hint = "实时语音未接通，已切换本机听写。现在可以说话。" }
+        if phase == .recording { hint = "实时语音未接通，正在本机听写。说完点“结束并转文字”，文字会出现在下方。" }
     }
 
     private func beginRecording() {
@@ -198,7 +195,7 @@ final class MagicVoice: ObservableObject {
         if !currentReply.isEmpty { finishedReplies.append(currentReply); currentReply = ""; updateReply() }
         phase = .idle
         hint = ""
-        if reset { finishedReplies = []; reply = ""; localAfterFailure = false }
+        if reset { finishedReplies = []; reply = "" }
     }
 }
 
@@ -222,7 +219,7 @@ struct MagicVoiceButton: View {
         .contextMenu {
             if voice.phase == .idle {
                 Button("使用本机语音转文字") { voice.toggle(model: model, preferLive: false) }
-                if preferLive { Button("连接实时语音") { voice.toggle(model: model, preferLive: true, retry: true) } }
+                if preferLive { Button("连接实时语音") { voice.toggle(model: model, preferLive: true) } }
             }
         }
     }

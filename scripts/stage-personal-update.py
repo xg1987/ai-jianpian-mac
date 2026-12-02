@@ -86,6 +86,8 @@ with tempfile.TemporaryDirectory(dir=folder) as work:
         ET.SubElement(item, "description").text = "智能剪辑在右侧栏中展开，再点可返回工程参数。收起后保留输入、进度和结果，支持独立窗口和原片时间码预览。"
     if version == "0.1.33":
         ET.SubElement(item, "description").text = "智能剪辑支持中文实时语音对话和本机语音转文字，口述要求可先修改再执行。"
+    if version == "0.1.34":
+        ET.SubElement(item, "description").text = "修复智能剪辑实时语音已连接却收不到麦克风声音的问题，结束听写后可直接重试通话。"
     ET.SubElement(item, "enclosure", {"url": archive.name, "length": str(archive.stat().st_size),
                   "type": "application/octet-stream", f"{{{namespace}}}edSignature": signature})
     feed = work / "appcast.xml"

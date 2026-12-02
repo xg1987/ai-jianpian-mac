@@ -1,11 +1,12 @@
 import AppKit
+import AVFoundation
 import WebKit
 import Darwin
 
 /// The installed ChatGPT client owns authentication and negotiates the WebRTC call.
 /// The media page has no remote scripts, persistent storage, or access to project tools.
 @MainActor
-final class RealtimeVoice: NSObject, WKUIDelegate, WKScriptMessageHandler {
+final class RealtimeVoice: NSObject, WKScriptMessageHandler {
     enum Event {
         case listening, transcript(role: String, text: String), delta(role: String, text: String), unavailable
     }
@@ -17,6 +18,8 @@ final class RealtimeVoice: NSObject, WKUIDelegate, WKScriptMessageHandler {
     private var readTask: Task<Void, Never>?
     private var threadID: String?
     private var web: WKWebView?
+    private var inputEngine: AVAudioEngine?
+    private var inputTask: Task<Void, Never>?
     private var stopped = false
     private var offer = ""
     private let staging = FileManager.default.temporaryDirectory.appendingPathComponent("AI剪片语音-" + UUID().uuidString)
@@ -34,21 +37,78 @@ final class RealtimeVoice: NSObject, WKUIDelegate, WKScriptMessageHandler {
         cfg.mediaTypesRequiringUserActionForPlayback = []
         cfg.userContentController.add(self, name: "voice")
         let view = WKWebView(frame: NSRect(x: 0, y: 0, width: 1, height: 1), configuration: cfg)
-        view.uiDelegate = self
         web = view
-        if let host = NSApp.keyWindow?.contentView ?? NSApp.mainWindow?.contentView {
-            host.addSubview(view, positioned: .below, relativeTo: nil)
-        }
+        let window = NSApp.keyWindow ?? NSApp.mainWindow ?? NSApp.windows.first { $0.isVisible && $0.canBecomeKey }
+        guard let host = window?.contentView else { throw CocoaError(.featureUnsupported) }
+        host.addSubview(view, positioned: .below, relativeTo: nil)
         try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
         let page = staging.appendingPathComponent("voice.html")
         try Self.page.write(to: page, atomically: true, encoding: .utf8)
         view.loadFileURL(page, allowingReadAccessTo: staging)
     }
 
-    func webView(_ webView: WKWebView, requestMediaCapturePermissionFor origin: WKSecurityOrigin,
-                 initiatedByFrame frame: WKFrameInfo, type: WKMediaCaptureType,
-                 decisionHandler: @escaping (WKPermissionDecision) -> Void) {
-        decisionHandler(!stopped && type == .microphone && frame.isMainFrame && origin.protocol == "file" ? .grant : .deny)
+    /// Both physical input and the test recording feed the same outgoing WebRTC track.
+    /// Capture in the app owning the microphone permission; an obscured web view can
+    /// negotiate a call while its getUserMedia promise stays pending indefinitely.
+    private func startInput() throws {
+        guard let web, inputTask == nil else { return }
+        if let testAudio {
+            let file = try AVAudioFile(forReading: testAudio, commonFormat: .pcmFormatFloat32, interleaved: false)
+            let rate = file.processingFormat.sampleRate
+            let size = AVAudioFrameCount(rate * 0.04)
+            guard let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: size) else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+            inputTask = Task { [weak self] in
+                do {
+                    try await Task.sleep(for: .milliseconds(600))
+                    while !Task.isCancelled, file.framePosition < file.length {
+                        try file.read(into: buffer, frameCount: size)
+                        guard let block = Self.monoSamples(buffer), let self else { return }
+                        try await self.deliver(block, rate: rate, to: web)
+                        try await Task.sleep(for: .seconds(Double(buffer.frameLength) / rate))
+                    }
+                } catch { if !Task.isCancelled { self?.fail() } }
+            }
+            return
+        }
+        let engine = AVAudioEngine()
+        let input = engine.inputNode
+        // Use macOS voice processing when the device supports it, including Bluetooth.
+        try? input.setVoiceProcessingEnabled(true)
+        let format = input.outputFormat(forBus: 0)
+        guard format.sampleRate > 0, format.channelCount > 0, format.commonFormat == .pcmFormatFloat32 else {
+            throw CocoaError(.featureUnsupported)
+        }
+        let (blocks, sink) = AsyncStream<Data>.makeStream(bufferingPolicy: .bufferingNewest(4))
+        input.installTap(onBus: 0, bufferSize: 2048, format: format) { buffer, _ in
+            if let block = Self.monoSamples(buffer) { sink.yield(block) }
+        }
+        inputEngine = engine
+        try engine.start()
+        inputTask = Task { [weak self] in
+            do {
+                for await block in blocks {
+                    guard let self, !Task.isCancelled else { return }
+                    try await self.deliver(block, rate: format.sampleRate, to: web)
+                }
+            } catch { if !Task.isCancelled { self?.fail() } }
+        }
+    }
+
+    nonisolated private static func monoSamples(_ buffer: AVAudioPCMBuffer) -> Data? {
+        guard let samples = buffer.floatChannelData, buffer.frameLength > 0 else { return nil }
+        let count = Int(buffer.frameLength)
+        if buffer.stride == 1 { return Data(bytes: samples[0], count: count * MemoryLayout<Float>.size) }
+        let first = (0..<count).map { samples[0][$0 * buffer.stride] }
+        return first.withUnsafeBytes { Data($0) }
+    }
+
+    private func deliver(_ block: Data, rate: Double, to web: WKWebView) async throws {
+        guard !stopped, !Task.isCancelled else { return }
+        _ = try await web.callAsyncJavaScript("return queueInput(pcm,rate)", arguments: [
+            "pcm": block.base64EncodedString(), "rate": rate
+        ], in: nil, contentWorld: .page)
     }
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
@@ -58,6 +118,8 @@ final class RealtimeVoice: NSObject, WKUIDelegate, WKScriptMessageHandler {
             guard process == nil, let sdp = data["sdp"], !sdp.isEmpty else { return }
             offer = sdp
             do { try openServer() } catch { fail() }
+        case "inputReady":
+            do { try startInput() } catch { fail() }
         case "listening": notify(.listening)
         case "testAudioPlayed":
             if testAudio != nil { FileHandle.standardError.write(Data("VOICE QA received audible remote audio\n".utf8)) }
@@ -143,9 +205,8 @@ final class RealtimeVoice: NSObject, WKUIDelegate, WKScriptMessageHandler {
             Task { [weak self] in
                 guard let self, !self.stopped else { return }
                 do {
-                    var args: [String: Any] = ["sdp": sdp, "fixture": ""]
-                    if let url = self.testAudio { args["fixture"] = try Data(contentsOf: url).base64EncodedString() }
-                    _ = try await web.callAsyncJavaScript("await answer(sdp,fixture);return true;", arguments: args, in: nil, contentWorld: .page)
+                    _ = try await web.callAsyncJavaScript("await answer(sdp,measure);return true;",
+                        arguments: ["sdp": sdp, "measure": self.testAudio != nil], in: nil, contentWorld: .page)
                 } catch { self.fail() }
             }
         case "thread/realtime/transcript/done":
@@ -169,6 +230,13 @@ final class RealtimeVoice: NSObject, WKUIDelegate, WKScriptMessageHandler {
         guard !stopped else { return }
         stopped = true
         if let threadID { send("thread/realtime/stop", ["threadId": threadID], id: 6) }
+        inputTask?.cancel()
+        inputTask = nil
+        if let engine = inputEngine {
+            engine.stop()
+            engine.inputNode.removeTap(onBus: 0)
+            inputEngine = nil
+        }
         readTask?.cancel()
         readTask = nil
         try? stdin?.close()
@@ -176,7 +244,6 @@ final class RealtimeVoice: NSObject, WKUIDelegate, WKScriptMessageHandler {
         if let process, process.isRunning { process.terminate() }
         process = nil
         web?.configuration.userContentController.removeScriptMessageHandler(forName: "voice")
-        web?.uiDelegate = nil
         web?.evaluateJavaScript("hangup()")
         web?.loadHTMLString("", baseURL: nil)
         web?.removeFromSuperview()
@@ -193,24 +260,41 @@ final class RealtimeVoice: NSObject, WKUIDelegate, WKScriptMessageHandler {
     const pc=new RTCPeerConnection();
     const tx=pc.addTransceiver('audio',{direction:'sendrecv'});
     const events=pc.createDataChannel('oai-events');
-    let mic,context,ready=false,ended=false;
+    let mic,context,destination,nextStart=0,ready=false,announced=false,ended=false;
     const speaker=document.getElementById('speaker');
     pc.ontrack=e=>{speaker.srcObject=new MediaStream([e.track]);speaker.play().catch(()=>emit('failure'));};
     function connected(){
       if(ended)return;
       if(pc.connectionState==='failed'){emit('failure');return;}
-      if(ready && pc.connectionState==='connected')emit('listening');
+      if(ready && pc.connectionState==='connected' && !announced){announced=true;emit('listening');}
     }
     pc.onconnectionstatechange=connected;
-    async function answer(sdp,fixture){
+    function queueInput(pcm,rate){
+      if(ended || !destination)return false;
+      const data=new Float32Array(Uint8Array.from(atob(pcm),c=>c.charCodeAt(0)).buffer);
+      const chunk=context.createBuffer(1,data.length,rate);
+      chunk.copyToChannel(data,0);
+      const source=context.createBufferSource();source.buffer=chunk;source.connect(destination);
+      const now=context.currentTime;
+      if(nextStart>now+0.5)return false;
+      if(nextStart<now)nextStart=now+0.07;
+      source.onended=()=>source.disconnect();
+      source.start(nextStart);nextStart+=chunk.duration;
+      if(!ready){ready=true;connected();}
+      return true;
+    }
+    async function answer(sdp,measure){
+      context=new AudioContext();
+      // Resume during the host's evaluation, before awaiting asynchronous negotiation.
+      const running=context.resume();
       await pc.setRemoteDescription({type:'answer',sdp});
-      if(fixture){
-        context=new AudioContext();await context.resume();
-        const input=context.createMediaStreamDestination();
-        const bytes=Uint8Array.from(atob(fixture),c=>c.charCodeAt(0));
-        const decoded=await context.decodeAudioData(bytes.buffer);
-        const source=context.createBufferSource();source.buffer=decoded;source.connect(input);
-        mic=input.stream;source.start(context.currentTime+1.5);
+      await running;
+      if(ended)return;
+      destination=context.createMediaStreamDestination();mic=destination.stream;
+      await tx.sender.replaceTrack(mic.getAudioTracks()[0]);
+      if(ended)return;
+      emit('inputReady');
+      if(measure){
         const timer=setInterval(async()=>{
           if(ended){clearInterval(timer);return;}
           for(const r of (await pc.getStats()).values()){
@@ -219,11 +303,7 @@ final class RealtimeVoice: NSObject, WKUIDelegate, WKScriptMessageHandler {
             }
           }
         },250);
-      }else{
-        mic=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true},video:false});
       }
-      if(ended){mic.getTracks().forEach(t=>t.stop());return;}
-      await tx.sender.replaceTrack(mic.getAudioTracks()[0]);ready=true;connected();
     }
     function hangup(){ended=true;mic?.getTracks().forEach(t=>t.stop());pc.close();context?.close();speaker.srcObject=null;}
     addEventListener('pagehide',hangup);
