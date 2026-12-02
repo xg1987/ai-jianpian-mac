@@ -49,6 +49,8 @@ struct RenderLayer {
     let transform: ClipTransform?
     let framing: SourceFraming?
     let teacherFollow: TeacherFollow?
+    let classroomPicture: ClassroomPictureSettings
+    let classroomCube: Data?
     let sourceClock: SourceClock
     /// Added effects that are on (nil when there's none, or it's switched off).
     let mask: ClipMask?
@@ -64,6 +66,8 @@ struct RenderLayer {
     init(clip: Clip, source: Source, cube: Data? = nil, color: SourceColor = .standard, plan: TransitionPlan = TransitionPlan(),
          scrub: ScrubSource? = nil, fillsCanvas: Bool = false) {
         self.scrub = scrub
+        classroomPicture = clip.classroomPicture ?? .standard
+        classroomCube = clip.classroomPicture.map(ClassroomPicture.cube(for:))
         teacherFollow = clip.teacherFollow
         sourceClock = SourceClock(clip)
         framing = clip.framing
@@ -347,7 +351,7 @@ class TimelineCompositor: NSObject, AVVideoCompositing {
                 let fill = instruction.whiteMatte || instruction.classroomPlate != nil
                 let s = fill ? max(size.width / e.width, size.height / e.height) : min(size.width / e.width, size.height / e.height)
                 let origin = CGAffineTransform(translationX: -e.minX, y: -e.minY)
-                if #available(macOS 26.0, *), reconstructDetail, s >= 1.4, instruction.classroomPlate != nil,
+                if #available(macOS 26.0, *), reconstructDetail, layer.classroomPicture.superResolution, s >= layer.classroomPicture.enlargementThreshold, instruction.classroomPlate != nil,
                    !instruction.hdr, layer.color.isStandard,
                    let doubled = ClassroomSuperResolution.shared.doubled(src.transformed(by: origin), context: context, time: t) {
                     let scale = s / 2
@@ -380,7 +384,7 @@ class TimelineCompositor: NSObject, AVVideoCompositing {
                 }
                 // After scaling, so a 4K source is converted at the output's size.
                 image = layer.color.toRec709(image)
-                if instruction.classroomPlate != nil { image = ClassroomPicture.enhanced(image) }
+                if instruction.classroomPlate != nil { image = ClassroomPicture.enhanced(image, settings: layer.classroomPicture, cube: layer.classroomCube) }
                 // HDR: HDR clips are HLG (PQ arrives as HLG); SDR and Log (Rec.709 by now) go in at standard white.
                 if instruction.hdr { image = image.matchedToWorkingSpace(from: layer.color.isHDR ? hlg : rec709) ?? image }
             case .image(let img):

@@ -1,10 +1,47 @@
 import CoreImage
 
+struct ClassroomPictureSettings: Codable, Hashable {
+    var midtonePercent = 61.5
+    var redCorrection = 0.15
+    var blueCorrection = 0.38
+    var sharpness = 0.55
+    var fixedRadius: Double?
+    var superResolution = true
+    var enlargementThreshold = 1.4
+
+    static let standard = Self()
+    static let automaticRadius = 0.8...1.6
+
+    func radius(for height: CGFloat) -> Double {
+        fixedRadius ?? min(Self.automaticRadius.upperBound, max(Self.automaticRadius.lowerBound, height / 900))
+    }
+}
+
 /// The moving classroom footage and the picture area of its cover share this grade.
 enum ClassroomPicture {
     private static let dimension = 48
 
-    private static let toneCube: Data = {
+    private static let standardCube = makeCube(.standard)
+    private static let cache: NSCache<NSString, NSData> = {
+        let cache = NSCache<NSString, NSData>()
+        cache.countLimit = 12
+        return cache
+    }()
+
+    static func cube(for options: ClassroomPictureSettings) -> Data {
+        let standard = ClassroomPictureSettings.standard
+        if options.midtonePercent == standard.midtonePercent && options.redCorrection == standard.redCorrection &&
+            options.blueCorrection == standard.blueCorrection { return standardCube }
+        let key = "\(options.midtonePercent)/\(options.redCorrection)/\(options.blueCorrection)" as NSString
+        if let data = cache.object(forKey: key) { return data as Data }
+        let data = makeCube(options)
+        cache.setObject(data as NSData, forKey: key)
+        return data
+    }
+
+    private static func makeCube(_ options: ClassroomPictureSettings) -> Data {
+        let lift = Float((options.midtonePercent - 50) / 100)
+        let redCorrection = Float(options.redCorrection), blueCorrection = Float(options.blueCorrection)
         var samples: [Float] = []
         samples.reserveCapacity(dimension * dimension * dimension * 4)
         let divisor = Float(dimension - 1)
@@ -18,11 +55,11 @@ enum ClassroomPicture {
                     // A single monotonic curve across the whole shot keeps facial modelling
                     // continuous where warm front light meets cool side light.
                     let middle = 4 * y * (1 - y)
-                    let tone = y + 0.115 * middle
+                    let tone = y + lift * middle
                     let chroma = max(r, g, b) - min(r, g, b)
                     let balance = middle * (1 - chroma) * (1 - chroma)
-                    let redDifference = (r - y) * (1 - 0.15 * balance)
-                    let blueDifference = (b - y) * (1 - 0.38 * balance)
+                    let redDifference = (r - y) * (1 - redCorrection * balance)
+                    let blueDifference = (b - y) * (1 - blueCorrection * balance)
                     // Correct the blue/yellow cast without changing luminance.
                     let greenDifference = -(0.2126 * redDifference + 0.0722 * blueDifference) / 0.7152
                     for difference in [redDifference, greenDifference, blueDifference] {
@@ -33,17 +70,17 @@ enum ClassroomPicture {
             }
         }
         return samples.withUnsafeBytes { Data($0) }
-    }()
+    }
 
-    static func enhanced(_ image: CIImage) -> CIImage {
+    static func enhanced(_ image: CIImage, settings: ClassroomPictureSettings = .standard, cube: Data? = nil) -> CIImage {
         let bounds = image.extent
         guard !bounds.isEmpty else { return image }
         let balanced = image.applyingFilter("CIColorCube", parameters: [
-            "inputCubeDimension": dimension, "inputCubeData": toneCube
+            "inputCubeDimension": dimension, "inputCubeData": cube ?? self.cube(for: settings)
         ])
         // A small detail pass preserves lip and eyelid edges without smoothing the skin.
         return balanced.clampedToExtent().applyingFilter("CISharpenLuminance", parameters: [
-            "inputSharpness": 0.55, "inputRadius": max(0.8, min(1.6, bounds.height / 900))
+            "inputSharpness": settings.sharpness, "inputRadius": settings.radius(for: bounds.height)
         ]).cropped(to: bounds)
     }
 }

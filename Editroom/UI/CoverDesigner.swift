@@ -200,12 +200,12 @@ private struct CoverLettering {
 
 extension FirstFrameCover {
     /// The smart editor samples the same composed frame and paper aperture as the cover designer.
-    @MainActor static func classroom(for project: Project, title: String, first: Clip, model: EditorModel, style: CoverTitleStyle = .classroomDefault) async -> FirstFrameCover? {
+    @MainActor static func classroom(for project: Project, title: String, at time: Double, model: EditorModel, style: CoverTitleStyle = .classroomDefault, template: CoverTemplate = .plain) async -> FirstFrameCover? {
         var clean = project
         clean.firstFrameCover = nil
         clean.savedCaptionTracks = nil
         clean.removeCaptionTrack()
-        let time = first.start
+        clean.classroomBackground = true
         guard let generator = model.frameGenerator(for: clean, maxDimension: 4096),
               let cg = try? await generator.image(at: CompositionBuilder.time(time)).image,
               let base = CoverArtwork.sample(cg, classroom: true), let image = NSImage(data: base) else { return nil }
@@ -213,10 +213,10 @@ extension FirstFrameCover {
         let ratio = 96 / max(size.width, size.height)
         let thumb = CGSize(width: max(1,(size.width*ratio).rounded()), height: max(1,(size.height*ratio).rounded()))
         func render(_ canvas: CGSize, plate: Bool = false) -> Data? {
-            CoverArtwork.jpeg(image, canvas: canvas, title: title, style: style, classroom: true, plateOnly: plate)
+            CoverArtwork.jpeg(image, canvas: canvas, title: title, template: template, style: style, classroom: true, plateOnly: plate)
         }
         guard let picture = render(size), let small = render(thumb), let plate = render(size, plate: true) else { return nil }
-        return FirstFrameCover(sourceTime: time, excludesCaptions: true, base: base, title: title, template: .plain,
+        return FirstFrameCover(sourceTime: time, excludesCaptions: true, base: base, title: title, template: template,
                                picture: picture, thumbnail: small, classroomPlate: plate, titleStyle: style,
                                edgeFilled: true, pictureMatchesPreview: true)
     }

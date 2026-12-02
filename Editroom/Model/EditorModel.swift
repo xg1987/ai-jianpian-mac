@@ -978,6 +978,28 @@ final class EditorModel: ObservableObject {
 
     // MARK: Mutation & undo
 
+    /// Commit the picture settings together with the cached first frame made from this clip.
+    /// A custom image cover has no source time and keeps its own artwork.
+    func setClassroomPicture(_ value: ClassroomPictureSettings, on id: UUID) async -> Bool {
+        commitLive()
+        let original = project
+        guard let i = original.index(of: id), !original.isLocked(original.clips[i].trackID) else { return false }
+        let clip = original.clips[i]
+        let setting: ClassroomPictureSettings? = value == .standard ? nil : value
+        guard setting != clip.classroomPicture else { return true }
+        var edited = original
+        edited.clips[i].classroomPicture = setting
+        if let cover = original.firstFrameCover, cover.classroomPlate != nil,
+           let t = cover.sourceTime, t >= clip.start, t < clip.end {
+            guard let refreshed = await FirstFrameCover.classroom(for: edited, title: cover.title, at: t,
+                      model: self, style: cover.titleStyle ?? .classroomDefault, template: cover.template) else { return false }
+            edited.firstFrameCover = refreshed
+        }
+        guard project == original else { return false }
+        mutate { $0 = edited }
+        return true
+    }
+
     /// One undoable change.
     func mutate(_ body: (inout Project) -> Void) {
         commitLive()

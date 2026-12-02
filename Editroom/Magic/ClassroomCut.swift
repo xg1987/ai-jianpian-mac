@@ -52,6 +52,7 @@ enum ClassroomCut {
                         previous.kind == .video && previous.assetID == clip.assetID &&
                         previous.sourceStart <= clip.sourceStart && previous.sourceStart + previous.sourceLength >= clip.sourceStart + clip.sourceLength - 1/base.fps
                     }
+                    project.clips[index].classroomPicture = reference?.classroomPicture
                     project.clips[index].grade = reference?.grade
                     project.clips[index].hueSaturation = reference?.hueSaturation
                     project.clips[index].levels = reference?.levels
@@ -125,7 +126,7 @@ enum ClassroomCut {
             let reference = base.firstFrameCover?.titleStyle
             let style = reference?.fixedClassroomHeading == true ? reference! : CoverTitleStyle.classroomDefault
             if previous == nil || previous?.title != title || previous?.classroomPlate == nil || previous?.titleStyle != style {
-                if !title.isEmpty, let cover = await FirstFrameCover.classroom(for: clean, title: title, first: first, model: model, style: style) {
+                if !title.isEmpty, let cover = await FirstFrameCover.classroom(for: clean, title: title, at: first.start, model: model, style: style) {
                     project.firstFrameCover = cover
                     if let heading { project.clips.removeAll { $0.id == heading.id } }
                 } else { warnings.append("课堂封面未生成") }
