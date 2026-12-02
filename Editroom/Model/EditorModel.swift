@@ -183,7 +183,10 @@ final class EditorModel: ObservableObject {
     let media = MediaStore()
     let meters = MeterState()
     enum MagicPlacement { case hidden, sidebar, window }
-    @Published var magicPlacement = MagicPlacement.hidden
+    let magicVoice = MagicVoice()
+    @Published var magicPlacement = MagicPlacement.hidden {
+        didSet { if magicPlacement == .hidden { magicVoice.cancel() } }
+    }
     @Published var magicPrompt = ""
     @Published var magicNote: MagicAgent.Note? {
         didSet { magicNoteEdit = lastEdit }
@@ -938,6 +941,7 @@ final class EditorModel: ObservableObject {
 
     /// Sent behind another tab: playback stops and the player lets go of its frames and sound.
     func suspend() {
+        magicVoice.cancel()
         guard !isBackground else { return }
         if isPlaying { pause() }
         commitLive()
@@ -3218,6 +3222,7 @@ final class EditorModel: ObservableObject {
     func load(_ p: Project, url: URL?, offerLocate: Bool = false) {
         // Something's open now: what was open last time isn't reopened over it.
         needsRestore = false
+        magicVoice.cancel(reset: true)
         magicPrompt = ""
         magicNote = nil
         if isPlaying { pause() }

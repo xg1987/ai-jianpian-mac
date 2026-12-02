@@ -39,7 +39,9 @@
 		<true/>
 	</dict>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>在你点击开始录音时，录制配音并加入时间线。</string>
+	<string>在你点击麦克风后，用于语音对话、本机听写或录制配音。</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>将你口述的剪辑要求转为可编辑的文字。</string>
 	<key>SUEnableAutomaticChecks</key>
 	<true/>
 	<key>SUFeedURL</key>

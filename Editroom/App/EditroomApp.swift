@@ -93,6 +93,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        model?.magicVoice.cancel()
         MainActor.assumeIsolated { Workspace.shared.autosaveAll() }
     }
 

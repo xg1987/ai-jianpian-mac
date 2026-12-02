@@ -7,6 +7,7 @@ import SwiftUI
 struct MagicRequestForm: View {
     @ObservedObject var model: EditorModel
     @ObservedObject var ai: MagicAgent
+    @ObservedObject var voice: MagicVoice
     @ObservedObject var connections = AgentConnect.shared
     @ObservedObject var server = MCPServer.shared
 
@@ -23,7 +24,24 @@ struct MagicRequestForm: View {
     private var hasEdit: Bool { model.project.clips.contains { $0.kind != .audio } }
 
     var body: some View {
-        content
+        VStack(alignment: .leading, spacing: 8) {
+            content
+            if let kind = ai.tab.kind, !ai.runnable(kind) || !ai.connected(kind) {
+                HStack {
+                    Text(hasEdit ? "想修改哪里？" : "想剪什么内容？")
+                        .font(EditorTypeface.ui(size: 13, weight: .semibold))
+                    Spacer()
+                    MagicVoiceButton(model: model, voice: voice)
+                }
+                PromptBox(model: model, text: $model.magicPrompt, placeholder: "输入或口述剪辑要求", submit: {})
+            }
+            if !voice.hint.isEmpty {
+                Text(voice.hint)
+                    .font(EditorTypeface.ui(size: 11))
+                    .foregroundStyle(Theme.textDim)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(14)
         .background(Theme.panel)
@@ -89,7 +107,7 @@ struct MagicRequestForm: View {
                     }
                 }
             } else {
-                PromptForm(model: model, ai: ai, kind: kind, request: $model.magicPrompt, hasEdit: hasEdit,
+                PromptForm(model: model, ai: ai, voice: voice, kind: kind, request: $model.magicPrompt, hasEdit: hasEdit,
                            manage: { model.showAgents = true }) { go(kind) }
             }
         } else {
@@ -100,6 +118,7 @@ struct MagicRequestForm: View {
                         .font(EditorTypeface.ui(size: 13, weight: .semibold))
                         .foregroundStyle(Theme.text)
                     Spacer()
+                    MagicVoiceButton(model: model, voice: voice)
                     if LocalBrain.available {
                         HStack(spacing: 5) {
                             IdeasMenu(sections: LocalIdeas.sections(hasEdit: hasEdit)) { idea in
@@ -110,15 +129,15 @@ struct MagicRequestForm: View {
                     }
                 }
                 .padding(.bottom, 8)
-                if LocalBrain.available {
-                    // Apple's on-device model reads the request into settings Local follows.
+                Group {
                     PromptBox(model: model, text: $model.magicPrompt,
                               placeholder: hasEdit
                                 ? "输入想调整的时长、节奏、色调、配乐或画面比例，也可留空自动调整。"
                                 : "描述想要的时长、节奏、色调或配乐，也可留空自动剪辑。",
                               submit: goLocal)
                         .padding(.bottom, 11)
-                } else if let why = LocalBrain.unavailableReason {
+                }
+                if !LocalBrain.available, let why = LocalBrain.unavailableReason {
                     Text(why)
                         .font(EditorTypeface.ui(size: 11))
                         .foregroundStyle(Theme.textFaint)
@@ -140,6 +159,7 @@ struct MagicRequestForm: View {
                     }
                     Spacer()
                     PillButton(title: "开始剪辑", prominent: true, action: goLocal)
+                        .disabled(voice.phase != .idle)
                         // Return in the box sends (it's the box's, so the @ list can use it).
                 }
             }
@@ -171,12 +191,14 @@ struct MagicRequestForm: View {
     }
 
     private func goLocal() {
+        guard voice.phase == .idle else { return }
         let text = request.trimmingCharacters(in: .whitespacesAndNewlines)
         model.addMagicPrompt(text, tab: .local)
         LocalMagic.run(text, model: model)
     }
 
     private func go(_ kind: MagicAgent.Kind) {
+        guard voice.phase == .idle else { return }
         model.addMagicPrompt(request, tab: kind == .claude ? .claude : .chatgpt)
         ai.start(request: request, with: kind, model: model)
     }
@@ -289,6 +311,7 @@ private struct Centered<Buttons: View>: View {
 private struct PromptForm: View {
     @ObservedObject var model: EditorModel
     @ObservedObject var ai: MagicAgent
+    @ObservedObject var voice: MagicVoice
     let kind: MagicAgent.Kind
     @Binding var request: String
     let hasEdit: Bool
@@ -339,6 +362,7 @@ private struct PromptForm: View {
                     .font(EditorTypeface.ui(size: 13, weight: .semibold))
                     .foregroundStyle(Theme.text)
                 Spacer()
+                MagicVoiceButton(model: model, voice: voice)
                 // Ideas fill the box, to send as they are or change first.
                 HStack(spacing: 5) {
                     IdeasMenu(sections: (hasEdit ? [("优化", Self.improve)] : []) + [("创作", Self.make), ("声音", Self.sound)],
@@ -360,6 +384,7 @@ private struct PromptForm: View {
                 }
                 Spacer()
                 PillButton(title: "开始剪辑", prominent: true, action: go)
+                    .disabled(voice.phase != .idle)
                     // Return in the box sends (it's the box's, so the @ list can use it).
             }
         }

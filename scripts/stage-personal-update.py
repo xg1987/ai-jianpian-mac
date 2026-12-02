@@ -84,6 +84,8 @@ with tempfile.TemporaryDirectory(dir=folder) as work:
         ET.SubElement(item, "description").text = "检查更新会连接 GitHub 的私有正式发布渠道。其他 Mac 可联网获取签名安装包，首次使用可在设置中配置只读访问。"
     if version == "0.1.32":
         ET.SubElement(item, "description").text = "智能剪辑在右侧栏中展开，再点可返回工程参数。收起后保留输入、进度和结果，支持独立窗口和原片时间码预览。"
+    if version == "0.1.33":
+        ET.SubElement(item, "description").text = "智能剪辑支持中文实时语音对话和本机语音转文字，口述要求可先修改再执行。"
     ET.SubElement(item, "enclosure", {"url": archive.name, "length": str(archive.stat().st_size),
                   "type": "application/octet-stream", f"{{{namespace}}}edSignature": signature})
     feed = work / "appcast.xml"

@@ -7,6 +7,12 @@ struct MagicPanel: View {
     @ObservedObject private var ai = MagicAgent.shared
     @ObservedObject private var state = MagicState.shared
 
+    @ObservedObject private var voice: MagicVoice
+    init(model: EditorModel) {
+        self.model = model
+        self.voice = model.magicVoice
+    }
+
     @State private var composerHeight: CGFloat = 236
 
     private var working: Bool { ai.running || state.busy || state.stage != nil }
@@ -43,6 +49,7 @@ struct MagicPanel: View {
                 .padding(.horizontal, 14)
                 .padding(.vertical, 8)
                 .disabled(working)
+                .onChange(of: ai.tab) { _, _ in voice.cancel() }
             Hairline()
             if working {
                 HStack(spacing: 8) {
@@ -60,6 +67,15 @@ struct MagicPanel: View {
                 VStack(spacing: 0) {
                     ScrollViewReader { scroll in
                         ScrollView {
+                            if !voice.reply.isEmpty {
+                                VStack(alignment: .leading, spacing: 6) {
+                                    Label("语音回复", systemImage: "waveform")
+                                        .font(EditorTypeface.ui(size: 11)).foregroundStyle(Theme.textDim)
+                                    Text(voice.reply).font(EditorTypeface.ui(size: 12.5))
+                                        .foregroundStyle(Theme.text).textSelection(.enabled)
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading).padding(14)
+                            }
                             if let note = model.magicNote {
                                 MagicNoteView(note: note, model: model) { model.magicNote = nil }
                                     .id(note.id)
@@ -72,7 +88,7 @@ struct MagicPanel: View {
                     }
                     Hairline()
                     ScrollView {
-                        MagicRequestForm(model: model, ai: ai)
+                        MagicRequestForm(model: model, ai: ai, voice: voice)
                             .disabled(working)
                             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: {
                                 composerHeight = $0
