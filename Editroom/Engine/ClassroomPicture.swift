@@ -2,6 +2,8 @@ import CoreImage
 
 struct ClassroomBeautySettings: Codable, Hashable {
     var denoise = 35.0
+    var smoothing: Double?
+    var brightening: Double?
     var evenness = 30.0
 }
 

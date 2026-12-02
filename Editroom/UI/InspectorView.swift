@@ -1426,8 +1426,6 @@ private struct ClassroomPictureInspector: View {
         InspectorSection("课堂画面", marked: settings != .standard) {
             VStack(alignment: .leading, spacing: 7) {
                 row("中间调亮度 (%)", \.midtonePercent, 0...100, 1)
-                    .help("输入亮度为 50% 时的输出亮度")
-                Text("0–100%，50% 为中性").foregroundStyle(Theme.textDim)
                 row("红色偏色校正", \.redCorrection, 0...1, 2)
                 row("蓝色偏色校正", \.blueCorrection, 0...1, 2)
                 row("锐化强度", \.sharpness, 0...2, 2)
@@ -1435,10 +1433,16 @@ private struct ClassroomPictureInspector: View {
                     apply { $0.beauty = enabled ? ClassroomBeautySettings() : nil }
                 }))
                 if let beauty = settings.beauty {
-                    ClassroomNumberField(label: "面部降噪 (%)", value: beauty.denoise, baseline: 35, range: 0...100, digits: 0) { n in
+                    ClassroomNumberField(label: "面部提亮 (%)", value: beauty.brightening ?? 0, baseline: 0, range: 0...100, digits: 0, liveInput: true) { n in
+                        apply { $0.beauty?.brightening = n == 0 ? nil : n }
+                    }
+                    ClassroomNumberField(label: "面部降噪 (%)", value: beauty.denoise, baseline: 35, range: 0...100, digits: 0, liveInput: true) { n in
                         apply { $0.beauty?.denoise = n }
                     }
-                    ClassroomNumberField(label: "肤色均匀 (%)", value: beauty.evenness, baseline: 30, range: 0...100, digits: 0) { n in
+                    ClassroomNumberField(label: "面部磨皮 (%)", value: beauty.smoothing ?? 0, baseline: 0, range: 0...100, digits: 0, liveInput: true) { n in
+                        apply { $0.beauty?.smoothing = n == 0 ? nil : n }
+                    }
+                    ClassroomNumberField(label: "肤色均匀 (%)", value: beauty.evenness, baseline: 30, range: 0...100, digits: 0, liveInput: true) { n in
                         apply { $0.beauty?.evenness = n }
                     }
                 }

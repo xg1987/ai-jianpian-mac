@@ -5,7 +5,7 @@ import Vision
 enum ClassroomBeauty {
     static func apply(_ image: CIImage, options: ClassroomBeautySettings, target: CGPoint?, context: CIContext) -> CIImage {
         let extent = image.extent
-        guard options.denoise > 0 || options.evenness > 0, extent.width >= 24, extent.height >= 24 else { return image }
+        guard options.denoise > 0 || options.evenness > 0 || (options.smoothing ?? 0) > 0 || (options.brightening ?? 0) > 0, extent.width >= 24, extent.height >= 24 else { return image }
         let scale = min(1, 512 / max(extent.width, extent.height))
         let small = image.transformed(by: CGAffineTransform(translationX: -extent.minX, y: -extent.minY))
             .transformed(by: CGAffineTransform(scaleX: scale, y: scale))
@@ -32,13 +32,31 @@ enum ClassroomBeauty {
             .applyingGaussianBlur(sigma: max(0.6, box.width * 0.012))
         var skin = image
         if options.denoise > 0 {
-            let soft = image.clampedToExtent().applyingFilter("CINoiseReduction", parameters: ["inputNoiseLevel": 0.045, "inputSharpness": 0.35])
-            skin = mix(soft, image, amount: options.denoise)
+            let clean = image.clampedToExtent().applyingFilter("CINoiseReduction", parameters: ["inputNoiseLevel": 0.075, "inputSharpness": 0.12])
+            let despotted = clean.clampedToExtent().applyingFilter("CIMedianFilter")
+            skin = mix(despotted, image, amount: options.denoise)
+        }
+        if let smoothing = options.smoothing, smoothing > 0 {
+            // A separate texture control, masked away from the eyes, eyebrows and mouth below.
+            let smooth = skin.clampedToExtent().applyingGaussianBlur(sigma: max(1, box.width * 0.033))
+            skin = mix(smooth, skin, amount: smoothing)
         }
         if options.evenness > 0 {
-            let color = skin.clampedToExtent().applyingGaussianBlur(sigma: max(1, box.width * 0.045))
-                .applyingFilter("CIColorBlendMode", parameters: [kCIInputBackgroundImageKey: skin])
-            skin = mix(color, skin, amount: options.evenness)
+            // Average only skin samples. Hair, lips and the stage backdrop must not tint the cheeks.
+            let isolated = skin.applyingFilter("CIBlendWithMask", parameters: [
+                kCIInputBackgroundImageKey: CIImage.empty(), kCIInputMaskImageKey: mask
+            ]).cropped(to: box)
+            let average = isolated.applyingGaussianBlur(sigma: max(2, box.width * 0.16))
+                .applyingFilter("CIColorMatrix", parameters: ["inputAVector": CIVector(x: 0, y: 0, z: 0, w: 0),
+                                                             "inputBiasVector": CIVector(x: 0, y: 0, z: 0, w: 1)])
+            let chroma = average.applyingFilter("CIColorBlendMode", parameters: [kCIInputBackgroundImageKey: skin])
+            // Reduce local blotch contrast while keeping most of the original facial shading.
+            let balanced = mix(average, chroma, amount: 42)
+            skin = mix(balanced, skin, amount: options.evenness)
+        }
+        if let brightening = options.brightening, brightening > 0 {
+            // Lift midtones continuously from neutral while anchoring black and white.
+            skin = skin.applyingFilter("CIGammaAdjust", parameters: ["inputPower": 1 - 0.42 * min(1, brightening / 100)])
         }
         return skin.applyingFilter("CIBlendWithMask", parameters: [kCIInputBackgroundImageKey: image, kCIInputMaskImageKey: mask]).cropped(to: extent)
     }

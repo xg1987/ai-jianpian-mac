@@ -91,6 +91,8 @@ with tempfile.TemporaryDirectory(dir=folder) as work:
     if version == "0.1.36":
         ET.SubElement(item, "description").text = "智能剪辑沿用课堂人物调色、固定封面和已保存的字幕字体，自动铺配乐与提示音。片头保留发音前的自然间隙，播放器会预读原声再起播。"
 
+    if version == "0.1.39":
+        ET.SubElement(item, "description").text = "课堂美颜支持分别调节面部提亮、降噪、磨皮和肤色均匀，输入后自动预览。精简中间调亮度说明。"
     if version == "0.1.38":
         ET.SubElement(item, "description").text = "课堂片段支持可选的人脸降噪和匀肤，中间调亮度可在 0–100% 之间输入并预览。"
     if version == "0.1.37":
