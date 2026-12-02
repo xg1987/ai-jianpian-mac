@@ -922,6 +922,12 @@ final class EditorModel: ObservableObject {
         if needsRestore, let last = lastSession, last != "untitled" { return URL(fileURLWithPath: last).deletingPathExtension().lastPathComponent }
         return fileURL?.deletingPathExtension().lastPathComponent ?? "Untitled"
     }
+    /// The title printed on the cover, on one line for the project tab.
+    var tabDisplayTitle: String {
+        let words = project.firstFrameCover?.title.split(whereSeparator: { $0.isWhitespace }) ?? []
+        return words.isEmpty ? title : words.joined(separator: " ")
+    }
+
     /// For its tab: unsaved changes, including ones waiting in a tab not reopened yet.
     var showsUnsaved: Bool {
         guard needsRestore, let last = lastSession else { return isDirty }

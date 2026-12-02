@@ -21,7 +21,7 @@ struct TabStrip: View {
                 if !hidden.isEmpty {
                     MoreTabsButton(hidden: hidden) { workspace.select($0) }
                 }
-                TabRow(minTab: Self.minTab, spacing: Self.spacing) {
+                TabRow(maxTab: tabs.count == 1 ? .infinity : 360, minTab: Self.minTab, spacing: Self.spacing) {
                     ForEach(shown, id: \.slot) { model in
                         TabItem(model: model, active: model === workspace.active, single: tabs.count == 1,
                                 select: { workspace.select(model) },
@@ -61,7 +61,7 @@ private struct MoreTabsButton: View {
         Button {
             let menu = NSMenu()
             for model in hidden {
-                let item = NSMenuItem(title: model.title + (model.showsUnsaved ? " •" : ""), action: #selector(MenuAction.run), keyEquivalent: "")
+                let item = NSMenuItem(title: model.tabDisplayTitle + (model.showsUnsaved ? " •" : ""), action: #selector(MenuAction.run), keyEquivalent: "")
                 let action = MenuAction { pick(model) }
                 item.target = action
                 item.representedObject = action
@@ -98,7 +98,7 @@ private final class MenuAction: NSObject {
 /// Lays tabs out from the left, each as wide as it would like up to a limit, with the last view (+) after them.
 /// Short of room, the widest give way first, down to an equal share each.
 private struct TabRow: Layout {
-    var maxTab: CGFloat = 190
+    var maxTab: CGFloat
     var minTab: CGFloat
     var spacing: CGFloat
 
@@ -150,7 +150,7 @@ private struct TabItem: View {
         let closable = !single || !model.isBlank
         let showsClose = closable && (single ? hovering : active || hovering)
         HStack(spacing: 6) {
-            Text(model.title)
+            Text(verbatim: model.tabDisplayTitle)
                 .font(EditorTypeface.ui(size: 12.5, weight: .medium))
                 .foregroundStyle(active && !single ? Theme.text : Theme.textDim)
                 .lineLimit(1)
@@ -172,7 +172,7 @@ private struct TabItem: View {
         .contentShape(Capsule())
         .onTapGesture(perform: select)
         .onHover { hovering = $0 }
-        .help(model.openPath ?? model.title)
+        .help([model.tabDisplayTitle, model.openPath].compactMap { $0 }.joined(separator: "\n"))
         .contextMenu {
             Button("Close Tab", action: close)
             if let closeOthers { Button("Close Other Tabs", action: closeOthers) }
