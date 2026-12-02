@@ -27,7 +27,7 @@
 
 /* Begin PBXFileReference section */
 		CA0000000000000000000101 /* ffmpeg */ = {isa = PBXFileReference; lastKnownFileType = "compiled.mach-o.executable"; path = Vendor/ffmpeg/ffmpeg; sourceTree = SOURCE_ROOT; };
-		CA0000000000000000000001 /* Editroom.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = "AI剪片 Mac.app"; sourceTree = BUILT_PRODUCTS_DIR; };
+		CA0000000000000000000001 /* Editroom.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = "一宸国学文化.app"; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
@@ -230,24 +230,24 @@
 				CODE_SIGN_IDENTITY = "-";
 				PROVISIONING_PROFILE_SPECIFIER = "";
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 42;
+				CURRENT_PROJECT_VERSION = 44;
 				DEVELOPMENT_TEAM = "";
 				ENABLE_APP_SANDBOX = NO;
 				ENABLE_HARDENED_RUNTIME = YES;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Info.plist;
-				INFOPLIST_KEY_CFBundleDisplayName = "AI剪片 Mac";
+				INFOPLIST_KEY_CFBundleDisplayName = "一宸国学文化";
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.video";
 				INFOPLIST_KEY_NSHumanReadableCopyright = "";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 0.1.39;
+				MARKETING_VERSION = 0.1.40;
 				PRODUCT_BUNDLE_IDENTIFIER = cn.yishangyuan.aijianpian.mac;
 				PRODUCT_MODULE_NAME = Editroom;
-				PRODUCT_NAME = "AI剪片 Mac";
+				PRODUCT_NAME = "一宸国学文化";
 				EXECUTABLE_NAME = Editroom;
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				SWIFT_VERSION = 5.0;
@@ -263,24 +263,24 @@
 				CODE_SIGN_IDENTITY = "-";
 				PROVISIONING_PROFILE_SPECIFIER = "";
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 42;
+				CURRENT_PROJECT_VERSION = 44;
 				DEVELOPMENT_TEAM = "";
 				ENABLE_APP_SANDBOX = NO;
 				ENABLE_HARDENED_RUNTIME = YES;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Info.plist;
-				INFOPLIST_KEY_CFBundleDisplayName = "AI剪片 Mac";
+				INFOPLIST_KEY_CFBundleDisplayName = "一宸国学文化";
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.video";
 				INFOPLIST_KEY_NSHumanReadableCopyright = "";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 0.1.39;
+				MARKETING_VERSION = 0.1.40;
 				PRODUCT_BUNDLE_IDENTIFIER = cn.yishangyuan.aijianpian.mac;
 				PRODUCT_MODULE_NAME = Editroom;
-				PRODUCT_NAME = "AI剪片 Mac";
+				PRODUCT_NAME = "一宸国学文化";
 				EXECUTABLE_NAME = Editroom;
 				SWIFT_EMIT_LOC_STRINGS = YES;
 				SWIFT_VERSION = 5.0;

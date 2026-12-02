@@ -239,7 +239,7 @@ enum MCPHandler {
             return ok([
                 "protocolVersion": versions.contains(asked) ? asked : versions[0],
                 "capabilities": ["tools": ["listChanged": false]],
-                "serverInfo": ["name": "editroom", "title": "AI剪片 Mac", "version": Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "Development"],
+                "serverInfo": ["name": "editroom", "title": EditorBrand.name, "version": Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "Development"],
                 "instructions": MCPTools.instructions,
             ])
         case "ping":

@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-app="build/AI剪片 Mac.app"
+app="build/一宸国学文化.app"
 contents="$app/Contents"
 resources="$contents/Resources"
 mkdir -p "$contents/MacOS" "$resources" build/AppIcon.iconset
@@ -48,8 +48,8 @@ def project_setting(name):
     if len(values) != 1:
         raise ValueError(f'工程版本不一致 {name}')
     return values.pop()
-info.update(CFBundleIdentifier='cn.yishangyuan.aijianpian.mac',CFBundleName='AI剪片 Mac',
-            CFBundleDisplayName='AI剪片 Mac',CFBundleExecutable='Editroom',CFBundleIconFile='AppIcon',
+info.update(CFBundleIdentifier='cn.yishangyuan.aijianpian.mac',CFBundleName='一宸国学文化',
+            CFBundleDisplayName='一宸国学文化',CFBundleExecutable='Editroom',CFBundleIconFile='AppIcon',
             CFBundleShortVersionString=project_setting('MARKETING_VERSION'),CFBundleVersion=project_setting('CURRENT_PROJECT_VERSION'),LSMinimumSystemVersion='14.0',
             CFBundlePackageType='APPL',CFBundleDevelopmentRegion='zh-Hans',CFBundleLocalizations=['zh-Hans'],NSHighResolutionCapable=True,
             LSApplicationCategoryType='public.app-category.video')

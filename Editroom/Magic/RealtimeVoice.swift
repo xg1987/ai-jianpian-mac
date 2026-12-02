@@ -22,7 +22,7 @@ final class RealtimeVoice: NSObject, WKScriptMessageHandler {
     private var inputTask: Task<Void, Never>?
     private var stopped = false
     private var offer = ""
-    private let staging = FileManager.default.temporaryDirectory.appendingPathComponent("AI剪片语音-" + UUID().uuidString)
+    private let staging = FileManager.default.temporaryDirectory.appendingPathComponent("一宸国学文化语音-" + UUID().uuidString)
     // A media file can replace microphone input for a UI test, without recording the room.
     let testAudio: URL?
     init(cli: URL, testAudio: URL?, notify: @escaping (Event) -> Void) {

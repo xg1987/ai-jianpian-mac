@@ -691,7 +691,7 @@ private struct OwnAgentRow: View {
     @State private var copied = false
 
     private var prompt: String {
-        let launcher = Bundle.main.executablePath ?? "/Applications/AI剪片 Mac.app/Contents/MacOS/Editroom"
+        let launcher = Bundle.main.executablePath ?? "/Applications/一宸国学文化.app/Contents/MacOS/Editroom"
         return """
         Connect to Editroom, the video editor on my Mac, and edit only through its MCP tools (never screenshots or clicks). \
         Its MCP server runs as the command "\(launcher)" with the argument --mcp (stdio; it opens Editroom when needed), \
@@ -855,7 +855,7 @@ private struct UpdateSettings: View {
     private var build: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "—" }
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            PageTitle("AI剪片 Mac")
+            PageTitle(EditorBrand.name)
             Card(title: "本机版本") {
                 Row(name: "软件版本", value: "\(version) (\(build))")
                 Row(name: "基于", value: "Editroom 1.2.2 · MIT")

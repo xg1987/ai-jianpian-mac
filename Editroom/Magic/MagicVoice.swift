@@ -56,7 +56,7 @@ final class MagicVoice: ObservableObject {
         Task {
             let allowed = fixture != nil ? true : await AVCaptureDevice.requestAccess(for: .audio)
             guard token == id else { return }
-            guard allowed else { cancel(); hint = "请在系统设置的“隐私与安全性 → 麦克风”中允许 AI 剪片使用麦克风。"; return }
+            guard allowed else { cancel(); hint = "请在系统设置的“隐私与安全性 → 麦克风”中允许「一宸国学文化」使用麦克风。"; return }
             if preferLive, let cli = AgentConnect.shared.codexCLI {
                 phase = .connecting
                 hint = "连接后即可开始说话"

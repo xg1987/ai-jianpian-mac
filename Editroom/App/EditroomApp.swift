@@ -166,6 +166,10 @@ enum MenuCleanup {
 }
 
 /// Editroom › About Editroom: the standard panel, with one quiet line of credits under the version.
+enum EditorBrand {
+    static var name: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "一宸国学文化" }
+}
+
 enum AboutPanel {
     @MainActor static func show() {
         let style = NSMutableParagraphStyle()
@@ -186,7 +190,7 @@ enum AboutPanel {
         add("FFmpeg", link: "https://ffmpeg.org")
         add(", licensed under the ")
         add("LGPL 2.1", link: "https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html")
-        NSApp.orderFrontStandardAboutPanel(options: [.credits: credits])
+        NSApp.orderFrontStandardAboutPanel(options: [.applicationName: EditorBrand.name, .credits: credits])
         NSApp.activate()
         // Links in the text's own colour (white in Dark, black in Light), underlined, not the system blue.
         func textViews(_ view: NSView) -> [NSTextView] { view.subviews.flatMap { ($0 as? NSTextView).map { [$0] } ?? textViews($0) } }
@@ -216,7 +220,7 @@ struct EditroomApp: App {
     }
 
     var body: some Scene {
-        Window("AI剪片 Mac", id: "main") {
+        Window(Text(verbatim: EditorBrand.name), id: "main") {
             WindowRoot(workspace: workspace)
                 .frame(minWidth: 1080, minHeight: 680)
         }
@@ -224,7 +228,7 @@ struct EditroomApp: App {
         .windowToolbarStyle(.unified(showsTitle: false))
         .commands {
             CommandGroup(replacing: .appInfo) {
-                Button("关于 AI剪片 Mac") { AboutPanel.show() }
+                Button("关于 " + EditorBrand.name) { AboutPanel.show() }
                 Button("检查更新…") { Updates.shared.check() }
             }
             CommandGroup(replacing: .newItem) {

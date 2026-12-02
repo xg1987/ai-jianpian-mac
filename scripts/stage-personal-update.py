@@ -9,7 +9,7 @@ import tempfile
 import xml.etree.ElementTree as ET
 
 root = Path(__file__).resolve().parents[1]
-app = root / "build/AI剪片 Mac.app"
+app = root / "build/一宸国学文化.app"
 info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
 account = info["CFBundleIdentifier"]
 build = info["CFBundleVersion"]
@@ -39,9 +39,9 @@ with tempfile.TemporaryDirectory(dir=folder) as work:
     subprocess.run([tools / "sign_update", "--account", account, "--verify", archive, signature], check=True)
     rss = ET.Element("rss", version="2.0")
     channel = ET.SubElement(rss, "channel")
-    ET.SubElement(channel, "title").text = "AI剪片 Mac"
+    ET.SubElement(channel, "title").text = "一宸国学文化"
     item = ET.SubElement(channel, "item")
-    ET.SubElement(item, "title").text = f"AI剪片 Mac {version}"
+    ET.SubElement(item, "title").text = f"一宸国学文化 {version}"
     if version == "0.1.8":
         ET.SubElement(item, "description").text = "新增智能去水词，可剪掉带时间标记的中文犹豫音。字幕支持课堂常见错字纠正和中文分词断句。两项均在剪辑菜单。"
     if version == "0.1.9":
@@ -91,6 +91,8 @@ with tempfile.TemporaryDirectory(dir=folder) as work:
     if version == "0.1.36":
         ET.SubElement(item, "description").text = "智能剪辑沿用课堂人物调色、固定封面和已保存的字幕字体，自动铺配乐与提示音。片头保留发音前的自然间隙，播放器会预读原声再起播。"
 
+    if version == "0.1.40":
+        ET.SubElement(item, "description").text = "应用显示名称更新为「一宸国学文化」。"
     if version == "0.1.39":
         ET.SubElement(item, "description").text = "课堂美颜支持分别调节面部提亮、降噪、磨皮和肤色均匀，输入后自动预览。精简中间调亮度说明。"
     if version == "0.1.38":

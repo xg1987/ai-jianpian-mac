@@ -190,7 +190,7 @@ final class AgentConnect: ObservableObject {
     /// A small script that starts Editroom's connection program, finding Editroom even if it has moved.
     /// `from` tells Editroom which app is calling (so a disconnected one can be turned away).
     static func launcherScript(from: String = "") -> String {
-        let binary = Bundle.main.executableURL?.path ?? "/Applications/AI剪片 Mac.app/Contents/MacOS/Editroom"
+        let binary = Bundle.main.executableURL?.path ?? "/Applications/一宸国学文化.app/Contents/MacOS/Editroom"
         return """
         #!/bin/sh
         # Starts Editroom's connection for AI apps (Claude, ChatGPT's Codex).
@@ -199,7 +199,7 @@ final class AgentConnect: ObservableObject {
           found=$(/usr/bin/mdfind 'kMDItemCFBundleIdentifier == "\(editroomBundleID)"' | /usr/bin/head -n 1)
           [ -n "$found" ] && app="$found/Contents/MacOS/Editroom"
         fi
-        [ -x "$app" ] || app="/Applications/AI剪片 Mac.app/Contents/MacOS/Editroom"
+        [ -x "$app" ] || app="/Applications/一宸国学文化.app/Contents/MacOS/Editroom"
         exec "$app" --mcp\(from.isEmpty ? "" : " --from \(from)")
 
         """
@@ -288,7 +288,7 @@ final class AgentConnect: ObservableObject {
         var manifest: [String: Any] = [
             "manifest_version": "0.3",
             "name": "ai_jianpian_mac",
-            "display_name": "AI剪片 Mac",
+            "display_name": EditorBrand.name,
             "version": Self.semver(version),
             "description": "Edit your videos in Editroom: cut, trim, arrange, grade, add titles and music.",
             "long_description": "Lets Claude edit in Editroom, the video editor on your Mac. Claude gets its own cursor in Editroom, so you can watch every edit, and each one can be undone. Editroom opens by itself when Claude needs it.",
