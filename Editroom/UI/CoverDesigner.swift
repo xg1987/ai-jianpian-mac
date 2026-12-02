@@ -120,11 +120,12 @@ struct CoverTitleStyle: Codable, Equatable {
 private struct CoverLettering {
     let text: NSAttributedString
     let rightLeaning: Bool
+    let widthScale: CGFloat
     let box: CGRect  // top-left coordinates shared by hit testing and rendering
 
-    private static func classroomLines(_ title: String, face: NSFont, maxWidth: CGFloat) -> (String, NSFont) {
+    private static func classroomLines(_ title: String, face: NSFont, maxWidth: CGFloat) -> (String, CGFloat) {
         let parts = title.split(whereSeparator: { $0.isNewline }).map(String.init)
-        guard let first = parts.first else { return ("", face) }
+        guard let first = parts.first else { return ("", 1) }
         func width(_ line: String) -> CGFloat { (line as NSString).size(withAttributes: [.font: face]).width }
         var lines = [first]
         if parts.count > 1 {
@@ -139,7 +140,7 @@ private struct CoverLettering {
         }
         let widest = lines.map(width).max() ?? 0
         let scale = min(1, maxWidth / max(1, widest))
-        return (lines.joined(separator: "\n"), NSFontManager.shared.convert(face, toSize: face.pointSize * scale))
+        return (lines.joined(separator: "\n"), scale)
     }
 
     init(_ title: String, style: CoverTitleStyle, template: CoverTemplate, canvas: CGSize, classroom: Bool = false) {
@@ -153,14 +154,17 @@ private struct CoverLettering {
         paragraph.lineBreakMode = .byWordWrapping
         var face = TextRenderer.font(font, size: unit * style.size / 1080)
         var displayTitle = title
+        var fit: CGFloat = 1
         if classroom {
             if style.fontName.isEmpty { face = EditorTypeface.font(ofSize: face.pointSize, weight: .black) }
-            (displayTitle, face) = Self.classroomLines(title, face: face, maxWidth: canvas.width * 0.88 - 2)
+            (displayTitle, fit) = Self.classroomLines(title, face: face, maxWidth: canvas.width * 0.88 - 2)
+            if !rightLeaning { face = NSFontManager.shared.convert(face, toSize: face.pointSize * fit) }
             paragraph.lineBreakMode = .byClipping
             paragraph.minimumLineHeight = face.pointSize * 1.03
             paragraph.maximumLineHeight = paragraph.minimumLineHeight
             if rightLeaning { paragraph.paragraphSpacing = 16 * face.pointSize / CoverTitleStyle.classroomDefault.size }
         }
+        widthScale = classroom && rightLeaning ? fit : 1
         var attributes: [NSAttributedString.Key: Any] = [
             .font: face,
             .foregroundColor: style.color.nsColor, .paragraphStyle: paragraph
@@ -178,9 +182,9 @@ private struct CoverLettering {
         }
         text = NSAttributedString(string: displayTitle, attributes: attributes)
         let limit = CGSize(width: canvas.width * 0.88, height: canvas.height * 0.90)
-        let measured = text.boundingRect(with: limit, options: [.usesLineFragmentOrigin, .usesFontLeading])
+        let measured = text.boundingRect(with: CGSize(width: limit.width / widthScale, height: limit.height), options: [.usesLineFragmentOrigin, .usesFontLeading])
         let outlineMargin = style.palette == nil ? 0 : unit * style.size / 1080 * 0.19
-        let w = min(limit.width, ceil(measured.width) + 1), h = min(limit.height, ceil(measured.height) + 1)
+        let w = min(limit.width, ceil(measured.width * widthScale) + 1), h = min(limit.height, ceil(measured.height) + 1)
         if classroom && rightLeaning {
             // Keep the last line at the approved edge of the gold band at every render size.
             let bottom = canvas.height * (486.0 / 1920.0)
@@ -196,7 +200,7 @@ private struct CoverLettering {
 
 extension FirstFrameCover {
     /// The smart editor samples the same composed frame and paper aperture as the cover designer.
-    @MainActor static func classroom(for project: Project, title: String, first: Clip, model: EditorModel) async -> FirstFrameCover? {
+    @MainActor static func classroom(for project: Project, title: String, first: Clip, model: EditorModel, style: CoverTitleStyle = .classroomDefault) async -> FirstFrameCover? {
         var clean = project
         clean.firstFrameCover = nil
         clean.savedCaptionTracks = nil
@@ -209,11 +213,11 @@ extension FirstFrameCover {
         let ratio = 96 / max(size.width, size.height)
         let thumb = CGSize(width: max(1,(size.width*ratio).rounded()), height: max(1,(size.height*ratio).rounded()))
         func render(_ canvas: CGSize, plate: Bool = false) -> Data? {
-            CoverArtwork.jpeg(image, canvas: canvas, title: title, style: .classroomDefault, classroom: true, plateOnly: plate)
+            CoverArtwork.jpeg(image, canvas: canvas, title: title, style: style, classroom: true, plateOnly: plate)
         }
         guard let picture = render(size), let small = render(thumb), let plate = render(size, plate: true) else { return nil }
         return FirstFrameCover(sourceTime: time, excludesCaptions: true, base: base, title: title, template: .plain,
-                               picture: picture, thumbnail: small, classroomPlate: plate, titleStyle: .classroomDefault,
+                               picture: picture, thumbnail: small, classroomPlate: plate, titleStyle: style,
                                edgeFilled: true, pictureMatchesPreview: true)
     }
 }
@@ -290,6 +294,13 @@ private enum CoverArtwork {
 
     private static func draw(_ layout: CoverLettering, in box: CGRect, palette: CoverPalette?, context: NSGraphicsContext) {
         let options: NSString.DrawingOptions = [.usesLineFragmentOrigin, .usesFontLeading]
+        // Keep the approved point size, baseline and line spacing even when an exact
+        // user-supplied title is too wide. Generated titles normally fit at full width.
+        context.cgContext.saveGState()
+        defer { context.cgContext.restoreGState() }
+        context.cgContext.translateBy(x: box.minX, y: box.minY)
+        context.cgContext.scaleBy(x: layout.widthScale, y: 1)
+        let box = CGRect(x: 0, y: 0, width: box.width / layout.widthScale, height: box.height)
         if let palette, layout.text.length > 0 {
             let text = NSMutableAttributedString(attributedString: layout.text)
             let range = NSRange(location: 0, length: text.length)

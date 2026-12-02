@@ -222,8 +222,8 @@ enum MediaAnalyzer {
         return result
     }
 
-    /// The whole file as one channel of floats at `rate`.
-    static func readMono(_ url: URL, rate: Double) async -> [Float]? {
+    /// Read one channel at the requested rate, optionally restricted to a source interval.
+    static func readMono(_ url: URL, rate: Double, range: CMTimeRange? = nil) async -> [Float]? {
         let asset = AVURLAsset(url: url)
         guard let track = try? await asset.loadTracks(withMediaType: .audio).first,
               let reader = try? AVAssetReader(asset: asset) else { return nil }
@@ -236,6 +236,7 @@ enum MediaAnalyzer {
             AVSampleRateKey: rate,
             AVNumberOfChannelsKey: 1,
         ])
+        if let range { reader.timeRange = range }
         reader.add(out)
         guard reader.startReading() else { return nil }
         // Decoded off the shared task threads, and given up if the file stops giving sound.

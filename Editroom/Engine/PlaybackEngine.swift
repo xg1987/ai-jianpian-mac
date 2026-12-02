@@ -54,7 +54,8 @@ final class PlaybackEngine {
         if let clock = audio.clock { p.sourceClock = clock }
     }
 
-    var isPlaying: Bool { player.rate != 0 }
+    private var pendingStart: UUID?
+    var isPlaying: Bool { player.rate != 0 || pendingStart != nil || afterSeek == .playTogether }
     /// A seek is still on its way (testing).
     var seekInFlight: Bool { isSeeking }
 
@@ -121,6 +122,8 @@ final class PlaybackEngine {
         guard total > 0 else {
             abandonHandoff()
             audio.stop()
+            pendingStart = nil
+            afterSeek = .none
             player.replaceCurrentItem(with: nil)
             videoOutput = nil
             dropSpare()
@@ -146,9 +149,11 @@ final class PlaybackEngine {
 
         // The picture, silent.
         guard let built = CompositionBuilder.build(project: project, media: media,
-                                                   renderSize: CompositionBuilder.previewSize(for: project), includeAudio: false, keepAllTracks: true) else {
+                                                   renderSize: CompositionBuilder.previewSize(for: project), includeAudio: false, keepAllTracks: true, upscale: project.classroomBackground == true) else {
             abandonHandoff()
             audio.stop()
+            pendingStart = nil
+            afterSeek = .none
             player.replaceCurrentItem(with: nil)
             videoOutput = nil
             dropSpare()
@@ -311,7 +316,10 @@ final class PlaybackEngine {
 
     /// The new edit becomes the player's at once, at `time` (a seek, so a moment's pause while playing).
     private func install(_ item: AVPlayerItem, output: AVPlayerItemVideoOutput, signature: Int, at time: Double) {
+        let starting = pendingStart != nil || afterSeek == .playTogether
         let wasPlaying = isPlaying
+        pendingStart = nil
+        if starting { audio.stop() }
         retire()
         dropSpare()
         player.replaceCurrentItem(with: item)
@@ -319,7 +327,9 @@ final class PlaybackEngine {
         self.signature = signature
         isSeeking = false
         movePicture(to: time)
-        if wasPlaying {
+        if starting {
+            afterSeek = .playTogether
+        } else if wasPlaying {
             player.playImmediately(atRate: 1)
             // The sound plays on regardless; the picture finds its place in it once the seek lands.
             afterSeek = .pictureToSound
@@ -332,23 +342,27 @@ final class PlaybackEngine {
         guard player.currentItem != nil else { return }
         endScrubFrames()
         if isSeeking {
-            // Wherever the seek lands, the sound joins it there.
-            player.playImmediately(atRate: 1)
-            afterSeek = .startSound
+            afterSeek = .playTogether
             return
         }
+        guard let item = player.currentItem else { return }
         let raw = player.currentTime().seconds
         let t = raw.isFinite ? max(0, raw) : currentTime
-        // Far enough ahead for audio queueing and the output's own delay (Bluetooth headphones), so the first sound isn't late.
-        let host = CMTimeAdd(CMClockGetTime(CMClockGetHostTimeClock()), CMTime(seconds: 0.035 + audio.outputLatency, preferredTimescale: 1_000_000_000))
+        let token = UUID()
+        pendingStart = token
         audio.setLoop(loopSpan)
-        audio.start(at: t, host: host)
-        // Passing `.invalid` when the decoder is already parked at `t` avoids an internal re-seek/preroll on large long-GOP files.
-        let parked = raw.isFinite && abs(raw - targetTime) <= 1.2 / max(fps, 1)
-        player.setRate(1, time: parked ? .invalid : CompositionBuilder.time(t), atHostTime: host)
+        audio.start(at: t) { [weak self, weak item] host in
+            Task { @MainActor in
+                guard let self, self.pendingStart == token, let item, self.player.currentItem === item else { return }
+                self.pendingStart = nil
+                let parked = raw.isFinite && abs(raw - self.targetTime) <= 1.2 / max(self.fps, 1)
+                self.player.setRate(1, time: parked ? .invalid : CompositionBuilder.time(t), atHostTime: host)
+            }
+        }
     }
 
     func pause() {
+        pendingStart = nil
         player.pause()
         // Where it stopped is where the picture belongs now (frames from elsewhere are kept off; see `take`).
         if !isSeeking { targetTime = clamp(currentTime) }
@@ -367,7 +381,7 @@ final class PlaybackEngine {
 
     /// What's done once a seek made while playing lands: the sound starts again where the picture lands
     /// (a jump), or the picture is put in step with the sound, which plays on (an edit put in place).
-    private enum AfterSeek { case none, startSound, pictureToSound }
+    private enum AfterSeek { case none, playTogether, startSound, pictureToSound }
     private var afterSeek = AfterSeek.none
 
     /// The picture is put in step with the sound as it plays: the sound leads, since a picture moving
@@ -395,7 +409,7 @@ final class PlaybackEngine {
     private var lastSyncCheck = 0.0
     private func checkSoundSync() {
         let now = CACurrentMediaTime()
-        guard isPlaying, !isSeeking, swapAt == nil, now - lastSyncCheck > 0.5 else { return }
+        guard pendingStart == nil, isPlaying, !isSeeking, swapAt == nil, now - lastSyncCheck > 0.5 else { return }
         lastSyncCheck = now
         let host = CMClockGetTime(CMClockGetHostTimeClock())
         guard let heard = audio.timelineTime(atHost: host), let timebase = player.currentItem?.timebase else { return }
@@ -410,7 +424,11 @@ final class PlaybackEngine {
     /// drag. The exact frame follows as soon as the scrub rests (`seek(to:)` again, not fast).
     func seek(to time: Double, fast: Bool = false) {
         settleHandoff()
-        if isPlaying {
+        if pendingStart != nil || afterSeek == .playTogether {
+            pendingStart = nil
+            audio.stop()
+            afterSeek = .playTogether
+        } else if isPlaying {
             audio.stop()
             afterSeek = .startSound
         }
@@ -457,12 +475,14 @@ final class PlaybackEngine {
                 } else {
                     self.isSeeking = false
                     self.seekLanded = CACurrentMediaTime()
-                    switch self.afterSeek {
+                    let action = self.afterSeek
+                    self.afterSeek = .none
+                    switch action {
+                    case .playTogether: self.play()
                     case .startSound: self.syncSound()
                     case .pictureToSound: self.syncPicture()
                     case .none: break
                     }
-                    self.afterSeek = .none
                 }
             }
         }
@@ -990,7 +1010,7 @@ final class PlaybackEngine {
             var buffer: CVPixelBuffer?
             if let pool { CVPixelBufferPoolCreatePixelBuffer(nil, pool, &buffer) }
             if let buffer {
-                let image = job.still ?? TimelineCompositor.compose(instruction, at: job.time, output: size, reconstructDetail: false) { i, _ in job.pictures[i] }
+                let image = job.still ?? TimelineCompositor.compose(instruction, at: job.time, output: size, reconstructDetail: instruction.classroomPlate != nil) { i, _ in job.pictures[i] }
                 // Drawn and tagged as the player's frames are, so the viewer shows them in the same colours.
                 TimelineCompositor.render(image, to: buffer, size: size, hdr: hdr)
             }
@@ -1014,6 +1034,8 @@ final class PlaybackEngine {
     /// Its tab went behind another: the players, their decoded frames and the sound's renderers are let go.
     /// The next rebuild makes them again.
     func unload() {
+        pendingStart = nil
+        afterSeek = .none
         abandonHandoff()
         cancelSwap()
         audio.stop()

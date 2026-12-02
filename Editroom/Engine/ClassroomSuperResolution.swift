@@ -4,6 +4,11 @@ import VideoToolbox
 @available(macOS 26.0, *)
 final class ClassroomSuperResolution: @unchecked Sendable {
     static let shared = ClassroomSuperResolution()
+    private static let confirmed: Void = {
+        if CommandLine.arguments.contains("--selftest") || ProcessInfo.processInfo.environment["AIJIANPIAN_VERIFY_PICTURE"] == "1" {
+            NSLog("Classroom 2x reconstruction produced a frame")
+        }
+    }()
 
     private final class Session {
         let processor = VTFrameProcessor()
@@ -70,6 +75,7 @@ final class ClassroomSuperResolution: @unchecked Sendable {
         }
         done.wait()
         guard succeeded else { return nil }
+        _ = Self.confirmed
         return CIImage(cvPixelBuffer: dst, options: [.colorSpace: NSNull()]).cropped(to: CGRect(x: 0, y: 0, width: extent.width * 2, height: extent.height * 2))
     }
 }

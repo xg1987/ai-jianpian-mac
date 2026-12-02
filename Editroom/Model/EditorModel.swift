@@ -1978,7 +1978,7 @@ final class EditorModel: ObservableObject {
         let scale = min(1, maxDimension / CGFloat(max(p.width, p.height)))
         let size = CGSize(width: max(2, (CGFloat(p.width) * scale / 2).rounded() * 2),
                           height: max(2, (CGFloat(p.height) * scale / 2).rounded() * 2))
-        guard let built = CompositionBuilder.build(project: p, media: media, renderSize: size, includeAudio: false) else { return nil }
+        guard let built = CompositionBuilder.build(project: p, media: media, renderSize: size, includeAudio: false, upscale: p.classroomBackground == true) else { return nil }
         let generator = AVAssetImageGenerator(asset: built.composition)
         generator.videoComposition = built.videoComposition
         generator.requestedTimeToleranceBefore = .zero

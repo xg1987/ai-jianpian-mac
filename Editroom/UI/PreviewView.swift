@@ -47,22 +47,31 @@ final class PreviewSurface: NSView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         let surface = buffer.flatMap { fits($0) ? CVPixelBufferGetIOSurface($0)?.takeUnretainedValue() : nil }
-        if let buffer, let surface { prepareHDR(buffer, surface) }
+        if let buffer, let surface { prepareDisplayColor(buffer, surface) }
         layer?.contents = surface
         CATransaction.commit()
     }
 
     private static let hlgSpace = CGColorSpace(name: CGColorSpace.itur_2100_HLG)!.copyPropertyList()
 
-    /// An HDR project's frame (HLG): shown with the screen's extra brightness above white (EDR), as Photos and
-    /// QuickTime show HDR, on any Mac that has some. SDR frames are shown as they always were.
-    private func prepareHDR(_ buffer: CVPixelBuffer, _ surface: IOSurface) {
-        let hlg = (CVBufferCopyAttachment(buffer, kCVImageBufferTransferFunctionKey, nil) as? String)
-            == (kCVImageBufferTransferFunction_ITU_R_2100_HLG as String)
+    private static let video709Space = CVImageBufferCreateColorSpaceFromAttachments([
+        kCVImageBufferColorPrimariesKey: kCVImageBufferColorPrimaries_ITU_R_709_2,
+        kCVImageBufferTransferFunctionKey: kCVImageBufferTransferFunction_ITU_R_709_2,
+        kCVImageBufferYCbCrMatrixKey: kCVImageBufferYCbCrMatrix_ITU_R_709_2
+    ] as CFDictionary)?.takeRetainedValue().copyPropertyList()
+
+    /// A bare IOSurface does not carry the CV buffer's transfer function to Core Animation.
+    /// Match AVFoundation's rendering of cover samples and exported video on this display.
+    private func prepareDisplayColor(_ buffer: CVPixelBuffer, _ surface: IOSurface) {
+        let transfer = CVBufferCopyAttachment(buffer, kCVImageBufferTransferFunctionKey, nil) as? String
+        let hlg = transfer == (kCVImageBufferTransferFunction_ITU_R_2100_HLG as String)
         if layer?.wantsExtendedDynamicRangeContent != hlg { layer?.wantsExtendedDynamicRangeContent = hlg }
-        guard hlg, let space = Self.hlgSpace else { return }
-        // What the frame's values mean, on the surface the layer shows.
-        IOSurfaceSetValue(surface, kIOSurfaceColorSpace, space)
+        if hlg, let space = Self.hlgSpace {
+            IOSurfaceSetValue(surface, kIOSurfaceColorSpace, space)
+        } else if transfer == (kCVImageBufferTransferFunction_ITU_R_709_2 as String),
+                  let space = Self.video709Space {
+            IOSurfaceSetValue(surface, kIOSurfaceColorSpace, space)
+        }
     }
 
     // Resized to a new shape: the frame showing is hidden if it no longer fits (the new one follows).

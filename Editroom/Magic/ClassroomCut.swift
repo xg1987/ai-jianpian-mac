@@ -20,7 +20,9 @@ enum ClassroomCut {
     }
 
     static func applies(base: Project, draft: Project, request: String) -> Bool {
-        guard draft.classroomBackground == true, !assessmentOnly(request), !draft.defaultCaptionTargets.isEmpty else { return false }
+        guard (base.classroomBackground == true || draft.classroomBackground == true),
+              !["不要课堂背景", "关闭课堂背景", "去掉金色背景", "不用课堂模板"].contains(where: request.contains),
+              !assessmentOnly(request), !draft.defaultCaptionTargets.isEmpty else { return false }
         if requested(request) { return true }
         let original = Set(base.clips.filter { $0.kind == .video }.map(\.id))
         let final = Set(draft.clips.filter { $0.kind == .video }.map(\.id))
@@ -30,6 +32,7 @@ enum ClassroomCut {
     static func finish(_ input: Project, base: Project, request: String, model: EditorModel,
                        status: (String) -> Void) async throws -> Outcome {
         var project = input
+        project.classroomBackground = true
         var warnings = [String]()
         func omitted(_ names: [String]) -> Bool {
             names.contains { name in ["不要", "不用", "不加", "不需要", "去掉", "关闭", "取消", "不添加", "无"].contains { request.contains($0 + name) } }
@@ -43,7 +46,16 @@ enum ClassroomCut {
             let clip = project.clips[index]
             if clip.kind == .video {
                 if !customTransition { project.clips[index].transitionIn = nil }
-                if !customGrade { project.clips[index].grade = nil }
+                if !customGrade {
+                    // A new ID can still refer to footage the operator has already graded.
+                    let reference = base.clips.first { previous in
+                        previous.kind == .video && previous.assetID == clip.assetID &&
+                        previous.sourceStart <= clip.sourceStart && previous.sourceStart + previous.sourceLength >= clip.sourceStart + clip.sourceLength - 1/base.fps
+                    }
+                    project.clips[index].grade = reference?.grade
+                    project.clips[index].hueSaturation = reference?.hueSaturation
+                    project.clips[index].levels = reference?.levels
+                }
             } else if speech.contains(clip.id), !customMix {
                 // The audio renderer applies the established half-second ramp only at actual cuts.
                 project.clips[index].gainDB = 0
@@ -53,14 +65,18 @@ enum ClassroomCut {
         }
         let speechAssets = Set(project.clips.filter { speech.contains($0.id) }.compactMap(\.assetID))
         status("正在核对原声字幕和老师取景")
-        if !omitted(["字幕"]) {
-            for id in speechAssets {
-                try Task.checkCancellation()
-                if let url = model.media.soundURL(id), model.media.transcript(id) == nil {
-                    _ = await Transcripts.shared.ready(url)
-                }
+        for id in speechAssets {
+            try Task.checkCancellation()
+            if let url = model.media.soundURL(id), model.media.transcript(id) == nil {
+                _ = await Transcripts.shared.ready(url)
             }
-            let style = PersonalLibrary.shared.defaultStyle ?? base.captions?.style ?? CaptionStyle.classroomDefault
+        }
+        if !["精确时间码", "严格按", "固定时长", "不要改切点"].contains(where: request.contains) {
+            try await protectSpeechOpening(&project, model: model)
+        }
+        if !omitted(["字幕"]) {
+            var style = PersonalLibrary.shared.defaultStyle ?? base.captions?.style ?? CaptionStyle.classroomDefault
+            if style.fontName?.isEmpty != false { style.fontName = EditorTypeface.font(ofSize: style.size).fontName }
             project.addCaptions(speech, initialStyle: style)
             // Leave explicit style requests to the editing tools.
             let explicitStyle = ["字幕字号", "字幕位置改", "字幕改成", "字幕颜色改", "关闭逐词", "取消逐词"].contains(where: request.contains)
@@ -106,8 +122,10 @@ enum ClassroomCut {
             let previous = project.firstFrameCover
             let title = specifiedHeading(in: request) ?? heading?.text.string.components(separatedBy: .newlines).joined()
                 ?? [previous?.title, blocks.first?.text].compactMap { $0 }.first { !$0.isEmpty } ?? ""
-            if previous == nil || previous?.title != title || previous?.classroomPlate == nil {
-                if !title.isEmpty, let cover = await FirstFrameCover.classroom(for: clean, title: title, first: first, model: model) {
+            let reference = base.firstFrameCover?.titleStyle
+            let style = reference?.fixedClassroomHeading == true ? reference! : CoverTitleStyle.classroomDefault
+            if previous == nil || previous?.title != title || previous?.classroomPlate == nil || previous?.titleStyle != style {
+                if !title.isEmpty, let cover = await FirstFrameCover.classroom(for: clean, title: title, first: first, model: model, style: style) {
                     project.firstFrameCover = cover
                     if let heading { project.clips.removeAll { $0.id == heading.id } }
                 } else { warnings.append("课堂封面未生成") }
@@ -180,6 +198,78 @@ enum ClassroomCut {
         if !audibleItems.isEmpty { summary += "已铺入" + audibleItems.joined(separator: "、") + "。" }
         if !warnings.isEmpty { summary += "待核对：" + warnings.joined(separator: "；") + "。" }
         return Outcome(project: project, summary: summary)
+    }
+
+    /// ASR word stamps can land after the initial consonant. Extend a clean opening pair back
+    /// into the preceding breath only when the recording contains a measured quiet interval.
+    private static func protectSpeechOpening(_ p: inout Project, model: EditorModel) async throws {
+        let targets = p.defaultCaptionTargets
+        let voices = p.clips.filter { targets.contains($0.id) && abs($0.start) < 0.0001 }
+        guard voices.count == 1, let voice = voices.first, let link = voice.linkID,
+              let id = voice.assetID, let url = model.media.soundURL(id),
+              let words = model.media.transcript(id)?.words else { return }
+        let pair = p.clips.filter { $0.linkID == link }
+        guard pair.count == 2, pair.contains(where: { $0.kind == .video }),
+              pair.allSatisfy({ $0.assetID == id && abs($0.sourceStart - voice.sourceStart) < 0.001 &&
+                  abs($0.start) < 0.0001 && $0.speed == 1 && !$0.isRamped && !$0.isReversed && !$0.isFreeze }),
+              !p.clips.contains(where: { p.isLocked($0.trackID) }) else { return }
+        let start = voice.sourceStart
+        let speech = words.filter { $0.text.rangeOfCharacter(from: .alphanumerics) != nil }
+        guard let i = speech.firstIndex(where: { $0.end > start }),
+              abs(speech[i].start - start) <= 0.12 else { return }
+        let lower = max(0, start - 0.45, i > 0 ? speech[i-1].end : 0)
+        guard start - lower >= 0.08 else { return }
+        let range = CMTimeRange(start: CompositionBuilder.time(lower), duration: CompositionBuilder.time(start - lower + 0.14))
+        guard let samples = await MediaAnalyzer.readMono(url, rate: 16000, range: range) else { return }
+        try Task.checkCancellation()
+        let levels = stride(from: 0, to: samples.count / 160, by: 1).map { bin -> Float in
+            let slice = samples[(bin * 160)..<((bin + 1) * 160)]
+            return slice.reduce(0) { $0 + $1 * $1 } / 160
+        }
+        let edge = min(Int((start - lower) * 100), levels.count)
+        guard edge > 5, let peak = levels[max(0, edge-4)...].max(), peak > 0.0001 else { return }
+        let quiet = min(Float(0.00025), peak * 0.02)
+        // An existing quiet lead already protects the word, including on a repeated finish.
+        guard levels[edge-3..<edge].contains(where: { $0 > quiet }) else { return }
+        var quietBins = 0
+        var boundary: Double?
+        for bin in (0..<edge).reversed() {
+            if levels[bin] <= quiet {
+                quietBins += 1
+                if quietBins >= 16 { boundary = lower + Double(bin)/100; break }
+            } else {
+                if quietBins >= 4 { boundary = lower + Double(bin+1)/100; break }
+                quietBins = 0
+            }
+        }
+        if boundary == nil, quietBins >= 4 { boundary = lower }
+        guard let boundary else { return }
+        let lead = floor((start-boundary)*p.fps)/p.fps
+        guard lead >= 1/p.fps else { return }
+        let oldEnd = p.duration
+        for n in p.clips.indices {
+            let c = p.clips[n]
+            if c.linkID == link {
+                p.clips[n].trimHead(to: -lead)
+                p.clips[n].start = 0
+            } else if c.start == 0 && c.end >= oldEnd - 1/p.fps && (c.kind == .text || c.kind == .solid ||
+                        (c.kind == .audio && p.asset(c.assetID)?.kind == .audio && c.speed == 1 && !c.isRamped &&
+                         !c.isReversed && (p.sourceLimit(c) ?? 0) >= c.sourceStart + c.sourceLength + lead)) {
+                p.clips[n].duration += lead
+            } else { p.clips[n].start += lead }
+        }
+        if var markers = p.markers { for i in markers.indices { markers[i].time += lead }; p.markers = markers }
+        if let t = p.inPoint, t > 0 { p.inPoint = t + lead }
+        if let t = p.outPoint { p.outPoint = t + lead }
+        if let t = p.firstFrameCover?.sourceTime { p.firstFrameCover?.sourceTime = t + lead }
+        func shifted(_ cues: [ManualCue]?) -> [ManualCue]? {
+            cues?.map { original in var c = original; c.start += lead; c.end += lead; return c }
+        }
+        if let cues = p.captions?.manual { p.captions?.manual = shifted(cues) }
+        if var saved = p.savedCaptionTracks {
+            for i in saved.indices { saved[i].track.manual = shifted(saved[i].track.manual) }
+            p.savedCaptionTracks = saved
+        }
     }
 
     private static func specifiedHeading(in request: String) -> String? {

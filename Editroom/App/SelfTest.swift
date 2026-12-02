@@ -415,7 +415,7 @@ enum SelfTest {
         // Simulate a newly selected shot without saved tracking and an explicitly named topic.
         var fresh = base
         if let i = fresh.clips.firstIndex(where: { $0.kind == .video }) { fresh.clips[i].teacherFollow = nil }
-        let pickedTitle = base.clips.first(where: { $0.kind == .text })?.text.string.components(separatedBy: .newlines).joined() ?? "课堂观点"
+        let pickedTitle = base.firstFrameCover?.title ?? base.clips.first(where: { $0.kind == .text })?.text.string.components(separatedBy: .newlines).joined() ?? "课堂观点"
         let request = "按选题完成这条课堂成片，标题为“" + pickedTitle + "”。"
         try check(ClassroomCut.applies(base: base, draft: base, request: request), "Completion was skipped")
         let result = try await ClassroomCut.finish(fresh, base: base, request: request, model: model) { log($0) }
@@ -423,12 +423,20 @@ enum SelfTest {
         try check(p.firstFrameCover?.classroomPlate != nil && p.firstFrameCover?.titleStyle?.fixedClassroomHeading == true, "Missing fixed title")
         try check(p.firstFrameCover?.title == pickedTitle, "Requested heading differs")
         try check(!p.clips.contains { $0.kind == .text && $0.duration >= p.duration - 1/p.fps }, "Duplicate title")
-        try check(p.captions?.style == (PersonalLibrary.shared.defaultStyle ?? .classroomDefault), "Wrong caption style")
+        var expectedStyle = PersonalLibrary.shared.defaultStyle ?? .classroomDefault
+        if expectedStyle.fontName?.isEmpty != false { expectedStyle.fontName = EditorTypeface.font(ofSize: expectedStyle.size).fontName }
+        try check(p.captions?.style == expectedStyle, "Wrong caption style")
         try check(!CaptionLayout.blocks(p) { model.media.transcript($0.id) }.isEmpty, "Missing speech cues")
         try check(p.clips.filter { $0.kind == .video }.allSatisfy { $0.teacherFollow?.samples.isEmpty == false }, "Missing teacher follow")
         let sounds = p.clips.filter { $0.kind == .audio && p.asset($0.assetID)?.kind == .audio }
         try check(sounds.contains { $0.duration >= p.duration - 1/p.fps } && sounds.contains { $0.duration < 2 }, "Missing music or cue")
-        try check(abs(base.duration-p.duration) < 1/p.fps, "Changed cut length")
+        let lead = p.duration - base.duration
+        try check(lead >= -0.0001 && lead <= 0.45, "Unexpected cut length")
+        for clip in base.clips where clip.kind == .video || base.defaultCaptionTargets.contains(clip.id) {
+            guard let final = p.clip(clip.id) else { try check(false, "Lost original media"); continue }
+            try check(abs(clip.sourceStart + clip.sourceLength - final.sourceStart - final.sourceLength) < 0.001 &&
+                      abs(final.end - clip.end - lead) < 0.001, "Speech opening desynchronized timeline")
+        }
         let again = try await ClassroomCut.finish(p, base: p, request: request, model: model) { _ in }
         try check(again.project == p, "Repeated finish changed the cut")
         let show = MCPDraft.resultPlan(base: base, edits: [.change(nil, "课堂成片") { $0 = p }])

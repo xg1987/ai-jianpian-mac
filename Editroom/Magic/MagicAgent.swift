@@ -209,7 +209,7 @@ final class MagicAgent: ObservableObject {
         }
         if p.classroomBackground == true {
             lines.append("""
-            For a completed spoken classroom short, select the actual spoken passages. Supply one concise Chinese heading with add_title             spanning the cut, in normal reading order. The app moves it into the fixed cover and applies the saved classroom style.             Use set_captions for speech without size, position or highlight overrides unless requested. The app finishes teacher tracking,             personal-library backing music and a quiet cue automatically. Leave choosing or downloading music to the app unless the user names it.             For a topic assessment, just report candidates and make no draft edits.
+            For a completed spoken classroom short, select the actual spoken passages. For a generated cover heading, write up to two natural lines of at most nine full-width Chinese characters each so the approved title fits at its full width. Preserve a heading explicitly supplied by the person. Supply it with add_title spanning the cut. The app moves it into the fixed cover and applies the saved classroom style.             Use set_captions for speech without size, position or highlight overrides unless requested. The app finishes teacher tracking,             personal-library backing music and a quiet cue automatically. Leave choosing or downloading music to the app unless the user names it.             For a topic assessment, just report candidates and make no draft edits.
             """)
         }
         if let pointers, let said = pointing(pointers, request: ask, project: p) { lines.append(said) }

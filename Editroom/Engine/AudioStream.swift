@@ -372,7 +372,7 @@ final class AudioStream: @unchecked Sendable {
     }
 
     /// Starts the sound at timeline time `t`, heard from host time `host` (the picture starts then too).
-    func start(at t: Double, host: CMTime) {
+    func start(at t: Double, host: CMTime? = nil, primed: ((CMTime) -> Void)? = nil) {
         queue.async {
             for lane in self.lanes.values {
                 lane.feed?.reader.cancelReading()
@@ -390,7 +390,11 @@ final class AudioStream: @unchecked Sendable {
             }
             let start = CompositionBuilder.time(t)
             // Render time is timeline time at the start.
-            self.synchronizer.setRate(1, time: start, atHostTime: host)
+            if let host {
+                self.synchronizer.setRate(1, time: start, atHostTime: host)
+            } else {
+                self.synchronizer.setRate(0, time: start)
+            }
             self.playing = true
             self.stretches = [(start, .zero)]
             self.syncLock.withLock {
@@ -419,6 +423,14 @@ final class AudioStream: @unchecked Sendable {
                 lane.feed = self.makeFeed(lane, from: start, offset: .zero)
             }
             self.pump()
+            if host == nil {
+                // Cold starts may need to open several readers on a long source. Keep time
+                // parked until the first buffers are queued, then start both clocks together.
+                let lead = CMTime(seconds: 0.085, preferredTimescale: 48000) + self.latency
+                let ready = CMClockGetTime(CMClockGetHostTimeClock()) + lead
+                self.synchronizer.setRate(1, time: start, atHostTime: ready)
+                primed?(ready)
+            }
         }
     }
 
