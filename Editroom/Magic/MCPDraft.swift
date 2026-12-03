@@ -12,12 +12,26 @@ final class MCPDraft {
     let token = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
     private(set) var base: Project
     private(set) var project: Project
+    let openedProject: Project
+    private(set) var openedFile: URL?
     /// One entry per tool call that changed something, so history can undo a whole call.
     private(set) var steps: [[MagicEdit]] = []
     private var undone: [[MagicEdit]] = []
     var playhead = 0.0
     /// The editor it's a draft of (for the library, and rendering frames).
     private(set) weak var model: EditorModel?
+    var courseExcerpt: CourseExcerpt?
+    var onlyCoverTitle = false
+    var proposedCoverTitle: String?
+    private var coverOnlyResult: Project?
+    var changedOnlySavedCover: Bool { proposedCoverTitle != nil && openedProject.firstFrameCover?.classroomPlate != nil && openedProject == base && project == coverOnlyResult }
+
+    func applyCoverTitle(_ title: String, updated: Project) {
+        let onlyTitle = project == base || project == coverOnlyResult
+        proposedCoverTitle = title
+        if updated != project { apply([.change(nil, "更新封面标题") { $0 = updated }]) }
+        coverOnlyResult = onlyTitle ? updated : nil
+    }
     /// Tool calls so far, and the last tool called.
     private(set) var calls = 0
     private(set) var lastTool: String?
@@ -25,11 +39,13 @@ final class MCPDraft {
     init(project: Project) {
         base = project
         self.project = project
+        openedProject = project
     }
 
     static func open(_ project: Project, model: EditorModel? = nil) -> MCPDraft {
         let d = MCPDraft(project: project)
         d.model = model
+        d.openedFile = model?.fileURL
         open[d.token] = d
         return d
     }

@@ -36,6 +36,11 @@ struct SettingsView: View {
             }
             .padding(.vertical, 6)
             .frame(maxWidth: .infinity)
+            .overlay(alignment: .topTrailing) {
+                Text(verbatim: "版本 " + EditorBrand.version)
+                    .font(EditorTypeface.ui(size: 12)).foregroundStyle(Theme.text)
+                    .padding(.trailing, 14).padding(.top, 10)
+            }
             Divider().overlay(Theme.stroke)
 
             // Each tab is a page: its title is the first thing in it and scrolls away with the rest.
@@ -851,13 +856,12 @@ private struct AppRow: View {
 /// Which version this is, and checking for new ones (Updates).
 private struct UpdateSettings: View {
     @ObservedObject private var updates = Updates.shared
-    private var version: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "Development" }
     private var build: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "—" }
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             PageTitle(EditorBrand.name)
             Card(title: "本机版本") {
-                Row(name: "软件版本", value: "\(version) (\(build))")
+                Row(name: "软件版本", value: "\(EditorBrand.version) (\(build))")
                 Row(name: "基于", value: "Editroom 1.2.2 · MIT")
                 Toggle("自动检查更新", isOn: Binding(get: { updates.automatic }, set: { updates.automatic = $0 }))
                 HStack {

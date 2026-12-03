@@ -148,7 +148,7 @@ final class EditorModel: ObservableObject {
 
     /// Plays a snippet of the timeline's sound at a time, when audio scrubbing is on.
     func scrubSound(at t: Double) {
-        guard audioScrub, !isPlaying else { return }
+        guard originalPreview == nil, audioScrub, !isPlaying else { return }
         scrubber.play(at: t)
         lastScrubSound = (t, CACurrentMediaTime())
     }
@@ -188,6 +188,8 @@ final class EditorModel: ObservableObject {
         didSet { if magicPlacement == .hidden { magicVoice.cancel() } }
     }
     @Published var magicPrompt = ""
+    @Published var showsCourseTranscript = false
+    @Published var courseExcerpt: CourseExcerpt?
     @Published var magicNote: MagicAgent.Note? {
         didSet { magicNoteEdit = lastEdit }
     }
@@ -196,6 +198,18 @@ final class EditorModel: ObservableObject {
 
     let sourcePreview = SourcePreviewState()
     let engine = PlaybackEngine()
+    // A read-only, single-source sequence for the existing viewer. Only the edited project is saved.
+    @Published private(set) var originalPreview: Project?
+    private let originalClock = Clock()
+    private var originalTime = 0.0
+    var viewerProject: Project { originalPreview ?? project }
+    var viewerClock: Clock { originalPreview == nil ? clock : originalClock }
+    private var viewerTime: Double {
+        get { originalPreview == nil ? playhead : originalTime }
+        set {
+            if originalPreview == nil { playhead = newValue } else { originalTime = newValue }
+        }
+    }
     let exports = ExportQueue()
 
     private(set) var playhead: Double = 0
@@ -230,15 +244,22 @@ final class EditorModel: ObservableObject {
         defer { sourcePreview.engine = engine }
         engine.onEnded = { [weak self] in
             guard let self else { return }
-            if self.loop, self.project.duration > 0 {
+            if let end = self.engine.auditionEnd {
+                self.isPlaying = false
+                self.viewerTime = end
+                self.engine.auditionEnd = nil
+                self.viewerClock.update(time: end, fps: self.viewerProject.fps)
+                return
+            }
+            if self.loop, self.viewerProject.duration > 0 {
                 let start = self.loopSpan.start
-                self.playhead = start
+                self.viewerTime = start
                 self.engine.seek(to: start)
                 self.engine.play()
                 return
             }
             self.isPlaying = false
-            self.playhead = self.project.duration
+            self.viewerTime = self.viewerProject.duration
         }
         NotificationCenter.default.addObserver(forName: NSWindow.didExitFullScreenNotification, object: nil, queue: .main) { [weak self] note in
             MainActor.assumeIsolated {
@@ -268,6 +289,7 @@ final class EditorModel: ObservableObject {
             }
         }
         media.onAudioReady = { [weak self] id, url in
+            if self?.originalPreview?.assets.first?.id == id { self?.setNeedsRebuild() }
             if self?.project.captionedClips.contains(where: { $0.assetID == id }) == true {
                 Transcripts.shared.make(url)
             }
@@ -280,7 +302,7 @@ final class EditorModel: ObservableObject {
             self.setNeedsRebuild()
             // `--open <project.room>` loads a project at launch.
             let args = CommandLine.arguments
-            if let i = args.firstIndex(of: "--open"), args.count > i + 1 {
+            if slot.isEmpty, let i = args.firstIndex(of: "--open"), args.count > i + 1 {
                 self.open(url: URL(fileURLWithPath: args[i + 1]))
                 if let j = args.firstIndex(of: "--seek"), args.count > j + 1, let t = Double(args[j + 1]) {
                     try? await Task.sleep(nanoseconds: 1_500_000_000)
@@ -709,7 +731,9 @@ final class EditorModel: ObservableObject {
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         // Test launches (`--open`, `--selftest`) keep theirs apart, so they never touch a real tab's.
         let args = CommandLine.arguments
-        if args.contains("--open") || args.contains("--selftest") { return dir.appendingPathComponent("Untitled (test).room") }
+        if args.contains("--open") || args.contains("--selftest") {
+            return dir.appendingPathComponent(slot.isEmpty ? "Untitled (test).room" : "Untitled (test \(slot)).room")
+        }
         return dir.appendingPathComponent(slot.isEmpty ? "Untitled.room" : "Untitled \(slot).room")
     }
 
@@ -946,6 +970,7 @@ final class EditorModel: ObservableObject {
         magicVoice.cancel()
         guard !isBackground else { return }
         if isPlaying { pause() }
+        returnToEditedPreview()
         commitLive()
         skim(to: nil)
         sourcePreview.clear()
@@ -1132,6 +1157,7 @@ final class EditorModel: ObservableObject {
     }
 
     private func didChange() {
+        returnToEditedPreview()
         if !captionSelection.isEmpty {
             let ids = Set(captionBlocks.map(\.id))
             let valid = captionSelection.intersection(ids)
@@ -1180,10 +1206,10 @@ final class EditorModel: ObservableObject {
         rebuildPending = false
         if isBackground { rebuildOnWake = true; return }
         lastRebuild = CACurrentMediaTime()
-        engine.rebuild(project: project, media: media, at: playhead, refresh: refreshPlayer)
+        engine.rebuild(project: viewerProject, media: media, at: viewerTime, refresh: refreshPlayer)
         // Defer full-timeline AudioScrubber re-rendering while actively playing so mute/solo/live edits
         // don't spin up a background full-length audio decode competing with playback.
-        if audioScrub, !isPlaying { scrubber.prepare(project: project, media: media) }
+        if originalPreview == nil, audioScrub, !isPlaying { scrubber.prepare(project: project, media: media) }
         if isPlaying && engine.isEmpty { isPlaying = false }
     }
 
@@ -1201,29 +1227,31 @@ final class EditorModel: ObservableObject {
             startOnTick = false
             if isPlaying { engine.play() }
         }
+        let current = viewerProject
         if isPlaying {
-            let dur = project.duration
-            let span = project.playRange ?? (0, dur)
+            let dur = current.duration
+            let span = current.playRange ?? (0, dur)
             // Looping: the engine starts over on its own, with no pause, once it's ready to.
-            engine.loopSpan = loop && dur > 0 ? span : nil
+            let repeatPlayback = loop && engine.auditionEnd == nil
+            engine.loopSpan = repeatPlayback && dur > 0 ? span : nil
             engine.serviceLoop()
-            playhead = engine.takeWrap() && loop ? span.start : min(engine.currentTime, max(engine.duration, 0))
+            viewerTime = engine.takeWrap() && repeatPlayback ? span.start : min(engine.currentTime, max(engine.duration, 0))
             // Within a frame of the end, or stopped by the player: start over when looping (with a
             // seek, when the engine isn't ready to loop by itself yet).
-            if loop, !engine.loopsItself, span.end > 0, playhead >= span.end - 1 / project.fps || !engine.isPlaying {
-                playhead = span.start
+            if repeatPlayback, !engine.loopsItself, span.end > 0, viewerTime >= span.end - 1 / current.fps || !engine.isPlaying {
+                viewerTime = span.start
                 engine.seek(to: span.start)
                 engine.play()
             }
         } else if engine.loopSpan != nil {
             engine.loopSpan = nil
         }
-        clock.update(time: playhead, fps: project.fps)
+        viewerClock.update(time: viewerTime, fps: current.fps)
         // While scrubbing with sound, the meters show what's being heard.
-        if !isPlaying, let s = lastScrubSound, CACurrentMediaTime() - s.at < AudioScrubber.snippet + 0.05 {
+        if originalPreview == nil, !isPlaying, let s = lastScrubSound, CACurrentMediaTime() - s.at < AudioScrubber.snippet + 0.05 {
             meters.update(project: project, media: media, time: s.time, playing: true, quickRelease: true)
         } else {
-            meters.update(project: project, media: media, time: playhead, playing: isPlaying)
+            meters.update(project: current, media: media, time: viewerTime, playing: isPlaying)
         }
         for handler in tickHandlers { handler() }
     }
@@ -1237,14 +1265,14 @@ final class EditorModel: ObservableObject {
         if !isPlaying {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
                 guard let self else { return }
-                self.engine.seek(to: self.playhead)
+                if !self.isPlaying { self.engine.seek(to: self.viewerTime) }
             }
         }
     }
 
     /// What Loop repeats: the in/out range when there is one, otherwise the whole timeline.
     var loopSpan: (start: Double, end: Double) {
-        project.playRange ?? (0, project.duration)
+        viewerProject.playRange ?? (0, viewerProject.duration)
     }
 
     // MARK: Markers and in/out
@@ -1328,12 +1356,55 @@ final class EditorModel: ObservableObject {
         mutate { p in p.inPoint = nil; p.outPoint = nil }
     }
 
+    func previewOriginal(_ asset: MediaAsset) {
+        guard asset.duration > 0, asset.duration.isFinite,
+              originalPreview?.assets.first?.id != asset.id else { return }
+        pause()
+        settleWork?.cancel()
+        skimTime = nil
+        sourcePreview.clear()
+        engine.endScrubFrames()
+        var source = Project()
+        source.classroomBackground = false
+        source.fps = asset.fps.isFinite && asset.fps > 1 ? asset.fps : project.fps
+        source.width = asset.width > 0 ? asset.width : 1280
+        source.height = asset.height > 0 ? asset.height : 720
+        source.hdr = media.runtimes[asset.id]?.sourceColor.isHDR == true
+        source.assets = [asset]
+        source.clips = makeClips(.asset(asset.id), at: 0, videoTrack: source.videoTracks[0].id, audioTrack: source.audioTracks[0].id)
+        for i in source.clips.indices { source.clips[i].duration = asset.duration }
+        originalTime = 0
+        originalClock.update(time: 0, fps: source.fps)
+        originalPreview = source
+        engine.auditionEnd = nil
+        engine.rebuild(project: source, media: media, at: 0)
+    }
+
+    func audition(_ asset: MediaAsset, from start: Double, to end: Double? = nil) {
+        previewOriginal(asset)
+        guard originalPreview?.assets.first?.id == asset.id else { return }
+        seekViewer(to: start)
+        engine.auditionEnd = end.map { min(asset.duration, max(viewerTime, $0)) }
+        play()
+    }
+
+    func returnToEditedPreview() {
+        guard originalPreview != nil else { return }
+        pause()
+        engine.auditionEnd = nil
+        sourcePreview.clear()
+        originalPreview = nil
+        engine.rebuild(project: project, media: media, at: playhead)
+        clock.update(time: playhead, fps: project.fps)
+    }
+
     func togglePlay() {
         isPlaying ? pause() : play()
     }
 
     /// Shows the frame at a time without moving the playhead; nil goes back to the playhead's frame.
     func skim(to t: Double?) {
+        guard originalPreview == nil else { return }
         guard let t else {
             if skimTime != nil {
                 skimTime = nil
@@ -1368,16 +1439,17 @@ final class EditorModel: ObservableObject {
         skimTime = nil
         settleWork?.cancel()
         engine.endScrubFrames()
-        guard project.duration > 0 else { return }
+        let current = viewerProject
+        guard current.duration > 0 else { return }
         rebuildNow()
         guard !engine.isEmpty else { return }
         let span = loopSpan
-        if playhead >= project.duration - 1 / project.fps || (loop && project.playRange != nil && (playhead < span.start || playhead >= span.end - 1 / project.fps)) {
-            playhead = span.start
+        if viewerTime >= current.duration - 1 / current.fps || (loop && current.playRange != nil && (viewerTime < span.start || viewerTime >= span.end - 1 / current.fps)) {
+            viewerTime = span.start
             engine.seek(to: span.start)
         }
         // Looping: the start is made ready to follow the end right away.
-        engine.loopSpan = loop ? span : nil
+        engine.loopSpan = loop && engine.auditionEnd == nil ? span : nil
         // The window is on screen but the viewer hasn't drawn for a moment (it's only just starting): playing starts
         // on its next frame instead of now. Hidden behind another app, it plays at once, as before.
         let onScreen = NSApp.windows.contains { $0.identifier?.rawValue.hasPrefix("main") == true && $0.occlusionState.contains(.visible) }
@@ -1396,18 +1468,26 @@ final class EditorModel: ObservableObject {
         engine.loopSpan = nil
         isPlaying = false
         let raw = engine.currentTime
-        playhead = project.snapFrame(raw)
+        let current = viewerProject
+        viewerTime = current.snapFrame(raw)
+        engine.auditionEnd = nil
         // Skip a redundant exact seek when the viewer is already showing the paused frame — avoids flushing
         // the hardware decoder and re-decoding from the previous keyframe on large 4K long-GOP files.
-        if abs(engine.shownTime - playhead) > 1.5 / max(project.fps, 1) || engine.seekInFlight {
-            engine.seek(to: playhead)
+        if abs(engine.shownTime - viewerTime) > 1.5 / max(current.fps, 1) || engine.seekInFlight {
+            engine.seek(to: viewerTime)
         } else {
-            engine.setPausedTime(playhead)
+            engine.setPausedTime(viewerTime)
         }
-        if audioScrub { scrubber.prepare(project: project, media: media) }
+        if originalPreview == nil, audioScrub { scrubber.prepare(project: project, media: media) }
     }
 
     func seek(to time: Double) {
+        returnToEditedPreview()
+        seekViewer(to: time)
+    }
+
+    func seekViewer(to time: Double) {
+        engine.auditionEnd = nil
         skimTime = nil
         settleWork?.cancel()
         engine.endScrubFrames()
@@ -1415,13 +1495,16 @@ final class EditorModel: ObservableObject {
             engine.pause()
             isPlaying = false
         }
-        playhead = max(0, project.snapFrame(time))
-        engine.seek(to: playhead)
+        let snapped = max(0, viewerProject.snapFrame(time))
+        viewerTime = originalPreview == nil ? snapped : min(snapped, viewerProject.duration)
+        viewerClock.update(time: viewerTime, fps: viewerProject.fps)
+        engine.seek(to: viewerTime)
     }
 
     /// Moving the playhead by dragging it: the viewer keeps up with the nearest frame it can show at
     /// once, and the exact frame follows when the drag rests for a moment or stops.
     func scrub(to time: Double) {
+        returnToEditedPreview()
         skimTime = nil
         if isPlaying {
             engine.pause()
@@ -1440,6 +1523,7 @@ final class EditorModel: ObservableObject {
     /// `engine.instruction` without kicking off a competing `AVPlayer` seek, and keeps the viewer on a
     /// single rendering pipeline throughout the drag so slow drags never flicker between two values.
     func previewAt(_ time: Double) {
+        returnToEditedPreview()
         skimTime = nil
         settleWork?.cancel()
         guard !isPlaying else { return }
@@ -1456,6 +1540,7 @@ final class EditorModel: ObservableObject {
     /// Ends a live keyframe/ramp drag and snaps the viewer back to `time` immediately via `ScrubCache`
     /// while the exact `AVPlayer` frame settles seamlessly in the background.
     func endPreview(returningTo time: Double) {
+        returnToEditedPreview()
         skimTime = nil
         settleWork?.cancel()
         guard !isPlaying else { return }
@@ -1484,16 +1569,16 @@ final class EditorModel: ObservableObject {
     }
 
     func step(frames: Int) {
-        seek(to: playhead + Double(frames) / project.fps)
+        seekViewer(to: viewerTime + Double(frames) / viewerProject.fps)
     }
 
     func jumpToEdit(forward: Bool) {
-        let points = project.editPoints
-        let eps = 0.5 / project.fps
+        let points = viewerProject.editPoints
+        let eps = 0.5 / viewerProject.fps
         if forward {
-            if let t = points.first(where: { $0 > playhead + eps }) { seek(to: t) }
+            if let t = points.first(where: { $0 > viewerTime + eps }) { seekViewer(to: t) }
         } else {
-            if let t = points.last(where: { $0 < playhead - eps }) { seek(to: t) }
+            if let t = points.last(where: { $0 < viewerTime - eps }) { seekViewer(to: t) }
         }
     }
 
@@ -3238,6 +3323,12 @@ final class EditorModel: ObservableObject {
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
             // Copies dropped from Photos while it was unsaved go beside the project now.
             adoptHeldMedia(projectDir: url.deletingLastPathComponent())
+            if project.courseSourceID != nil, let previous = fileURL, previous.standardizedFileURL != url.standardizedFileURL {
+                let companion = CourseReadingArchive.companion(to: previous)
+                if FileManager.default.fileExists(atPath: companion.path) {
+                    try Data(contentsOf: companion).write(to: CourseReadingArchive.companion(to: url), options: .atomic)
+                }
+            }
             var saved = project
             saved.stampRelativePaths(projectDir: url.deletingLastPathComponent())
             try encoder.encode(SavedDocument(project: saved)).write(to: url, options: .atomic)
@@ -3253,6 +3344,9 @@ final class EditorModel: ObservableObject {
     }
 
     func load(_ p: Project, url: URL?, offerLocate: Bool = false) {
+        returnToEditedPreview()
+        showsCourseTranscript = p.readingSource != nil
+        courseExcerpt = nil
         // Something's open now: what was open last time isn't reopened over it.
         needsRestore = false
         magicVoice.cancel(reset: true)

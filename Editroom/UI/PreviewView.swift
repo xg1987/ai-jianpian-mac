@@ -46,9 +46,7 @@ final class PreviewSurface: NSView {
     private func show(_ buffer: CVPixelBuffer?) {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        let surface = buffer.flatMap { fits($0) ? CVPixelBufferGetIOSurface($0)?.takeUnretainedValue() : nil }
-        if let buffer, let surface { prepareDisplayColor(buffer, surface) }
-        layer?.contents = surface
+        layer?.contents = buffer.flatMap(displaySurface)
         CATransaction.commit()
     }
 
@@ -62,7 +60,8 @@ final class PreviewSurface: NSView {
 
     /// A bare IOSurface does not carry the CV buffer's transfer function to Core Animation.
     /// Match AVFoundation's rendering of cover samples and exported video on this display.
-    private func prepareDisplayColor(_ buffer: CVPixelBuffer, _ surface: IOSurface) {
+    private func displaySurface(_ buffer: CVPixelBuffer) -> AnyObject? {
+        guard fits(buffer), let surface = CVPixelBufferGetIOSurface(buffer)?.takeUnretainedValue() else { return nil }
         let transfer = CVBufferCopyAttachment(buffer, kCVImageBufferTransferFunctionKey, nil) as? String
         let hlg = transfer == (kCVImageBufferTransferFunction_ITU_R_2100_HLG as String)
         if layer?.wantsExtendedDynamicRangeContent != hlg { layer?.wantsExtendedDynamicRangeContent = hlg }
@@ -72,6 +71,7 @@ final class PreviewSurface: NSView {
                   let space = Self.video709Space {
             IOSurfaceSetValue(surface, kIOSurfaceColorSpace, space)
         }
+        return surface
     }
 
     // Resized to a new shape: the frame showing is hidden if it no longer fits (the new one follows).
@@ -113,6 +113,7 @@ struct PreviewView: View {
 
     /// The one visual clip in the selection, which dragging in the viewer moves.
     private var target: Clip? {
+        guard model.originalPreview == nil else { return nil }
         let visual = model.selection.compactMap { model.project.clip($0) }.filter { $0.kind != .audio }
         return visual.count == 1 ? visual[0] : nil
     }
@@ -129,11 +130,12 @@ struct PreviewView: View {
     var body: some View {
         VStack(spacing: 0) {
             GeometryReader { geo in
-                let aspect = model.project.aspect
+                let current = model.viewerProject
+                let aspect = current.aspect
                 let fit = min(geo.size.width, geo.size.height * aspect)
                 // 100% is one frame pixel per screen pixel.
                 let scale = NSScreen.main?.backingScaleFactor ?? 2
-                let w = zoom.map { CGFloat(Double(model.project.width) * $0) / scale } ?? fit
+                let w = zoom.map { CGFloat(Double(current.width) * $0) / scale } ?? fit
                 let h = w / aspect
                 let viewer = picture(w: w, h: h).background(MagicAnchor(key: "viewer"))
                 if w <= geo.size.width + 0.5 && h <= geo.size.height + 0.5 {
@@ -149,7 +151,7 @@ struct PreviewView: View {
             .padding(.top, 16)
 
             // The bar takes the whole space under the picture, so its controls sit in the middle of it.
-            TransportBar(model: model, clock: model.clock, meters: model.meters, zoom: $zoom)
+            TransportBar(model: model, clock: model.viewerClock, meters: model.meters, zoom: $zoom)
         }
         .background(model.viewerOnly ? Color.black : Theme.bg)
     }
@@ -163,12 +165,21 @@ struct PreviewView: View {
                         .overlay(Rectangle().inset(by: -0.5).stroke(Theme.ink.opacity(0.05), lineWidth: 1))
                     // Nothing on the timeline yet: say how to start, and take a click as "import". Not while
                     // a Media item is hovered: its frame is drawn underneath, by the player, once skimming rests.
-                    if model.project.clips.isEmpty, source.current == nil {
+                    if model.viewerProject.clips.isEmpty, source.current == nil {
                         EmptyViewerPrompt(hasMedia: !model.project.assets.isEmpty) { model.showImportPanel() }
                             .frame(width: w, height: h)
                     }
                     // A library item being hover-scrubbed shows here, labelled so it isn't mistaken for the edit.
-                    if let s = source.current {
+                    if let original = model.originalPreview?.assets.first, model.project.readingSource == nil {
+                        Button { model.returnToEditedPreview() } label: {
+                            Label("原片 · 返回剪辑", systemImage: "arrow.uturn.backward")
+                                .font(EditorTypeface.ui(size: 12, weight: .medium)).foregroundStyle(.white)
+                                .padding(.horizontal, 10).padding(.vertical, 6)
+                                .background(Capsule().fill(Color.black.opacity(0.65)))
+                        }
+                        .buttonStyle(.plain).padding(10)
+                        .help(original.name).accessibilityLabel("返回成片")
+                    } else if let s = source.current {
                         SourceFrame(current: s).frame(width: w, height: h)
                     }
                     // The picked clip's mask, to size, move and turn, while it's stopped.
@@ -369,12 +380,12 @@ struct TransportBar: View {
     private static let zooms: [(String, Double?)] = [("适应", nil), ("25%", 0.25), ("50%", 0.5), ("100%", 1), ("200%", 2)]
 
     var body: some View {
-        let fps = model.project.fps
+        let fps = model.viewerProject.fps
         ZStack {
             HStack(alignment: .center, spacing: 10) {
                 HStack(alignment: .firstTextBaseline, spacing: 10) {
-                    LiveTimecodeField(clock: clock, fps: fps) { model.seek(to: $0) }
-                    Text("/ " + Timecode.string(model.project.duration, fps: fps))
+                    LiveTimecodeField(clock: clock, fps: fps) { model.seekViewer(to: $0) }
+                    Text("/ " + Timecode.string(model.viewerProject.duration, fps: fps))
                         .font(Theme.mono(11.5, .regular))
                         .foregroundStyle(Theme.textFaint)
                 }
@@ -613,6 +624,7 @@ private struct PlayButton: View {
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
         .animation(.easeOut(duration: 0.12), value: hovering)
+        .accessibilityLabel(playing ? "暂停" : "播放")
         .help("Play / Pause (Space)")
     }
 }

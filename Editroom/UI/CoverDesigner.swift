@@ -199,6 +199,28 @@ private struct CoverLettering {
 }
 
 extension FirstFrameCover {
+    /// Retitle the saved frame in place, including the plate used after frame zero.
+    @MainActor func replacingClassroomTitle(_ newTitle: String) -> FirstFrameCover? {
+        guard classroomPlate != nil else { return nil }
+        if title == newTitle { return self }
+        guard let image = NSImage(data: base), let full = NSBitmapImageRep(data: picture),
+              let small = NSBitmapImageRep(data: thumbnail) else { return nil }
+        let style = titleStyle ?? .classroomDefault
+        func render(_ target: NSBitmapImageRep, plate: Bool = false) -> Data? {
+            CoverArtwork.jpeg(image, canvas: CGSize(width: target.pixelsWide, height: target.pixelsHigh),
+                              title: newTitle, template: template, style: style, classroom: true, plateOnly: plate)
+        }
+        guard let picture = render(full), let thumbnail = render(small), let plate = render(full, plate: true) else { return nil }
+        var updated = self
+        updated.id = UUID()
+        updated.title = newTitle
+        updated.titleStyle = style
+        updated.picture = picture
+        updated.thumbnail = thumbnail
+        updated.classroomPlate = plate
+        return updated
+    }
+
     /// The smart editor samples the same composed frame and paper aperture as the cover designer.
     @MainActor static func classroom(for project: Project, title: String, at time: Double, model: EditorModel, style: CoverTitleStyle = .classroomDefault, template: CoverTemplate = .plain) async -> FirstFrameCover? {
         var clean = project

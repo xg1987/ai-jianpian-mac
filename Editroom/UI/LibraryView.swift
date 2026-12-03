@@ -503,7 +503,7 @@ private struct AssetRow: View {
 
     var body: some View {
         HStack(spacing: 9) {
-            MediaThumb(media: media, preview: model.sourcePreview, asset: asset, offline: offline, compact: true)
+            MediaThumb(media: media, preview: model.originalPreview == nil ? model.sourcePreview : nil, asset: asset, offline: offline, compact: true)
                 .frame(width: thumbWidth, height: (thumbWidth * 9 / 16).rounded())
                 .background(MagicAnchor(key: asset.id.uuidString))
                 .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
@@ -559,7 +559,7 @@ private struct AssetTile: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
-            MediaThumb(media: media, preview: model.sourcePreview, asset: asset, offline: offline)
+            MediaThumb(media: media, preview: model.originalPreview == nil ? model.sourcePreview : nil, asset: asset, offline: offline)
                 .aspectRatio(16 / 9, contentMode: .fit)
                 .background(MagicAnchor(key: asset.id.uuidString))
                 .overlay(alignment: .bottomTrailing) {

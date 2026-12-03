@@ -1,8 +1,9 @@
 import AppKit
 import Foundation
 
-struct MCPToolError: Error {
+struct MCPToolError: LocalizedError {
     let message: String
+    var errorDescription: String? { message }
     init(_ message: String) { self.message = message }
 }
 
@@ -79,6 +80,7 @@ enum MCPTools {
                   "source_start": num("Where in the file to start (default 0)."), "duration": num("How long (default: the rest of the file; 5 for a photo).")],
                  required: ["asset_id"]),
             tool("add_title", "Add title", "Adds a text title, typed in.", ["text": str("The words."), "start": num("Default 0."), "duration": num("Default 3."), "track": str("A video track (default: one that's free there, above V1).")], required: ["text"]),
+            tool("set_cover_title", "更新课堂封面标题", "Sets the single fixed classroom headline in the gold band. Preserves the selected cover frame, layout, footage, subtitles and audio. Separate its two lines with a newline.", ["text": str("The new headline.")], required: ["text"]),
             tool("move_clip", "Move clip", "Moves a clip (and anything linked to it) in time, and optionally to another track of the same kind.", ["clip_id": str("A clip's id."), "start": num("New start."), "track": str("Optional new track.")], required: ["clip_id", "start"]),
             tool("trim_clip", "Trim clip", "Moves a clip's start and/or end edge on the timeline (and its linked clip's). The source moves with the start edge.", ["clip_id": str("A clip's id."), "start": num("New start edge."), "end": num("New end edge.")], required: ["clip_id"]),
             tool("set_speed", "Set speed", "Speeds a clip (and its linked sound) up or slows it down, keeping the same part of the file: 4 plays four times as fast and a quarter as long (a timelapse), 0.5 is slow motion. Clips after it on the track move to stay butted up.",
@@ -143,7 +145,29 @@ enum MCPTools {
         }
         let p = now()
 
-        switch name {
+        let operation = draft?.onlyCoverTitle == true && name == "add_title" ? "set_cover_title" : name
+        if draft?.onlyCoverTitle == true,
+           !["set_cover_title", "get_project", "list_media", "get_transcript", "get_frame", "look_at_media"].contains(operation) {
+            throw MCPToolError("这次只更新固定封面标题，请使用 set_cover_title。")
+        }
+        switch operation {
+        case "set_cover_title":
+            let title = (args["text"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard p.classroomBackground == true, !title.isEmpty else { throw MCPToolError("请提供课堂封面的新标题。") }
+            if let draft, p.firstFrameCover == nil {
+                draft.proposedCoverTitle = title
+            } else {
+                let file = model.fileURL
+                let updated = try await ClassroomCut.setCoverTitle(title, in: p, model: model)
+                if let draft {
+                    guard draft.project == p else { throw MCPToolError("草稿已变化，请重新设置标题。") }
+                    draft.applyCoverTitle(title, updated: updated)
+                } else {
+                    guard model.project == p, model.fileURL == file else { throw MCPToolError("工程已变化。") }
+                    model.mutate { $0 = updated }
+                }
+            }
+            return json(["cover_title": title])
         case "get_project":
             return json(projectJSON(p, title: model.title, playhead: draft?.playhead ?? model.playhead))
 
@@ -233,6 +257,11 @@ enum MCPTools {
                                  "note": "\(language) speech can't be transcribed on this Mac (Apple's on-device speech recognition doesn't have it). The person can choose the speech language in Editroom's Settings › General."])
                 }
                 return json(["asset_id": asset.id.uuidString, "status": "failed", "note": "Couldn't hear what's said in \(asset.name)."])
+            }
+            if let excerpt = draft?.courseExcerpt, excerpt.assetID == asset.id {
+                let words = t.words.filter { $0.end > excerpt.time.lowerBound && $0.start < excerpt.time.upperBound }
+                return json(transcriptJSON(Transcript(words: words, language: t.language), asset: asset,
+                                           words: args["words"] as? Bool ?? false, range: excerpt.time))
             }
             return json(transcriptJSON(t, asset: asset, words: args["words"] as? Bool ?? false))
 
@@ -627,7 +656,16 @@ enum MCPTools {
     /// Plays edits with the agent's cursor and waits until they're done; during a Magic edit, just
     /// makes them in the draft.
     private static func perform(_ edits: [MagicEdit], _ model: EditorModel, _ who: String, _ draft: MCPDraft?) async throws {
-        if let draft { return draft.apply(edits) }
+        if let draft {
+            if let excerpt = draft.courseExcerpt {
+                var candidate = draft.project
+                for edit in edits { edit.apply(&candidate, 1) }
+                guard excerpt.containsMedia(in: candidate) else {
+                    throw MCPToolError("所选原课片段为 " + excerpt.timeLabel + "，这次修改越过了选段。")
+                }
+            }
+            return draft.apply(edits)
+        }
         reveal(edits, model)
         let color = Self.color(for: who)
         let start = AgentPresence.shared.take(who)
@@ -723,7 +761,7 @@ enum MCPTools {
 
     /// A transcript in file seconds: sentences, the pauses between talking (and before and after it), and
     /// words if asked for.
-    private static func transcriptJSON(_ t: Transcript, asset a: MediaAsset, words: Bool) -> [String: Any] {
+    private static func transcriptJSON(_ t: Transcript, asset a: MediaAsset, words: Bool, range: ClosedRange<Double>? = nil) -> [String: Any] {
         var d: [String: Any] = ["asset_id": a.id.uuidString, "name": a.name, "duration": round3(a.duration)]
         guard !t.isEmpty else {
             d["status"] = "no_speech"
@@ -738,12 +776,13 @@ enum MCPTools {
         // out, so it shows as a pause).
         let talk = t.speech()
         var pauses: [[String: Any]] = []
-        var at = 0.0
+        var at = range?.lowerBound ?? 0
         for s in talk {
             if s.start - at >= 0.5 { pauses.append(["start": round3(at), "end": round3(s.start)]) }
             at = s.end
         }
-        if a.duration - at >= 0.5 { pauses.append(["start": round3(at), "end": round3(a.duration)]) }
+        let end = range?.upperBound ?? a.duration
+        if end - at >= 0.5 { pauses.append(["start": round3(at), "end": round3(end)]) }
         d["pauses"] = pauses
         if words { d["words"] = t.words.map { [round3($0.start), round3($0.end), $0.text] as [Any] } }
         return d

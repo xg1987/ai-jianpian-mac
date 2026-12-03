@@ -4,9 +4,142 @@ import AVFoundation
 /// Finish a speech-led classroom cut on its private draft before the timeline is revealed.
 @MainActor
 enum ClassroomCut {
+    private static var excerptTask: Task<Void, Never>?
+
+    static func stopExcerpt() {
+        guard let task = excerptTask else { return }
+        task.cancel()
+        excerptTask = nil
+        MagicState.shared.stage = nil
+    }
+
+    static func startExcerpt(_ excerpt: CourseExcerpt, request: String, model: EditorModel) {
+        let state = MagicState.shared
+        guard excerptTask == nil, !state.busy, state.stage == nil, !MagicAgent.shared.running else { return }
+        let clips = model.clips(for: excerpt)
+        guard !clips.isEmpty else {
+            model.magicNote = .init(agent: nil, text: "请在原课讲稿里重新选择一段。", changed: false)
+            return
+        }
+        guard !assessmentOnly(request) else {
+            model.magicNote = .init(agent: nil, text: "如需分析这段原话，请在上方选用已连接的剪辑助手。", changed: false)
+            return
+        }
+        model.pause()
+        let base = model.project, file = model.fileURL
+        var draft = base
+        draft.clips = clips
+        state.busy = true
+        state.stage = "讲稿选段"
+        state.status = "正在准备选段原声"
+        let run = MagicShow.runID
+        excerptTask = Task { @MainActor in
+            defer {
+                if run == MagicShow.runID {
+                    state.busy = false
+                    state.status = nil
+                    state.stage = nil
+                    excerptTask = nil
+                }
+            }
+            do {
+                for _ in 0..<100 where model.media.soundURL(excerpt.assetID) == nil {
+                    try await Task.sleep(for: .milliseconds(100))
+                }
+                guard model.media.soundURL(excerpt.assetID) != nil else {
+                    model.magicNote = .init(agent: nil, text: "原课声音未就绪，请检查原片后重试。", changed: false)
+                    return
+                }
+                let result = try await finish(draft, base: base, request: "严格按选段剪成短片。\n" + request, model: model, excerpt: excerpt) { state.status = $0 }
+                try Task.checkCancellation()
+                guard model.project == base, model.fileURL == file, model.courseExcerpt == excerpt, excerpt.containsSpeech(in: result.project) else {
+                    model.magicNote = .init(agent: nil, text: "工程或选段有变化，请核对后重试。", changed: false)
+                    return
+                }
+                model.returnToEditedPreview()
+                model.mutate { $0 = result.project }
+                model.courseExcerpt = nil
+                model.seek(to: 0)
+                model.zoomToFit()
+                model.magicNote = .init(agent: nil, text: result.summary, changed: true, detail: "讲稿选段 · 在本机完成")
+            } catch {
+                guard !Task.isCancelled else { return }
+                model.magicNote = .init(agent: nil, text: "选段剪辑未完成。" + error.localizedDescription, changed: false)
+            }
+        }
+    }
+
     struct Outcome {
         var project: Project
         var summary: String
+    }
+
+    private static func coveringHeadings(in p: Project) -> [Clip] {
+        let videos = p.clips.filter { $0.kind == .video }
+        guard let first = videos.map(\.start).min(), let end = videos.map(\.end).max() else { return [] }
+        let frame = 1 / max(1, p.fps)
+        return p.clips.filter {
+            $0.kind == .text && !p.isLocked($0.trackID) && $0.start <= first + frame && $0.end >= end - frame
+        }
+    }
+
+    // Spoken commands often end in “不要动视频和配乐”. That clause protects the timeline.
+    private static func withoutProtectedItems(_ request: String) -> String {
+        let item = "(?:视频|画面|素材|镜头|切点|字幕|音乐|配乐|音轨|原声|时间线)"
+        let keepOthers = "(?:其他|其它|其余|剩下的|别的)(?:部分)?(?:都)?(?:不动|别动|保持原样|保持不变|不变)"
+        let keepItems = "(?:不要|不用|别|不必)(?:再)?(?:动|改动|改|调整|重新剪|重剪)(?:原来的|现有的)?" + item + "(?:(?:[、和与及]|以及)" + item + ")*"
+        return request.replacingOccurrences(of: #"[，,。；;、\s]*(?:"# + keepOthers + "|" + keepItems + ")", with: "", options: .regularExpression)
+    }
+
+    static func isHeadingRequest(_ request: String) -> Bool {
+        let command = request.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: #"[“「《"][^”」》"]*[”」》"]"#, with: "", options: .regularExpression)
+        let words = withoutProtectedItems(command)
+        guard words.contains("标题"), !assessmentOnly(words) else { return false }
+        let alsoEditing = ["剪成", "剪辑", "重剪", "剪掉", "删除", "剪短", "字幕", "音乐", "配乐", "音量", "调色", "转场", "并且", "同时", "顺便", "然后", "再剪", "再加", "加一段", "换镜头", "换素材", "换画面", "换视频"]
+        let negatedOrQuestion = ["不要改标题", "不改标题", "不用改标题", "标题别改", "先别改", "不要更新", "先别更新", "备选", "只给建议", "只列", "的原因", "为什么", "吗"]
+        guard !(alsoEditing + negatedOrQuestion).contains(where: words.contains) else { return false }
+        return words == "标题" || ["改", "换", "更新", "刷新", "起", "拟", "生成", "写", "想", "设", "标题为", "标题用", "标题叫", "标题是", "标题：", "标题:"].contains(where: words.contains)
+    }
+
+    /// An explicit title edit reuses the saved photograph and is one undoable document edit.
+    static func setCoverTitle(_ title: String, in p: Project, model: EditorModel) async throws -> Project {
+        let words = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard p.classroomBackground == true, !words.isEmpty else { throw MCPToolError("请先选择课堂工程并提供标题。") }
+        var result = p
+        let compact = words.filter { !$0.isWhitespace }
+        let oldOverlay = coveringHeadings(in: p).filter { $0.text.string.filter { !$0.isWhitespace } == compact }
+        let ids = Set(oldOverlay.map(\.id))
+        result.clips.removeAll { ids.contains($0.id) }
+        if let saved = p.firstFrameCover, saved.classroomPlate != nil {
+            guard let cover = saved.replacingClassroomTitle(words) else { throw MCPToolError("未能刷新已保存的课堂封面。") }
+            result.firstFrameCover = cover
+        } else {
+            guard let start = p.clips.filter({ $0.kind == .video }).map(\.start).min(),
+                  let cover = await FirstFrameCover.classroom(for: result, title: words, at: start, model: model) else {
+                throw MCPToolError("请先将课堂片段加入时间线，再设置封面标题。")
+            }
+            result.firstFrameCover = cover
+        }
+        return result
+    }
+
+    static func applyNamedHeading(_ request: String, model: EditorModel) -> Bool {
+        let base = model.project
+        guard base.classroomBackground == true, base.firstFrameCover != nil, isHeadingRequest(request),
+              let title = specifiedHeading(in: request) else { return false }
+        let file = model.fileURL
+        Task { @MainActor in
+            do {
+                let result = try await setCoverTitle(title, in: base, model: model)
+                guard model.fileURL == file, model.project == base else { return }
+                model.mutate { $0 = result }
+                model.magicNote = .init(agent: nil, text: "封面标题已更新为《" + title + "》。", changed: result != base)
+            } catch {
+                model.magicNote = .init(agent: nil, text: error.localizedDescription, changed: false)
+            }
+        }
+        return true
     }
 
     static func assessmentOnly(_ request: String) -> Bool {
@@ -24,15 +157,17 @@ enum ClassroomCut {
               !["不要课堂背景", "关闭课堂背景", "去掉金色背景", "不用课堂模板"].contains(where: request.contains),
               !assessmentOnly(request), !draft.defaultCaptionTargets.isEmpty else { return false }
         if requested(request) { return true }
+        if coveringHeadings(in: draft).contains(where: { base.clip($0.id)?.text.string != $0.text.string }) { return true }
         let original = Set(base.clips.filter { $0.kind == .video }.map(\.id))
         let final = Set(draft.clips.filter { $0.kind == .video }.map(\.id))
         return !final.isEmpty && original.isDisjoint(with: final)
     }
 
-    static func finish(_ input: Project, base: Project, request: String, model: EditorModel,
+    static func finish(_ input: Project, base: Project, request: String, model: EditorModel, excerpt: CourseExcerpt? = nil, proposedTitle: String? = nil,
                        status: (String) -> Void) async throws -> Outcome {
         var project = input
         project.classroomBackground = true
+        if let excerpt { project.courseSelection = excerpt }
         var warnings = [String]()
         func omitted(_ names: [String]) -> Bool {
             names.contains { name in ["不要", "不用", "不加", "不需要", "去掉", "关闭", "取消", "不添加", "无"].contains { request.contains($0 + name) } }
@@ -72,7 +207,7 @@ enum ClassroomCut {
                 _ = await Transcripts.shared.ready(url)
             }
         }
-        if !["精确时间码", "严格按", "固定时长", "不要改切点"].contains(where: request.contains) {
+        if excerpt == nil, !["精确时间码", "严格按", "固定时长", "不要改切点"].contains(where: request.contains) {
             try await protectSpeechOpening(&project, model: model)
         }
         if !omitted(["字幕"]) {
@@ -110,9 +245,8 @@ enum ClassroomCut {
         if !omitted(["标题", "封面"]), let first = videos.first {
             status("正在生成课堂封面和固定标题")
             let tolerance = 1 / project.fps
-            let fixedHeading = project.clips.first { clip in
-                clip.kind == .text && !project.isLocked(clip.trackID) && clip.start <= first.start + tolerance &&
-                clip.end >= end - tolerance && (base.clip(clip.id) == nil || project.firstFrameCover == nil)
+            let fixedHeading = coveringHeadings(in: project).last { clip in
+                base.clip(clip.id)?.text.string != clip.text.string || project.firstFrameCover == nil
             }
             // Local Magic may supply the requested heading as a short opening title.
             let opening = project.clips.filter { $0.kind == .text && base.clip($0.id) == nil &&
@@ -121,11 +255,17 @@ enum ClassroomCut {
             var clean = project
             if let heading { clean.clips.removeAll { $0.id == heading.id } }
             let previous = project.firstFrameCover
-            let title = specifiedHeading(in: request) ?? heading?.text.string.components(separatedBy: .newlines).joined()
-                ?? [previous?.title, blocks.first?.text].compactMap { $0 }.first { !$0.isEmpty } ?? ""
+            let sameSelection = excerpt == nil || excerpt == base.courseSelection
+            let selectedWords = excerpt?.text.components(separatedBy: CharacterSet(charactersIn: "，。？！；,.;?!\n")).first { clause in
+                let words = clause.trimmingCharacters(in: .whitespacesAndNewlines)
+                return words.count >= 6 && !["你好", "大家好", "早上好"].contains(where: words.contains)
+            }
+            let candidates = [specifiedHeading(in: request), proposedTitle, heading?.text.string, sameSelection ? previous?.title : nil,
+                              excerpt?.topic, selectedWords, excerpt == nil ? blocks.first?.text : nil]
+            let title = candidates.compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }.first { !$0.isEmpty } ?? ""
             let reference = base.firstFrameCover?.titleStyle
             let style = reference?.fixedClassroomHeading == true ? reference! : CoverTitleStyle.classroomDefault
-            if previous == nil || previous?.title != title || previous?.classroomPlate == nil || previous?.titleStyle != style {
+            if !sameSelection || previous == nil || previous?.title != title || previous?.classroomPlate == nil || previous?.titleStyle != style {
                 if !title.isEmpty, let cover = await FirstFrameCover.classroom(for: clean, title: title, at: first.start, model: model, style: style) {
                     project.firstFrameCover = cover
                     if let heading { project.clips.removeAll { $0.id == heading.id } }
@@ -274,11 +414,13 @@ enum ClassroomCut {
     }
 
     private static func specifiedHeading(in request: String) -> String? {
-        for pattern in [#"标题(?:为|用|叫|写成|写|是)?[：:\s]*[“「《"]([^”」》"\n]+)[”」》"]"#,
-                        #"^\s*[.、0-9）)\s]*([^\n]{2,60}?)\s+\d{1,2}:\d{2}"#] {
+        let quoted = #"标题(?:文字)?(?:更?改为|改成|改为|换成|更新为|设为|设置为|为|用|叫|写成|写|是)?[：:\s]*[“「《"]([^”」》"]+)[”」》"]"#
+        let unquoted = #"^\s*(?:请|帮我|只|把|将|这个|封面|主|\s)*标题(?:改成|改为|换成|更新为|设为|设置为)[：:\s]*([^“「《"\n]+)\s*$"#
+        let timed = #"^\s*[.、0-9）)\s]*([^\n]{2,60}?)\s+\d{1,2}:\d{2}"#
+        for (text, pattern) in [(request, quoted), (withoutProtectedItems(request), unquoted), (request, timed)] {
             if let re = try? NSRegularExpression(pattern: pattern),
-               let group = re.firstMatch(in: request, range: NSRange(request.startIndex..., in: request)),
-               let range = Range(group.range(at: 1), in: request) { return String(request[range]) }
+               let group = re.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+               let range = Range(group.range(at: 1), in: text) { return String(text[range]) }
         }
         return nil
     }

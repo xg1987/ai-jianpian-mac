@@ -1080,6 +1080,15 @@ struct MagicNoteView: View {
 @MainActor
 enum LocalMagic {
     static func run(_ typedWithMarkers: String, model: EditorModel) {
+        if ClassroomCut.applyNamedHeading(typedWithMarkers, model: model) { return }
+        if model.project.firstFrameCover != nil, ClassroomCut.isHeadingRequest(typedWithMarkers) {
+            model.magicNote = .init(agent: nil, text: "可输入“把封面标题改成《新标题》”，或选择已连接的剪辑助手来拟标题。", changed: false)
+            return
+        }
+        if let excerpt = model.courseExcerpt {
+            ClassroomCut.startExcerpt(excerpt, request: typedWithMarkers, model: model)
+            return
+        }
         if LocalSpeech.cutOpening(typedWithMarkers, model: model) { return }
         // Markers named with @ are read as their times ("from @Jump to @Landing" is "from 0:12 to 0:18").
         let typed = MagicMention.markersAsTimes(typedWithMarkers, project: model.project)

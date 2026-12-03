@@ -196,7 +196,7 @@ final class PlaybackEngine {
             kCVPixelBufferIOSurfacePropertiesKey as String: [String: Any](),
         ])
         item.add(output)
-        if let span = loopSpan { item.forwardPlaybackEndTime = CompositionBuilder.time(span.end) }
+        item.forwardPlaybackEndTime = playbackEndTime
         // Playing: the new edit takes over in step with the playhead, with no pause.
         if isPlaying, handOff(item, output: output, signature: built.signature) { return }
         install(item, output: output, signature: built.signature, at: time)
@@ -503,14 +503,24 @@ final class PlaybackEngine {
     /// When the spare is set to start (host time, seconds).
     private var swapAt: Double?
 
+    /// A selected run of words stops at its source end, even if the window is hidden.
+    var auditionEnd: Double? {
+        didSet {
+            if auditionEnd != oldValue { player.currentItem?.forwardPlaybackEndTime = playbackEndTime }
+        }
+    }
+    private var playbackEndTime: CMTime {
+        (auditionEnd ?? loopSpan?.end).map { CompositionBuilder.time($0) } ?? .invalid
+    }
+
     /// What's being looped while playing (nil: not looping). The player stops itself at its end.
     var loopSpan: (start: Double, end: Double)? {
         didSet {
             guard loopSpan?.start != oldValue?.start || loopSpan?.end != oldValue?.end else { return }
-            player.currentItem?.forwardPlaybackEndTime = loopSpan.map { CompositionBuilder.time($0.end) } ?? .invalid
+            player.currentItem?.forwardPlaybackEndTime = playbackEndTime
             audio.setLoop(loopSpan)
             if handingOff {
-                spare.currentItem?.forwardPlaybackEndTime = loopSpan.map { CompositionBuilder.time($0.end) } ?? .invalid
+                spare.currentItem?.forwardPlaybackEndTime = playbackEndTime
                 return
             }
             if loopSpan == nil { dropSpare() } else { primeSpare() }

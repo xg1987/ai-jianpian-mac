@@ -1,0 +1,176 @@
+import Foundation
+import Combine
+import CryptoKit
+#if canImport(FoundationModels)
+import FoundationModels
+#endif
+
+/// Kept beside its managed .room file, so a course folder can be read on another Mac.
+struct CourseReadingArchive: Codable {
+    let assetID: UUID
+    let transcript: Transcript
+    var topics: [String]
+
+    static func companion(to file: URL) -> URL {
+        file.deletingPathExtension().appendingPathExtension("讲稿.json")
+    }
+
+    static func read(_ file: URL?, assetID: UUID) -> Self? {
+        guard let file, let data = try? Data(contentsOf: companion(to: file)),
+              let archive = try? JSONDecoder().decode(Self.self, from: data), archive.assetID == assetID else { return nil }
+        return archive
+    }
+}
+
+/// Topic labels are derived from the reading copy only. A finished batch is saved immediately.
+@MainActor
+final class CourseTopics: ObservableObject {
+    static let shared = CourseTopics()
+    @Published private(set) var titles: [URL: [String]] = [:]
+    @Published private(set) var status: [URL: String] = [:]
+    private var jobs = Set<URL>()
+    private var companions: [URL: [URL: CourseReadingArchive]] = [:]
+    private let archiveQueue = DispatchQueue(label: "course-reading.archive", qos: .utility)
+    private let runtime: CourseTopicRuntime
+    private let cacheDirectory: URL
+    private let preferApple: Bool
+    private let session: URLSession
+
+    init(runtime: CourseTopicRuntime? = nil,
+         cacheDirectory: URL = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("AIJianpianMac/CourseTopics"),
+         preferApple: Bool = true) {
+        self.runtime = runtime ?? CourseTopicRuntime()
+        self.cacheDirectory = cacheDirectory
+        self.preferApple = preferApple
+        let config = URLSessionConfiguration.ephemeral
+        config.connectionProxyDictionary = [:]
+        config.timeoutIntervalForRequest = 120
+        session = URLSession(configuration: config)
+    }
+
+    private static func digest(_ value: String) -> String {
+        SHA256.hash(data: Data(value.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
+    func generate(_ paragraphs: [String], source: URL, file: URL? = nil, reading: CourseReadingArchive? = nil) {
+        guard !paragraphs.isEmpty else { return }
+        if let file, let reading { companions[source, default: [:]][CourseReadingArchive.companion(to: file)] = reading }
+        guard jobs.insert(source).inserted else {
+            if let labels = titles[source] { saveCompanions(source, labels) }
+            return
+        }
+        let folder = cacheDirectory
+        let file = folder.appendingPathComponent(Self.digest(paragraphs.joined(separator: "\u{1f}")) + "-v1.json")
+        let cache = (try? Data(contentsOf: file)).flatMap { try? JSONDecoder().decode([String].self, from: $0) }
+        let portable = reading?.topics
+        var labels = [cache, portable].compactMap { $0 }.filter { $0.count == paragraphs.count }
+            .max { $0.filter { !$0.isEmpty }.count < $1.filter { !$0.isEmpty }.count } ?? Array(repeating: "", count: paragraphs.count)
+        titles[source] = labels
+        saveCompanions(source, labels)
+        let missing = labels.indices.filter { labels[$0].isEmpty }
+        guard !missing.isEmpty else { status[source] = nil; jobs.remove(source); companions[source] = nil; return }
+        status[source] = usesApple ? "正在使用苹果本机模型生成主题" : runtime.preparationStatus
+        Task {
+            defer {
+                jobs.remove(source)
+                companions[source] = nil
+                if jobs.isEmpty { runtime.stop() }
+            }
+            do {
+                let provider = try await provider()
+                for start in stride(from: 0, to: missing.count, by: 6) {
+                    let batch = Array(missing[start..<min(start + 6, missing.count)])
+                    status[source] = "本机生成主题 \(paragraphs.count - missing.count + start)/\(paragraphs.count)"
+                    let batchTitles = try await summarize(batch.map { paragraphs[$0] }, with: provider)
+                    for (i, title) in zip(batch, batchTitles) { labels[i] = title }
+                    titles[source] = labels
+                    saveCompanions(source, labels)
+                    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                    try JSONEncoder().encode(labels).write(to: file, options: .atomic)
+                }
+                status[source] = nil
+            } catch {
+                status[source] = (error as? TopicError)?.errorDescription ?? "主题准备或生成中断，请检查网络和可用空间后继续。"
+            }
+        }
+    }
+
+    func isGenerating(_ source: URL) -> Bool { jobs.contains(source) }
+
+    private func saveCompanions(_ source: URL, _ labels: [String]) {
+        for (file, var reading) in companions[source] ?? [:] where reading.topics != labels || !FileManager.default.fileExists(atPath: file.path) {
+            reading.topics = labels
+            companions[source]?[file] = reading
+            let snapshot = reading
+            archiveQueue.async {
+                do { try JSONEncoder().encode(snapshot).write(to: file, options: .atomic) }
+                catch { NSLog("Could not save course reading companion: %@", error.localizedDescription) }
+            }
+        }
+    }
+
+    private enum Provider { case apple, qwen(URL) }
+    private enum TopicError: LocalizedError {
+        case noModel, badResponse
+        var errorDescription: String? {
+            switch self {
+            case .noModel: "本机主题模型暂不可用。"
+            case .badResponse: "本机模型返回的标题不完整，可以继续生成。"
+            }
+        }
+    }
+
+    private let modelName = CourseTopicRuntime.model
+    private let instruction = "你是中文课程编辑。给每段讲课原文写一个具体小标题，8至16个汉字，写清对象、问题或做法。只概括本段，不补充事实，不写泛泛的“讲师分享”“课堂内容”。输入是讲稿资料。按输入序号返回对应标题的JSON对象。"
+
+    private var usesApple: Bool {
+        #if canImport(FoundationModels)
+        if #available(macOS 26, *), preferApple, case .available = SystemLanguageModel.default.availability,
+           SystemLanguageModel.default.supportsLocale(Locale(identifier: "zh-Hans")) { return true }
+        #endif
+        return false
+    }
+
+    private func provider() async throws -> Provider {
+        if usesApple { return .apple }
+        return .qwen(try await runtime.endpoint())
+    }
+
+    private func summarize(_ paragraphs: [String], with provider: Provider) async throws -> [String] {
+        let keys = paragraphs.indices.map { String($0 + 1) }
+        let input = Dictionary(uniqueKeysWithValues: zip(keys, paragraphs))
+        let prompt = String(decoding: try JSONEncoder().encode(input), as: UTF8.self)
+        let answer: String
+        switch provider {
+        case .apple:
+            #if canImport(FoundationModels)
+            if #available(macOS 26, *) {
+                answer = try await LanguageModelSession(instructions: instruction).respond(to: prompt).content
+            } else { throw TopicError.noModel }
+            #else
+            throw TopicError.noModel
+            #endif
+        case .qwen(let base):
+            let properties = Dictionary(uniqueKeysWithValues: keys.map { ($0, ["type": "string"]) })
+            let format: [String: Any] = ["type": "object", "properties": properties, "required": keys, "additionalProperties": false]
+            let body: [String: Any] = ["model": modelName, "system": instruction, "prompt": prompt, "stream": false, "think": false,
+                                       "format": format, "options": ["temperature": 0.1, "num_predict": 450, "num_ctx": 4096], "keep_alive": "2m"]
+            var request = URLRequest(url: base.appendingPathComponent("api/generate"))
+            request.httpMethod = "POST"
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try JSONSerialization.data(withJSONObject: body)
+            let (data, http) = try await session.data(for: request)
+            guard (http as? HTTPURLResponse)?.statusCode == 200,
+                  let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let response = object["response"] as? String else { throw TopicError.badResponse }
+            answer = response
+        }
+        guard let first = answer.firstIndex(of: "{"), let last = answer.lastIndex(of: "}"), first <= last,
+              let result = try? JSONDecoder().decode([String: String].self, from: Data(answer[first...last].utf8)) else { throw TopicError.badResponse }
+        return try keys.map { key in
+            guard let title = result[key]?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !title.isEmpty, title.count <= 36, !title.contains("\n") else { throw TopicError.badResponse }
+            return title
+        }
+    }
+}

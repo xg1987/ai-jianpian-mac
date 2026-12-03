@@ -9,6 +9,15 @@ import VideoToolbox
 enum SelfTest {
     nonisolated static func runIfRequested() {
         let args = CommandLine.arguments
+        if args.contains("--selftest"), let i = args.firstIndex(of: "--classroom-title"), args.count > i + 2 {
+            Task { @MainActor in
+                do {
+                    try await classroomTitle(input: URL(fileURLWithPath: args[i+1]), directory: URL(fileURLWithPath: args[i+2]))
+                    exit(0)
+                } catch { log("Classroom title failed: \(error.localizedDescription)"); exit(1) }
+            }
+            return
+        }
         if args.contains("--selftest"), let i = args.firstIndex(of: "--classroom-cut"), args.count > i + 2 {
             Task { @MainActor in
                 do {
@@ -400,6 +409,69 @@ enum SelfTest {
         defer { CVPixelBufferUnlockBaseAddress(b, .readOnly) }
         let base = CVPixelBufferGetBaseAddressOfPlane(b, 0)!.assumingMemoryBound(to: UInt16.self), row = CVPixelBufferGetBytesPerRowOfPlane(b, 0) / 2
         return points.map { x, y in (Double(base[y * row + x] >> 6) - 64) / 876 }
+    }
+
+    /// Reproduce a second editing pass over the same shots with an older full-length title on V2.
+    private static func classroomTitle(input: URL, directory: URL) async throws {
+        func check(_ value: Bool, _ message: String) throws { if !value { throw MCPToolError(message) } }
+        let base = try JSONDecoder().decode(SavedDocument.self, from: Data(contentsOf: input)).project
+        guard let overlay = base.clips.first(where: { $0.kind == .text && $0.start == 0 && $0.end >= base.duration - 1/base.fps }),
+              let original = base.firstFrameCover, let id = base.courseSourceID else { throw MCPToolError("Missing classroom reproduction") }
+        let model = EditorModel(background: true)
+        var earlier = base
+        try check(ClassroomCut.isHeadingRequest("只刷新封面标题，不要动视频和配乐"), "A protected track disabled the title-only route")
+        try check(!ClassroomCut.isHeadingRequest("改标题，再剪掉开头") && !ClassroomCut.isHeadingRequest("先别改，只列几个标题备选"), "Multi-action or read-only request accepted as title-only")
+        earlier.clips.removeAll { $0.id == overlay.id }
+        try check(ClassroomCut.applies(base: earlier, draft: base, request: "根据目前的素材设计作品"), "Reused shots skipped cover finalization")
+        let draft = MCPDraft.open(base, model: model)
+        defer { draft.close() }
+        draft.onlyCoverTitle = true
+        do {
+            _ = try await MCPTools.call("delete_clips", ["clip_ids": [overlay.id.uuidString]], model: model, client: nil, draft: draft)
+            throw MCPToolError("Title edit allowed a deletion")
+        } catch let error as MCPToolError { try check(error.message.contains("只更新"), error.message) }
+        // Old and new agents both update the cover, without creating a text clip.
+        let title = overlay.text.string
+        for command in ["add_title", "set_cover_title"] {
+            _ = try await MCPTools.call(command, ["text": title], model: model, client: nil, draft: draft)
+        }
+        let result = draft.project
+        try check(draft.changedOnlySavedCover, "A pure cover tool call triggered full timeline finalization")
+        guard let cover = result.firstFrameCover else { throw MCPToolError("Missing cover") }
+        try check(cover.title == title && cover.sourceTime == original.sourceTime && cover.base == original.base &&
+                  cover.titleStyle == original.titleStyle && cover.template == original.template, "Frame, lettering or headline differs")
+        try check(cover.picture != original.picture && cover.thumbnail != original.thumbnail && cover.classroomPlate != original.classroomPlate, "A cached title image was stale")
+        var expected = earlier
+        expected.firstFrameCover = cover
+        try check(result == expected && result.duration == base.duration, "Title refresh changed unrelated project data")
+        try check(draft.steps.count == 1, "Identical title created an extra history step")
+        draft.undo()
+        try check(draft.project == base, "Undo did not restore the original project")
+        draft.redo()
+        try check(draft.project == result, "Redo did not restore the title")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let file = directory.appendingPathComponent("课堂标题修正.room")
+        try JSONEncoder().encode(SavedDocument(project: result)).write(to: file, options: .atomic)
+        let reopened = try JSONDecoder().decode(SavedDocument.self, from: Data(contentsOf: file)).project
+        try check(reopened == result, "Reopened title differs")
+        let sources = base.clips.filter { $0.assetID == id }
+        guard let lo = sources.map(\.sourceStart).min(), let hi = sources.map({ $0.sourceStart + $0.sourceLength }).max() else { throw MCPToolError("No original recording") }
+        var bounded = result
+        let scope = CourseExcerpt(assetID: id, time: lo...hi, text: "讲稿选段")
+        bounded.courseSelection = scope
+        let saved = try JSONDecoder().decode(Project.self, from: JSONEncoder().encode(bounded))
+        try check(saved.courseSelection == scope && scope.containsSpeech(in: saved), "Source selection missing after reopen")
+        let followup = MCPDraft.open(saved, model: model)
+        defer { followup.close() }
+        followup.courseExcerpt = saved.courseSelection
+        if let last = sources.max(by: { $0.sourceStart + $0.sourceLength < $1.sourceStart + $1.sourceLength }) {
+            do {
+                _ = try await MCPTools.call("trim_clip", ["clip_id": last.id.uuidString, "end": last.end + 3], model: model, client: nil, draft: followup)
+                throw MCPToolError("Follow-up edit crossed its saved selection")
+            } catch let error as MCPToolError { try check(error.message.contains("越过"), error.message) }
+            try check(followup.project == saved, "Rejected trim changed the cut")
+        }
+        log("Classroom title, saved scope, undo and reopen passed")
     }
 
     /// A real speech-led draft that previously had a timeline heading, custom caption overrides and no mix.

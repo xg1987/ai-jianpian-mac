@@ -115,6 +115,7 @@ final class MagicShow: NSObject {
     /// edit nothing has changed; mid-edit, everything the swarm has done so far is put back.
     static func stopAll() {
         runID += 1
+        ClassroomCut.stopExcerpt()
         if let show = current, !show.agentMode { show.abort() }
         MagicAgent.shared.stop()
         MagicThinking.current?.end()
@@ -324,10 +325,15 @@ final class MagicShow: NSObject {
             if let cut = plan {
                 var proposed = cut.base
                 for task in cut.tasks { task.edit.apply(&proposed, 1) }
+                if let excerpt = model.project.courseSelection, !excerpt.containsSpeech(in: proposed) {
+                    state.busy = false; state.status = nil; MagicThinking.current?.end()
+                    done?("剪辑结果超出了讲稿选段，当前时间线已保留。", false)
+                    return
+                }
                 if ClassroomCut.applies(base: model.project, draft: proposed, request: request) {
                     let snapshot = model.project
                     do {
-                        let finished = try await ClassroomCut.finish(proposed, base: snapshot, request: request, model: model) { state.status = $0 }
+                        let finished = try await ClassroomCut.finish(proposed, base: snapshot, request: request, model: model, excerpt: snapshot.courseSelection) { state.status = $0 }
                         guard run == runID else { return }
                         guard model.project == snapshot else {
                             state.busy = false; state.status = nil; MagicThinking.current?.end()

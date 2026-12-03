@@ -75,7 +75,49 @@ final class Workspace: ObservableObject {
         select(model)
     }
 
-    /// Opens a project: in front if it's already open, else in the tab in front when that's empty, else in a new tab.
+    /// Opens a separate reading project for this source, reusing its tab until it contains an edit.
+    func openCourseReader(_ asset: MediaAsset) {
+        guard !locked else { return }
+        let source = URL(fileURLWithPath: asset.path).standardizedFileURL.resolvingSymlinksInPath()
+        let fm = FileManager.default
+        // Test windows keep their real documents beside the isolated launch project.
+        let root: URL
+        if !persists, let i = CommandLine.arguments.firstIndex(of: "--open"), i + 1 < CommandLine.arguments.count {
+            root = URL(fileURLWithPath: CommandLine.arguments[i + 1]).deletingLastPathComponent()
+        } else {
+            root = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("AIJianpianMac")
+        }
+        let key = ReverseAudio.cacheName(for: source).split(separator: "-").last.map(String.init) ?? asset.id.uuidString
+        let folder = root.appendingPathComponent("讲稿工程").appendingPathComponent(key)
+        for tab in tabs {
+            if tab.needsRestore {
+                guard let path = tab.openPath,
+                      URL(fileURLWithPath: path).deletingLastPathComponent().deletingLastPathComponent().standardizedFileURL.path == folder.standardizedFileURL.path else { continue }
+                tab.restoreIfNeeded()
+            }
+            guard let other = tab.project.readingSource,
+                  URL(fileURLWithPath: other.path).standardizedFileURL.resolvingSymlinksInPath() == source else { continue }
+            select(tab)
+            tab.openReadingPanel()
+            return
+        }
+        do {
+            let directory = folder.appendingPathComponent(UUID().uuidString, isDirectory: true)
+            try fm.createDirectory(at: directory, withIntermediateDirectories: true)
+            let stem = String(Project.exportFileStem(asset.name).prefix(48))
+            let file = directory.appendingPathComponent("原课讲稿 · " + stem).appendingPathExtension("room")
+            var project = Project()
+            project.assets = [asset]
+            project.courseSourceID = asset.id
+            project.stampRelativePaths(projectDir: directory)
+            try JSONEncoder().encode(SavedDocument(project: project)).write(to: file, options: .atomic)
+            open(file)
+        } catch {
+            active.importError = "无法创建原课讲稿工程。" + error.localizedDescription
+        }
+    }
+
+    /// Opens a saved project, reusing its tab if it is already open.
     func open(_ url: URL) {
         let path = url.standardizedFileURL.path
         if let open = tabs.first(where: { $0.openPath == path }) { select(open); return }

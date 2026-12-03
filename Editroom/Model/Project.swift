@@ -521,6 +521,10 @@ struct Project: Codable, Equatable {
     // A missing value on a decoded legacy document preserves its original canvas.
     var classroomBackground: Bool? = true
     var firstFrameCover: FirstFrameCover?
+    /// The original for an independent full-course reading project.
+    var courseSourceID: UUID?
+    var courseSelection: CourseExcerpt?
+    var readingSource: MediaAsset? { clips.isEmpty ? asset(courseSourceID) : nil }
     var isHDR: Bool { hdr == true }
 
     var width = 1080

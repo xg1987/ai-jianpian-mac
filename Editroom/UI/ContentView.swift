@@ -7,6 +7,8 @@ struct ContentView: View {
     @AppStorage("magicEnabled") private var magicEnabled = true
     @State private var dropTargeted = false
     @State private var section = EditingSection.media
+    private var showsCourseTranscript: Bool { model.showsCourseTranscript }
+    @State private var transcriptWidth: CGFloat = 470
     /// While Magic works the editor is locked: nothing under the mouse reacts (hover, scrubbing).
     @ObservedObject private var magic = MagicState.shared
     private var locked: Bool { magic.stage != nil }
@@ -53,25 +55,38 @@ struct ContentView: View {
                         Splitter(vertical: true) { x in
                             layout.libraryWidth = min(maxLibraryWidth, max(320, x - frame.minX))
                         }
-                        PreviewView(model: model)
-                        Splitter(vertical: true) { x in
+                    }
+                    .allowsHitTesting(!locked)
+                    PreviewView(model: model)
+                        .overlay(alignment: .topTrailing) {
+                            CourseReaderButton(model: model).padding(10)
+                        }
+                        .allowsHitTesting(!locked)
+                    Splitter(vertical: true) { x in
+                        if showsCourseTranscript {
+                            transcriptWidth = min(maxInspectorWidth, max(300, frame.maxX - x))
+                        } else {
                             layout.inspectorWidth = min(maxInspectorWidth, max(260, frame.maxX - x))
                         }
                     }
-                    .allowsHitTesting(!locked)
-                    let showingMagic = magicEnabled && model.magicPlacement == .sidebar
-                    InspectorView(model: model)
-                        .opacity(showingMagic ? 0 : 1)
-                        .accessibilityHidden(showingMagic)
-                        .allowsHitTesting(!locked && !showingMagic)
-                        .overlay {
-                            if showingMagic {
-                                MagicPanel(model: model)
-                                    .background(MagicAnchor(key: "magicSidebar"))
+                    if showsCourseTranscript {
+                        CourseTranscriptReader(model: model, close: { model.showsCourseTranscript = false })
+                            .frame(width: min(transcriptWidth, maxInspectorWidth))
+                    } else {
+                        let showingMagic = magicEnabled && model.magicPlacement == .sidebar
+                        InspectorView(model: model)
+                            .opacity(showingMagic ? 0 : 1)
+                            .accessibilityHidden(showingMagic)
+                            .allowsHitTesting(!locked && !showingMagic)
+                            .overlay {
+                                if showingMagic {
+                                    MagicPanel(model: model)
+                                        .background(MagicAnchor(key: "magicSidebar"))
+                                }
                             }
-                        }
-                        .frame(width: min(layout.inspectorWidth, maxInspectorWidth))
-                        .background(MagicAnchor(key: "inspector"))
+                            .frame(width: min(layout.inspectorWidth, maxInspectorWidth))
+                            .background(MagicAnchor(key: "inspector"))
+                    }
                 }
                 Splitter(vertical: false) { y in
                     layout.timelineHeight = min(max(200, geo.size.height - 240), max(170, frame.maxY - y))
@@ -80,9 +95,20 @@ struct ContentView: View {
                     .frame(height: min(layout.timelineHeight, max(170, geo.size.height - 240)))
                     .allowsHitTesting(!locked)
             }
+            .onChange(of: model.magicPlacement) { _, value in
+                if value == .sidebar { model.showsCourseTranscript = false }
+            }
+            .onChange(of: showsCourseTranscript) { _, open in
+                if !open, model.project.readingSource == nil { model.returnToEditedPreview() }
+            }
             .onChange(of: model.mediaReveal) { _, reveal in if reveal != nil { section = .media } }
             // A Media item being scrubbed when Magic starts lets the viewer go back.
-            .onChange(of: locked) { _, now in if now { model.sourcePreview.clear() } }
+            .onChange(of: locked) { _, now in
+                if now {
+                    model.returnToEditedPreview()
+                    model.sourcePreview.clear()
+                }
+            }
             // A hairline under the title bar.
             .overlay(alignment: .top) { Hairline(solid: true) }
             }
@@ -356,8 +382,8 @@ enum KeyCommands {
         case .stepForward: model.step(frames: 1)
         case .previousEdit: model.jumpToEdit(forward: false)
         case .nextEdit: model.jumpToEdit(forward: true)
-        case .goToStart: model.seek(to: 0)
-        case .goToEnd: model.seek(to: model.project.duration)
+        case .goToStart: model.seekViewer(to: 0)
+        case .goToEnd: model.seekViewer(to: model.viewerProject.duration)
         case .loop: model.loop.toggle()
         case .fullScreenViewer: model.toggleViewerFullScreen()
         case .selectTool: model.tool = .move

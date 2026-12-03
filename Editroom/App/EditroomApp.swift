@@ -168,6 +168,7 @@ enum MenuCleanup {
 /// Editroom › About Editroom: the standard panel, with one quiet line of credits under the version.
 enum EditorBrand {
     static var name: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "一宸国学文化" }
+    static var version: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "开发版" }
 }
 
 enum AboutPanel {

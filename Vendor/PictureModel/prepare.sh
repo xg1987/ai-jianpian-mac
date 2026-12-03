@@ -1,9 +1,11 @@
 #!/bin/bash
-# Install the pinned, compatible vision model into the editor's private store.
+# Install the bundled manifest into a private local model store.
 set -euo pipefail
-files="$(cd "$(dirname "$0")" && pwd)"
+files="${2:-$(cd "$(dirname "$0")" && pwd)}"
 store="$1"
-manifest="$store/manifests/registry.ollama.ai/library/gemma4/e4b"
+reference="${3:-library/gemma4/e4b}"
+seed="${4:-${OLLAMA_MODELS:-$HOME/.ollama/models}}"
+manifest="$store/manifests/registry.ollama.ai/$reference"
 mkdir -p "$store/blobs" "$(dirname "$manifest")"
 if cmp -s "$manifest" "$files/manifest.json"; then
     complete=true
@@ -23,12 +25,25 @@ while read -r digest bytes; do
             [[ $(/usr/bin/openssl dgst -sha256 -r "$1" | cut -d' ' -f1) == "$digest" ]]
     }
     if valid "$blob"; then continue; fi
-    localBlob="$HOME/.ollama/models/blobs/$leaf"
+    localBlob="$seed/blobs/$leaf"
     if valid "$localBlob"; then
         ln "$localBlob" "$stage/$leaf" 2>/dev/null || cp "$localBlob" "$stage/$leaf"
     else
-        /usr/bin/curl -fLsS --retry 3 --connect-timeout 15 --speed-limit 1024 --speed-time 120 \
-            "https://registry.ollama.ai/v2/library/gemma4/blobs/sha256:$digest" -o "$stage/$leaf"
+        url="https://registry.ollama.ai/v2/${reference%/*}/blobs/sha256:$digest"
+        if [[ "$reference" == library/qwen3.5/9b ]]; then
+            mkdir -p "$store/.downloads"
+            part="$store/.downloads/$leaf.part"
+            if [[ -f "$part" && $(stat -f %z "$part") -ge "$bytes" ]] && ! valid "$part"; then rm -f "$part"; fi
+            if ! valid "$part"; then
+                /usr/bin/curl -fLsS --retry 3 --connect-timeout 15 --speed-limit 1024 --speed-time 120 \
+                    -C - -o "$part" "$url"
+            fi
+            valid "$part" || exit 1
+            mv "$part" "$stage/$leaf"
+        else
+            /usr/bin/curl -fLsS --retry 3 --connect-timeout 15 --speed-limit 1024 --speed-time 120 \
+                "$url" -o "$stage/$leaf"
+        fi
         valid "$stage/$leaf" || exit 1
     fi
     mv -f "$stage/$leaf" "$blob"

@@ -54,7 +54,7 @@ struct MagicPanel: View {
             if working {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
-                    Text(ai.running ? (ai.status ?? "正在分析素材") : "正在处理剪辑")
+                    Text(ai.running ? (ai.status ?? "正在分析素材") : (state.status ?? "正在处理剪辑"))
                         .font(EditorTypeface.ui(size: 12))
                         .foregroundStyle(Theme.text)
                     Spacer()
@@ -67,6 +67,18 @@ struct MagicPanel: View {
                 VStack(spacing: 0) {
                     ScrollViewReader { scroll in
                         ScrollView {
+                            if let excerpt = model.courseExcerpt {
+                                VStack(alignment: .leading, spacing: 7) {
+                                    HStack {
+                                        Text("已选原课片段").font(EditorTypeface.ui(size: 13, weight: .semibold))
+                                        Spacer()
+                                        Button("重新选段") { model.openReadingPanel() }.disabled(working)
+                                    }
+                                    Text(excerpt.timeLabel).font(.system(size: 11, design: .monospaced)).foregroundStyle(Theme.accent)
+                                    Text(excerpt.text).font(EditorTypeface.ui(size: 14)).textSelection(.enabled)
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading).padding(14)
+                            }
                             if !voice.reply.isEmpty {
                                 VStack(alignment: .leading, spacing: 6) {
                                     Label("语音回复", systemImage: "waveform")
