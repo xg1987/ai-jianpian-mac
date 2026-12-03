@@ -29,6 +29,7 @@ final class PersonalLibrary: ObservableObject {
         var seconds: Double
         var theme: String?
         var localURL: URL?
+        var resource: String?
         var key: String { "song-" + id }
         var isNarrationMusic: Bool { group == "音乐" && theme == "口播配乐" }
         var displayName: String {
@@ -51,9 +52,18 @@ final class PersonalLibrary: ObservableObject {
     let recordings: [Recording]
 
     private init() {
-        let bundled = (try? JSONDecoder().decode([Recording].self, from: Data(contentsOf: audioFolder.appendingPathComponent("catalog.json")))) ?? []
+        let folder = audioFolder
+        let catalog = (try? JSONDecoder().decode([Recording].self, from: Data(contentsOf: folder.appendingPathComponent("catalog.json")))) ?? []
+        let bundled = catalog.map { entry in
+            var item = entry
+            if let resource = item.resource { item.localURL = folder.appendingPathComponent(resource) }
+            return item
+        }
         let personal = Self.narrationMusic()
-        recordings = personal.isEmpty ? bundled : personal + bundled.filter { !$0.isNarrationMusic }
+        let personalIDs = Set(personal.map(\.id))
+        let bundledMusic = bundled.filter { $0.isNarrationMusic && !personalIDs.contains($0.id) }
+        let music = (personal + bundledMusic).sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        recordings = music + bundled.filter { !$0.isNarrationMusic }
         do {
             if FileManager.default.fileExists(atPath: file.path) {
                 items = try JSONDecoder().decode(Collection.self, from: Data(contentsOf: file))

@@ -28,6 +28,33 @@ struct CourseReadingArchive: Codable {
     }
 }
 
+struct CourseAnalysisProgress: Equatable, CustomStringConvertible {
+    let title: String
+    let fraction: Double?
+    let detail: String
+
+    init(_ title: String) {
+        self.title = title
+        fraction = nil
+        detail = ""
+    }
+
+    init(_ title: String, _ done: Int, of total: Int, unit: String) {
+        self.title = title
+        let count = min(max(0, done), max(0, total))
+        fraction = total > 0 ? Double(count) / Double(total) : nil
+        if unit == "字节" {
+            detail = [count, total].map { ByteCountFormatter.string(fromByteCount: Int64($0), countStyle: .file) }
+                .joined(separator: " / ")
+        } else {
+            detail = "\(count)/\(total) \(unit)"
+        }
+    }
+
+    var percent: String? { fraction.map { "\(Int(($0 * 100).rounded(.down)))%" } }
+    var description: String { [title, percent, detail].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ") }
+}
+
 /// Topic labels are derived from the reading copy only. A finished batch is saved immediately.
 @MainActor
 final class CourseTopics: ObservableObject {
@@ -35,7 +62,7 @@ final class CourseTopics: ObservableObject {
     @Published private(set) var titles: [URL: [String]] = [:]
     @Published private(set) var recommendations: [URL: [CourseRecommendation]] = [:]
     @Published private(set) var provisional: [URL: [CourseRecommendation]] = [:]
-    @Published private(set) var status: [URL: String] = [:]
+    @Published private(set) var status: [URL: CourseAnalysisProgress] = [:]
     private var jobs: [URL: String] = [:]
     private var companions: [URL: [URL: CourseReadingArchive]] = [:]
     private let archiveQueue = DispatchQueue(label: "course-reading.archive", qos: .utility)
@@ -82,8 +109,16 @@ final class CourseTopics: ObservableObject {
         var labels = [cache, portable].compactMap { $0 }.filter { $0.count == paragraphs.count }
             .max { $0.filter { !$0.isEmpty }.count < $1.filter { !$0.isEmpty }.count } ?? Array(repeating: "", count: paragraphs.count)
         let cachedPicks = (try? Data(contentsOf: picksFile)).flatMap { try? JSONDecoder().decode([CourseRecommendation].self, from: $0) }
-        let picks = [reading?.currentRecommendations, cachedPicks].compactMap { $0 }.first {
-            $0.allSatisfy { $0.isValid(in: sentences) } && Set($0.map(\.id)).count == $0.count
+        func valid(_ values: [CourseRecommendation]) -> Bool {
+            values.allSatisfy { $0.isValid(in: sentences) } && Set(values.map(\.id)).count == values.count
+        }
+        let picks = [reading?.currentRecommendations, cachedPicks].compactMap { $0 }.first(where: valid)
+        var previous: [CourseRecommendation]?
+        if picks == nil {
+            let oldFile = folder.appendingPathComponent(key + "-picks-v4.json")
+            let oldCache = (try? Data(contentsOf: oldFile)).flatMap { try? JSONDecoder().decode([CourseRecommendation].self, from: $0) }
+            previous = [reading?.recommendationRevision == 4 ? reading?.recommendations : nil, oldCache]
+                .compactMap { $0 }.first(where: valid)
         }
         provisional[source] = nil
         recommendations[source] = picks
@@ -93,7 +128,9 @@ final class CourseTopics: ObservableObject {
         guard !missing.isEmpty || (!sentences.isEmpty && picks == nil) else {
             status[source] = nil; jobs[source] = nil; companions[source] = nil; return
         }
-        status[source] = usesApple ? "正在使用苹果本机模型生成主题" : runtime.preparationStatus
+        let apple = usesApple
+        let titled = paragraphs.count - missing.count
+        status[source] = apple ? .init("正在准备段落主题", titled, of: paragraphs.count, unit: "段") : runtime.preparationProgress
         Task {
             defer {
                 if jobs[source] == key {
@@ -103,11 +140,21 @@ final class CourseTopics: ObservableObject {
                 if jobs.isEmpty { runtime.stop() }
             }
             do {
+                let preparation = Task { @MainActor in
+                    guard !apple else { return }
+                    while !Task.isCancelled, jobs[source] == key {
+                        let next = runtime.preparationProgress
+                        if status[source] != next { status[source] = next }
+                        do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                    }
+                }
+                defer { preparation.cancel() }
                 let provider = try await provider()
+                preparation.cancel()
                 guard jobs[source] == key else { return }
                 for start in stride(from: 0, to: missing.count, by: 6) {
                     let batch = Array(missing[start..<min(start + 6, missing.count)])
-                    status[source] = "本机生成主题 \(paragraphs.count - missing.count + start)/\(paragraphs.count)"
+                    status[source] = .init("正在整理段落主题", titled + start, of: paragraphs.count, unit: "段")
                     let batchTitles = try await summarize(batch.map { paragraphs[$0] }, with: provider)
                     guard jobs[source] == key else { return }
                     for (i, title) in zip(batch, batchTitles) { labels[i] = title }
@@ -115,9 +162,10 @@ final class CourseTopics: ObservableObject {
                     saveCompanions(source, labels)
                     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
                     try JSONEncoder().encode(labels).write(to: file, options: .atomic)
+                    status[source] = .init("正在整理段落主题", titled + start + batch.count, of: paragraphs.count, unit: "段")
                 }
                 if !sentences.isEmpty, picks == nil {
-                    let result = try await shortlist(titles: labels, sentences: sentences, with: provider) { message, verified in
+                    let result = try await shortlist(titles: labels, sentences: sentences, with: provider, previous: previous) { message, verified in
                         guard self.jobs[source] == key else { throw CancellationError() }
                         if self.provisional[source] != verified { self.provisional[source] = verified }
                         self.status[source] = message
@@ -132,7 +180,7 @@ final class CourseTopics: ObservableObject {
                 status[source] = nil
             } catch {
                 guard jobs[source] == key else { return }
-                status[source] = (error as? TopicError)?.errorDescription ?? "讲稿分析中断，可继续生成。"
+                status[source] = .init((error as? TopicError)?.errorDescription ?? "讲稿分析中断，可继续生成。")
             }
         }
     }
@@ -141,10 +189,12 @@ final class CourseTopics: ObservableObject {
 
     private func saveCompanions(_ source: URL, _ labels: [String]) {
         let picks = recommendations[source]
-        for (file, var reading) in companions[source] ?? [:] where reading.topics != labels || reading.recommendations != picks || !FileManager.default.fileExists(atPath: file.path) {
+        for (file, var reading) in companions[source] ?? [:] where reading.topics != labels || (picks != nil && reading.currentRecommendations != picks) || !FileManager.default.fileExists(atPath: file.path) {
             reading.topics = labels
-            reading.recommendations = picks
-            reading.recommendationRevision = picks == nil ? nil : CourseRecommendation.revision
+            if let picks {
+                reading.recommendations = picks
+                reading.recommendationRevision = CourseRecommendation.revision
+            }
             companions[source]?[file] = reading
             let snapshot = reading
             archiveQueue.async {

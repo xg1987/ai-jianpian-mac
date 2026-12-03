@@ -102,6 +102,10 @@ struct Transcript: Codable, Hashable {
     }
 }
 
+enum TranscriptionStep: Sendable, Equatable {
+    case waitingForPlayback, preparing, installingLanguage, recognizing(seconds: Double), organizing
+}
+
 /// Transcripts for the library: made in the background, one file at a time, and kept on disk by file.
 @MainActor
 final class Transcripts: ObservableObject {
@@ -166,6 +170,14 @@ final class Transcripts: ObservableObject {
 
     /// Ready transcripts by file (path), and what's waiting or being made.
     @Published private(set) var states: [String: State] = [:]
+    struct ProgressSnapshot {
+        let step: TranscriptionStep
+        let updated: Date
+    }
+    @Published private var activeProgress: ProgressSnapshot?
+    func progress(for url: URL) -> ProgressSnapshot? {
+        working == url && states[url.path] == .working ? activeProgress : nil
+    }
     private var made: [String: Transcript] = [:]
     private var queue: [URL] = []
     private var working: URL?
@@ -232,13 +244,30 @@ final class Transcripts: ObservableObject {
         let url = queue.removeFirst()
         working = url
         states[url.path] = .working
+        activeProgress = ProgressSnapshot(step: .preparing, updated: Date())
         let urgent = !(waiters[url.path]?.isEmpty ?? true)
+        let (events, reporter) = AsyncStream<TranscriptionStep>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        let observer = Task { @MainActor in
+            for await step in events {
+                guard self.states[url.path] == .working, self.activeProgress?.step != step else { continue }
+                if case .recognizing(let current) = step,
+                   case .recognizing(let last) = self.activeProgress?.step, current <= last { continue }
+                self.activeProgress = ProgressSnapshot(step: step, updated: Date())
+            }
+        }
         Task.detached(priority: urgent ? .utility : .background) {
-            if !urgent { await PlaybackGate.waitUntilIdle() }
-            let heard = await Self.transcribe(url)
+            if !urgent && PlaybackGate.isPlaying {
+                reporter.yield(.waitingForPlayback)
+                await PlaybackGate.waitUntilIdle()
+            }
+            reporter.yield(.preparing)
+            let heard = await Self.transcribe(url) { reporter.yield($0) }
+            reporter.finish()
+            await observer.value
             await MainActor.run {
                 let t = Transcripts.shared
                 t.working = nil
+                t.activeProgress = nil
                 var result: Transcript?
                 switch heard {
                 case .heard(let transcript): result = transcript
@@ -302,12 +331,12 @@ final class Transcripts: ObservableObject {
     enum Heard { case heard(Transcript), unsupported(String), failed }
 
     /// Every word in the file's sound, with its time, in the speech language. Empty if nothing's said.
-    nonisolated static func transcribe(_ url: URL) async -> Heard {
+    nonisolated static func transcribe(_ url: URL, report: (@Sendable (TranscriptionStep) -> Void)? = nil) async -> Heard {
         #if canImport(Speech)
         if #available(macOS 26, *) {
             let language = await resolve()
             guard let locale = language.locale else { return .unsupported(language.name) }
-            return (try? await SpeechReader.read(url, locale: locale)).flatMap { .heard($0) } ?? .failed
+            return (try? await SpeechReader.read(url, locale: locale, report: report)).flatMap { .heard($0) } ?? .failed
         }
         #endif
         return .failed
@@ -317,7 +346,8 @@ final class Transcripts: ObservableObject {
 #if canImport(Speech)
 @available(macOS 26, *)
 enum SpeechReader {
-    static func read(_ url: URL, locale: Locale, vocabulary: [String] = []) async throws -> Transcript? {
+    static func read(_ url: URL, locale: Locale, vocabulary: [String] = [],
+                     report: (@Sendable (TranscriptionStep) -> Void)? = nil) async throws -> Transcript? {
         let asset = AVURLAsset(url: url)
         guard let track = try await asset.loadTracks(withMediaType: .audio).first else {
             return Transcript(words: [], language: "")
@@ -326,7 +356,9 @@ enum SpeechReader {
                                             attributeOptions: [.audioTimeRange])
         // The language's model, once per Mac.
         if let request = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) {
+            report?(.installingLanguage)
             try await request.downloadAndInstall()
+            report?(.preparing)
         }
         guard let best = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [transcriber]),
               let format = AVAudioFormat(commonFormat: best.commonFormat, sampleRate: best.sampleRate,
@@ -350,6 +382,15 @@ enum SpeechReader {
 
         let (inputs, feed) = AsyncStream<AnalyzerInput>.makeStream()
         let analyzer = SpeechAnalyzer(modules: [transcriber])
+        if let report {
+            // Only the start of the volatile range marks finalized audio, including silent stretches.
+            await analyzer.setVolatileRangeChangedHandler { range, changedStart, _ in
+                let seconds = range.start.seconds
+                if changedStart, seconds.isFinite, seconds >= 0 {
+                    report(.recognizing(seconds: seconds.rounded(.down)))
+                }
+            }
+        }
         if !vocabulary.isEmpty {
             let context = AnalysisContext()
             context.contextualStrings[.general] = vocabulary
@@ -364,9 +405,12 @@ enum SpeechReader {
                     guard !text.isEmpty else { continue }
                     words.append(Transcript.Word(start: range.start.seconds, end: range.end.seconds, text: text))
                 }
+                let end = result.range.end.seconds
+                if result.isFinal, end.isFinite, end >= 0 { report?(.recognizing(seconds: end.rounded(.down))) }
             }
             return words
         }
+        report?(.recognizing(seconds: 0))
         try await analyzer.start(inputSequence: inputs)
         let stall = StallGuard(reader)
         defer { stall.stop() }
@@ -375,8 +419,15 @@ enum SpeechReader {
             if let buffer = pcm(sample, format: format) { feed.yield(AnalyzerInput(buffer: buffer)) }
         }
         feed.finish()
+        guard reader.status == .completed else {
+            await analyzer.cancelAndFinishNow()
+            throw reader.error ?? CocoaError(.fileReadUnknown)
+        }
         try await analyzer.finalizeAndFinishThroughEndOfInput()
-        let words = try await collect.value.sorted { $0.start < $1.start }
+        if report != nil { await analyzer.setVolatileRangeChangedHandler(nil) }
+        let collected = try await collect.value
+        report?(.organizing)
+        let words = collected.sorted { $0.start < $1.start }
         return Transcript(words: words, language: locale.identifier)
     }
 

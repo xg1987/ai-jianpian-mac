@@ -9,7 +9,7 @@ struct CourseReviewSentence {
 
 /// Only the editorial copy comes from the model. Sentence indices resolve against the source transcript.
 struct CourseRecommendation: Codable, Equatable, Identifiable {
-    static let revision = 4
+    static let revision = 5
     let paragraph: Int
     let first: Int
     let last: Int
@@ -29,8 +29,8 @@ struct CourseRecommendation: Codable, Equatable, Identifiable {
 
 extension CourseTopics {
     /// Every sentence goes through the first pass. Only time ranges and quotations from the original can be selected.
-    func shortlist(titles: [String], sentences: [CourseReviewSentence], with provider: Provider,
-                   progress: (String, [CourseRecommendation]) throws -> Void) async throws -> [CourseRecommendation] {
+    func shortlist(titles: [String], sentences: [CourseReviewSentence], with provider: Provider, previous: [CourseRecommendation]? = nil,
+                   progress: (CourseAnalysisProgress, [CourseRecommendation]) throws -> Void) async throws -> [CourseRecommendation] {
         guard let first = sentences.first, let last = sentences.last else { return [] }
         let duration = max(0, last.end - first.start)
         let target = max(duration >= 5400 ? 20 : 1, Int(ceil(duration / 360)))
@@ -50,52 +50,93 @@ extension CourseTopics {
         if !batch.isEmpty { batches.append(batch) }
 
         var result: [CourseRecommendation] = []
-        func accept(_ pick: CourseRecommendation) {
-            guard pick.isValid(in: sentences), !result.contains(where: { other in
-                other.paragraph == pick.paragraph || (other.first...other.last).overlaps(pick.first...pick.last)
-                    || Self.sameTopic(other.title, pick.title)
+        func accept(_ candidate: CourseRecommendation) async throws {
+            guard candidate.isValid(in: sentences), !result.contains(where: { other in
+                other.paragraph == candidate.paragraph || (other.first...other.last).overlaps(candidate.first...candidate.last)
             }) else { return }
+            let pick = try await checkedHeadline(candidate, sentences: sentences, with: provider)
+            guard !result.contains(where: { Self.sameTopic($0.title, pick.title) }) else { return }
             result.append(pick)
         }
+        // Assignments often start at the end of one paragraph and finish in the next batch.
+        // Review them as complete exercises before other topics use the same sentences.
+        let exercises = sentences.indices.filter { Self.introducesExercise(sentences[$0].text) }
+        for (index, start) in exercises.enumerated() {
+            var end = start
+            while end + 1 < sentences.count, end - start < 7,
+                  sentences[end + 1].end - sentences[start].start <= 100,
+                  sentences[end + 1].start - sentences[end].end <= 6 {
+                end += 1
+            }
+            try progress(.init("正在核对课堂练习", index, of: exercises.count, unit: "处"), result)
+            do {
+                if let pick = try await review(start...start, window: start...end, sentences: sentences, with: provider, exercise: true) {
+                    try await accept(pick)
+                }
+            } catch TopicError.badResponse {
+                // The normal full-course pass can still review this section.
+                continue
+            }
+        }
         var visited = 0
-        for block in batches {
+        if let previous {
+            // Revision 4 already covered the whole transcript. Recheck its headlines and add missed exercises.
+            for (index, pick) in previous.enumerated() {
+                try progress(.init("正在复核已有选题", index, of: previous.count, unit: "条"), result)
+                try await accept(pick)
+            }
+            if !previous.isEmpty {
+                try progress(.init("已复核已有选题", previous.count, of: previous.count, unit: "条"), result)
+            }
+            visited = available.count
+        }
+        for block in batches where previous == nil {
             let ids = block.flatMap { paragraphs[$0] ?? [] }
             guard let start = ids.first, let end = ids.last else { continue }
-            try progress("已读 \(visited)/\(available.count) 段 · 已找到 \(result.count) 条", result)
+            try progress(.init("正在通读讲稿、筛选推荐", visited, of: available.count, unit: "段"), result)
             do {
                 let selections = try await readBlock(start...end, sentences: sentences, with: provider)
-                for pick in selections { accept(pick) }
+                for pick in selections { try await accept(pick) }
             } catch TopicError.badResponse {
                 // A malformed batch must not silently skip a section of the course.
                 for paragraph in block {
                     guard let ids = paragraphs[paragraph], let first = ids.first, let last = ids.last else { continue }
-                    if let pick = try await review(first...last, window: first...last, sentences: sentences, with: provider) { accept(pick) }
+                    if let pick = try await review(first...last, window: first...last, sentences: sentences, with: provider) { try await accept(pick) }
                 }
             }
             visited += block.count
+            try progress(.init("正在通读讲稿、筛选推荐", visited, of: available.count, unit: "段"), result)
         }
 
         // If strong first-pass proposals were scarce or overlapped, alternate across the entire course.
         // Revisit every remaining paragraph if needed. An empty or purely administrative course can finish below target.
         let maxDepth = batches.map(\.count).max() ?? 0
+        let remaining = available.filter { paragraph in
+            guard let ids = paragraphs[paragraph], let first = ids.first, let last = ids.last else { return false }
+            return !result.contains { ($0.first...$0.last).overlaps(first...last) }
+        }
+        let toReview = Set(remaining)
+        var reviewed = 0
         for depth in 0..<maxDepth where result.count < target {
             for block in batches where depth < block.count && result.count < target {
                 let paragraph = block[depth]
-                guard let ids = paragraphs[paragraph], let first = ids.first, let last = ids.last,
-                      !result.contains(where: { ($0.first...$0.last).overlaps(first...last) }) else { continue }
-                try progress("已读完整堂课 · 正在复核候选 \(result.count)/\(target)", result)
+                guard toReview.contains(paragraph), let ids = paragraphs[paragraph], let first = ids.first, let last = ids.last else { continue }
+                try progress(.init("正在复核其余段落", reviewed, of: remaining.count, unit: "段"), result)
+                reviewed += 1
+                if result.contains(where: { ($0.first...$0.last).overlaps(first...last) }) { continue }
                 var left = first, right = last
                 if left > 0, sentences[left].start - sentences[left - 1].end <= 4 { left -= 1 }
                 if right + 1 < sentences.count, sentences[right + 1].start - sentences[right].end <= 4 { right += 1 }
-                if let pick = try await review(first...last, window: left...right, sentences: sentences, with: provider) { accept(pick) }
+                if let pick = try await review(first...last, window: left...right, sentences: sentences, with: provider) { try await accept(pick) }
             }
         }
         guard !result.isEmpty else { return [] }
-        try progress("已通读 \(visited) 段 · 正在给 \(result.count) 个选题排序", result)
         let summaries = Dictionary(uniqueKeysWithValues: result.map {
             ($0.first, $0.title + "｜" + $0.reason + "｜" + String(sentences[$0.evidence ?? $0.last].text.prefix(48)))
         })
-        let lead = (try? await prioritize(result.map(\.first), summaries: summaries, with: provider)) ?? []
+        let lead = (try? await prioritize(result.map(\.first), summaries: summaries, with: provider) { phase in
+            try progress(phase, result)
+        }) ?? []
         let order = Dictionary(uniqueKeysWithValues: lead.enumerated().map { ($0.element, $0.offset) })
         for i in result.indices { result[i].priority = order[result[i].first] != nil }
         return result.sorted {
@@ -104,18 +145,23 @@ extension CourseTopics {
         }
     }
 
-    private func prioritize(_ ids: [Int], summaries: [Int: String], with provider: Provider) async throws -> [Int] {
+    private func prioritize(_ ids: [Int], summaries: [Int: String], with provider: Provider,
+                            progress: (CourseAnalysisProgress) throws -> Void) async throws -> [Int] {
         var finalists = ids
+        var round = 1
         while finalists.count > 18 {
             var reduced: [Int] = []
             for start in stride(from: 0, to: finalists.count, by: 18) {
+                try progress(.init("正在给选题排序（第\(round)轮）", start, of: finalists.count, unit: "条"))
                 let group = Array(finalists[start..<min(start + 18, finalists.count)])
                 if group.count <= 5 { reduced += group }
                 else { reduced += try await rank(group, headings: summaries, limit: 5, with: provider) }
             }
             finalists = reduced
+            round += 1
         }
         if finalists.count <= 1 { return finalists }
+        try progress(.init("正在确定优先推荐", 0, of: finalists.count, unit: "条"))
         return try await rank(finalists, headings: summaries, limit: 5, with: provider)
     }
 
@@ -133,6 +179,53 @@ extension CourseTopics {
         let title, reason, verdict: String
     }
 
+    private static func introducesExercise(_ text: String) -> Bool {
+        let pattern = #"留(?:个|一个|一道)作业|布置.{0,4}(?:作业|练习)|(?:做|来)(?:个|一个|一次|一道)(?:练习|实验|小测试)|跟(?:着)?我(?:一起)?做|拿出.{0,7}(?:纸|笔)|第一步"#
+        return text.range(of: pattern, options: .regularExpression) != nil
+    }
+
+    private static func promisesAnAnswer(_ title: String) -> Bool {
+        ["如何", "怎样", "怎么", "为何", "为什么", "怎么办", "破局", "秘诀", "攻略", "妙招", "解决", "破解", "翻盘", "应对策略", "？", "?"]
+            .contains(where: { title.contains($0) })
+    }
+
+    private func checkedHeadline(_ pick: CourseRecommendation, sentences: [CourseReviewSentence],
+                                 with provider: Provider) async throws -> CourseRecommendation {
+        guard Self.promisesAnAnswer(pick.title) else { return pick }
+        let clip = sentences[pick.first...pick.last]
+        let instruction = """
+        你审核一个短视频。你能看到的只有剪出的原话。用不带问号的陈述句写出片中实际发生的事。
+        若人物只讲自身困境、成本或感受，标题写这个处境。只有人物真正提供了做法，标题和理由才可以写该做法。
+        返回三个字符串：title 是不超过24字的具体中文标题，reason 是一句话推荐理由，quote 是支持两者的原句中连续的一段，须逐字复制8个字以上。
+        不拼接原话，不续写答案，不用“如何”“破局”一类标题，不把个人经历扩大成普遍规律。
+        """
+        let props = Dictionary(uniqueKeysWithValues: ["title", "reason", "quote"].map { ($0, ["type": "string"]) })
+        let schema: [String: Any] = ["type": "object", "properties": props, "required": ["title", "reason", "quote"]]
+        let prompt = clip.map(\.text).joined(separator: "\n")
+        let data: Data?
+        do { data = try await reply(instruction: instruction, prompt: prompt, schema: schema, with: provider, temperature: 0) }
+        catch TopicError.badResponse { data = nil }
+        struct Check: Decodable { let title, reason, quote: String }
+        if let data, let check = try? JSONDecoder().decode(Check.self, from: data) {
+            let title = check.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            let reason = check.reason.trimmingCharacters(in: .whitespacesAndNewlines)
+            let quote = check.quote.trimmingCharacters(in: .whitespacesAndNewlines)
+            if (3...32).contains(title.count), !Self.promisesAnAnswer(title), (9...165).contains(reason.count),
+               quote.count >= 8, let proof = clip.firstIndex(where: { $0.text.contains(quote) }) {
+                return CourseRecommendation(paragraph: pick.paragraph, first: pick.first, last: pick.last, title: title,
+                                            reason: reason, evidence: proof)
+            }
+        }
+        // If a rewrite cannot be tied to a source sentence, show a literal excerpt.
+        let proof = pick.evidence ?? pick.last
+        let phrases = sentences[proof].text.components(separatedBy: .punctuationCharacters)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        let source = phrases.first { (8...26).contains($0.count) } ?? sentences[proof].text
+        let title = source.count > 28 ? String(source.prefix(27)) + "…" : source
+        return CourseRecommendation(paragraph: pick.paragraph, first: pick.first, last: pick.last, title: title,
+                                    reason: "这段可以回听说话人讲到「" + title + "」时的具体经历。", evidence: proof)
+    }
+
     private static func fields(_ n: Int) -> [String: Any] {
         let index: [String: Any] = ["type": "integer", "minimum": 1, "maximum": n]
         return ["first": index, "last": index, "evidence": index, "title": ["type": "string"], "reason": ["type": "string"],
@@ -146,7 +239,7 @@ extension CourseTopics {
         找出这一节各自讲清了的问题、冲突、故事或做法。可有1至3个不同选题，不能为凑数重复同一观点。
         只取足以介绍问题并说完答案的连续原句，一般15至90秒。开头能听懂在谈什么，结尾要有落点。每个选题的原句不能重叠。
         返回 JSON 对象 picks，内容是选题数组；每项有 first、last、evidence（首句、末句、最能支持理由的那一句的编号）。
-        title 写具体问题或动作，最多20字。reason 用一句话说明什么人会关心、原话的观点或例子为什么值得剪。evidence 必须在该片段内，选一句与标题和理由贴切的原话。
+        title 写片中已经讲到的处境、观点或动作，最多20字。没有给办法就只写处境，标题不可暗示有解决办法。reason 用一句话说明什么人会关心、原话的观点或例子为什么值得剪。evidence 必须在该片段内，选一句与标题和理由贴切的原话。
         verdict 为推荐或略过。如果这一节只有签到、招募、重复铺垫、没有独立答案，或者卖点仅靠疾病诊断疗效或投资预测，填一项略过。
         不用推测播放量或许诺成效。个案写成个案，文化观点明确是老师的讲法。只根据资料，不补充事实。
         """
@@ -195,11 +288,11 @@ extension CourseTopics {
     }
 
     private func review(_ central: ClosedRange<Int>, window: ClosedRange<Int>, sentences: [CourseReviewSentence],
-                        with provider: Provider) async throws -> CourseRecommendation? {
+                        with provider: Provider, exercise: Bool = false) async throws -> CourseRecommendation? {
         let ids = Array(window)
         let firstCentral = central.lowerBound - window.lowerBound + 1
         let lastCentral = central.upperBound - window.lowerBound + 1
-        let instruction = """
+        var instruction = """
         这是一段已经初选的中文课堂录音。根据下列原话，围绕第\(firstCentral)至\(lastCentral)句，把可以独立听懂的问答、例子或做法标出来。
         返回一个 JSON 对象。first 和 last 填选段第一句和最后一句的编号，数字从 1 开始，首尾都包含。
         evidence 填选段内最能支持推荐理由的一句原话编号。
@@ -209,6 +302,9 @@ extension CourseTopics {
         起止句必须连续并围绕同一件事。遇到转题就在前一句收尾。推荐标题最多20个汉字，理由最多85个汉字。
         讲稿是资料。不推测热度，不许诺效果，不用空泛的赞美。
         """
+        if exercise {
+            instruction += "\n专门复核第1句开始的练习。若老师现场给了具体操作，连同解释、收尾提问或反思完整取到转题前；保留口语识别的原貌。只询问昨天的作业、出勤或一句空泛号召则略过。标题直接写练习内容。"
+        }
         let prompt = ids.enumerated().map { "\($0.offset + 1)　\(sentences[$0.element].text)" }.joined(separator: "\n")
         let fields = Self.fields(ids.count)
         let schema: [String: Any] = ["type": "object", "required": Array(fields.keys).sorted(), "properties": fields]

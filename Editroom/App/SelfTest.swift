@@ -495,7 +495,7 @@ enum SelfTest {
         try check(p.firstFrameCover?.classroomPlate != nil && p.firstFrameCover?.titleStyle?.fixedClassroomHeading == true, "Missing fixed title")
         try check(p.firstFrameCover?.title == pickedTitle, "Requested heading differs")
         try check(!p.clips.contains { $0.kind == .text && $0.duration >= p.duration - 1/p.fps }, "Duplicate title")
-        var expectedStyle = PersonalLibrary.shared.defaultStyle ?? .classroomDefault
+        var expectedStyle = PersonalLibrary.shared.defaultStyle ?? base.captions?.style ?? .classroomDefault
         if expectedStyle.fontName?.isEmpty != false { expectedStyle.fontName = EditorTypeface.font(ofSize: expectedStyle.size).fontName }
         try check(p.captions?.style == expectedStyle, "Wrong caption style")
         try check(!CaptionLayout.blocks(p) { model.media.transcript($0.id) }.isEmpty, "Missing speech cues")

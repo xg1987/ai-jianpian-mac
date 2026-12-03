@@ -26,5 +26,125 @@
     "size": 4747,
     "name": "低频击点",
     "group": "特效音"
+  },
+  {
+    "id": "personal-01 伽罗.m4a",
+    "name": "01 伽罗",
+    "group": "音乐",
+    "theme": "口播配乐",
+    "seconds": 240.953469,
+    "resource": "口播配乐/01 伽罗.m4a"
+  },
+  {
+    "id": "personal-02 万里长城.m4a",
+    "name": "02 万里长城",
+    "group": "音乐",
+    "theme": "口播配乐",
+    "seconds": 93.065578,
+    "resource": "口播配乐/02 万里长城.m4a"
+  },
+  {
+    "id": "personal-03 故乡的原风景.m4a",
+    "name": "03 故乡的原风景",
+    "group": "音乐",
+    "theme": "口播配乐",
+    "seconds": 282.401088,
+    "resource": "口播配乐/03 故乡的原风景.m4a"
+  },
+  {
+    "id": "personal-04 七剑战歌.m4a",
+    "name": "04 七剑战歌",
+    "group": "音乐",
+    "theme": "口播配乐",
+    "seconds": 364.622948,
+    "resource": "口播配乐/04 七剑战歌.m4a"
+  },
+  {
+    "id": "personal-05 潇湘子.m4a",
+    "name": "05 潇湘子",
+    "group": "音乐",
+    "theme": "口播配乐",
+    "seconds": 239.188753,
+    "resource": "口播配乐/05 潇湘子.m4a"
+  },
+  {
+    "id": "personal-06 千年的祈祷.m4a",
+    "name": "06 千年的祈祷",
+    "group": "音乐",
+    "theme": "口播配乐",
+    "seconds": 317.834739,
+    "resource": "口播配乐/06 千年的祈祷.m4a"
+  },
+  {
+    "id": "personal-07 英雄的黎明.m4a",
+    "name": "07 英雄的黎明",
+    "group": "音乐",
+    "theme": "口播配乐",
+    "seconds": 216.154558,
+    "resource": "口播配乐/07 英雄的黎明.m4a"
+  },
+  {
+    "id": "personal-08 故宫的记忆.m4a",
+    "name": "08 故宫的记忆",
+    "group": "音乐",
+    "theme": "口播配乐",
+    "seconds": 301.85941,
+    "resource": "口播配乐/08 故宫的记忆.m4a"
+  },
+  {
+    "id": "personal-09 遥远的旅途.m4a",
+    "name": "09 遥远的旅途",
+    "group": "音乐",
+    "theme": "口播配乐",
+    "seconds": 74.536054,
+    "resource": "口播配乐/09 遥远的旅途.m4a"
+  },
+  {
+    "id": "personal-10 觉醒.m4a",
+    "name": "10 觉醒",
+    "group": "音乐",
+    "theme": "口播配乐",
+    "seconds": 86.355011,
+    "resource": "口播配乐/10 觉醒.m4a"
+  },
+  {
+    "id": "personal-11 良宵引.m4a",
+    "name": "11 良宵引",
+    "group": "音乐",
+    "theme": "口播配乐",
+    "seconds": 200.712993,
+    "resource": "口播配乐/11 良宵引.m4a"
+  },
+  {
+    "id": "personal-12 渔舟唱晚.m4a",
+    "name": "12 渔舟唱晚",
+    "group": "音乐",
+    "theme": "口播配乐",
+    "seconds": 293.660998,
+    "resource": "口播配乐/12 渔舟唱晚.m4a"
+  },
+  {
+    "id": "personal-13 空山静.m4a",
+    "name": "13 空山静",
+    "group": "音乐",
+    "theme": "口播配乐",
+    "seconds": 51.988005,
+    "resource": "口播配乐/13 空山静.m4a"
+  },
+  {
+    "id": "personal-14 巴赫 · C大调前奏曲.m4a",
+    "name": "14 巴赫 · C大调前奏曲",
+    "group": "音乐",
+    "theme": "口播配乐",
+    "seconds": 172.919002,
+    "resource": "口播配乐/14 巴赫 · C大调前奏曲.m4a"
+  },
+  {
+    "id": "personal-15 偷功.m4a",
+    "name": "15 偷功",
+    "group": "音乐",
+    "theme": "口播配乐",
+    "seconds": 148.468005,
+    "resource": "口播配乐/15 偷功.m4a"
   }
 ]

@@ -40,6 +40,35 @@ final class CourseTopicRuntime {
         return "首次使用，正在自动准备主题模型（约 6.6 GB）"
     }
 
+    private lazy var modelBlobs: [(name: String, size: Int)] = {
+        let list = runtime.appendingPathComponent("CourseTopicModel/blobs.txt")
+        let text = (try? String(contentsOf: list, encoding: .utf8)) ?? ""
+        return text.split(whereSeparator: \.isNewline).compactMap { line in
+            let fields = line.split(whereSeparator: \.isWhitespace)
+            guard fields.count == 2, let size = Int(fields[1]), size > 0 else { return nil }
+            return ("sha256-" + fields[0], size)
+        }
+    }()
+
+    var preparationProgress: CourseAnalysisProgress {
+        guard !modelBlobs.isEmpty else { return .init(preparationStatus) }
+        func bytes(_ url: URL) -> Int {
+            (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+        }
+        let staged = ((try? FileManager.default.contentsOfDirectory(at: store, includingPropertiesForKeys: nil)) ?? [])
+            .filter { $0.lastPathComponent.hasPrefix(".prepare.") }
+        let total = modelBlobs.reduce(0) { $0 + $1.size }
+        let present = modelBlobs.reduce(0) { sum, blob in
+            let local = max(bytes(store.appendingPathComponent("blobs/" + blob.name)),
+                            bytes(seed.appendingPathComponent("blobs/" + blob.name)))
+            let partial = bytes(store.appendingPathComponent(".downloads/" + blob.name + ".part"))
+            let verifying = staged.map { bytes($0.appendingPathComponent(blob.name)) }.max() ?? 0
+            return sum + min(blob.size, max(local, partial, verifying))
+        }
+        let title = present == total ? "模型文件已备齐，正在载入" : "正在准备本机主题模型"
+        return .init(title, present, of: total, unit: "字节")
+    }
+
     func endpoint() async throws -> URL {
         if let startup { return try await startup.value }
         if server?.isRunning == true { return base }

@@ -262,10 +262,10 @@ private struct CourseSourceReader: View {
             }
             .foregroundStyle(Theme.textDim).font(.system(size: 12))
             .padding(.horizontal, 20).padding(.top, 7).padding(.bottom, 14)
-            if let state = topics.status[asset.url] {
+            if let state = topics.status[asset.url],
+               !(recommendedOnly && picks.isEmpty && topics.isGenerating(asset.url)) {
                 HStack {
-                    Text(state).font(.system(size: 11)).foregroundStyle(Theme.textDim)
-                    Spacer()
+                    analysisProgress(state)
                     if !topics.isGenerating(asset.url), let document {
                         Button("继续生成") {
                             topics.generate(document.paragraphs, sentences: document.reviewSentences, source: asset.url,
@@ -284,7 +284,7 @@ private struct CourseSourceReader: View {
                     }
                     Spacer(minLength: 2)
                     if topics.recommendations[asset.url] != nil {
-                        Text("已通读 \(document.headings.count) 段")
+                        Text(topics.isGenerating(asset.url) ? "已通读 \(document.headings.count) 段" : "已通读 \(document.headings.count) 段 · 100%")
                             .font(.system(size: 11)).foregroundStyle(Theme.textDim).lineLimit(1)
                     }
                 }
@@ -367,10 +367,10 @@ private struct CourseSourceReader: View {
         guard document == nil else { return }
         let saved = CourseReadingArchive.read(model.fileURL, assetID: asset.id)
         if let existing = transcripts.transcript(for: asset.url) ?? saved?.transcript {
-            let oldTitles = saved?.transcript == existing ? saved?.topics ?? [] : []
-            let oldPicks = saved?.transcript == existing ? saved?.currentRecommendations : nil
-            let archive = CourseReadingArchive(assetID: asset.id, transcript: existing, topics: oldTitles, recommendations: oldPicks,
-                                              recommendationRevision: oldPicks == nil ? nil : CourseRecommendation.revision)
+            let archive = saved.flatMap { $0.transcript == existing ? $0 : nil }
+                ?? CourseReadingArchive(assetID: asset.id, transcript: existing, topics: [])
+            let oldTitles = archive.topics
+            let oldPicks = archive.currentRecommendations
             courseReading = archive
             let reading = CourseReadingDocument(existing, topics: oldTitles, recommendations: oldPicks ?? [])
             document = reading
@@ -399,12 +399,29 @@ private struct CourseSourceReader: View {
         .accessibilityValue(count.map { String($0) } ?? "").accessibilityAddTraits(active ? .isSelected : [])
     }
 
+    private func analysisProgress(_ state: CourseAnalysisProgress) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack {
+                Text(state.title)
+                Spacer(minLength: 4)
+                if let percent = state.percent { Text(percent).fontWeight(.semibold).monospacedDigit() }
+            }
+            if let fraction = state.fraction {
+                ProgressView(value: fraction).tint(Theme.accent)
+                Text(state.detail).font(.caption).monospacedDigit().foregroundStyle(Theme.textDim)
+            }
+        }
+        .font(.system(size: 13)).foregroundStyle(Theme.text)
+    }
+
     @ViewBuilder private func recommendationList(_ doc: CourseReadingDocument) -> some View {
         if picks.isEmpty {
             VStack(spacing: 9) {
                 if topics.isGenerating(asset.url) {
-                    ProgressView().controlSize(.small)
-                    Text("正在分析整课讲稿")
+                    Text("正在分析整课讲稿").font(.headline).foregroundStyle(Theme.text)
+                    if let state = topics.status[asset.url] {
+                        analysisProgress(state).frame(maxWidth: 320).padding(.horizontal, 20)
+                    }
                 } else if topics.recommendations[asset.url] != nil {
                     Text("这份讲稿暂未找到适合独立剪出的段落")
                 } else {
@@ -465,8 +482,43 @@ private struct CourseSourceReader: View {
                 Text("整课转写未完成")
                 Button("重新识别") { transcripts.make(asset.url, soon: true) }
             }
+        } else if let progress = transcripts.progress(for: asset.url) {
+            VStack(alignment: .leading, spacing: 10) {
+                switch progress.step {
+                case .recognizing(let seconds):
+                    let total = asset.duration
+                    if total.isFinite && total > 0 {
+                        let done = min(seconds, total)
+                        let fraction = done / total
+                        HStack {
+                            Text("正在本机转写原片")
+                            Spacer()
+                            Text("\(Int((fraction * 100).rounded(.down)))%").monospacedDigit()
+                        }
+                        ProgressView(value: fraction).tint(Theme.accent)
+                        Text("已处理 \(CourseReadingDocument.clock(done)) / \(CourseReadingDocument.clock(total))")
+                            .font(.caption).monospacedDigit()
+                    } else {
+                        Text("正在本机转写原片")
+                        Text("已处理 \(CourseReadingDocument.clock(seconds))").monospacedDigit()
+                    }
+                case .waitingForPlayback: Label("等待当前播放结束后转写", systemImage: "pause.circle")
+                case .preparing: Label("正在准备原片音频和语音识别", systemImage: "waveform")
+                case .installingLanguage: Label("正在安装本机语音识别资源", systemImage: "arrow.down.circle")
+                case .organizing: Label("正在整理逐字稿和时间码", systemImage: "text.alignleft")
+                }
+                TimelineView(.periodic(from: progress.updated, by: 5)) { tick in
+                    let elapsed = max(0, Int(tick.date.timeIntervalSince(progress.updated)))
+                    if elapsed >= 30 {
+                        Text("上次进度更新于 \(Duration.seconds(elapsed).formatted(.units(allowed: [.minutes, .seconds], width: .narrow)))前")
+                            .font(.caption).foregroundStyle(Theme.textDim)
+                    }
+                }
+            }
+            .font(.system(size: 14, weight: .medium)).foregroundStyle(Theme.text)
+            .frame(maxWidth: 340).padding(.horizontal, 20)
         } else {
-            VStack(spacing: 12) { ProgressView().controlSize(.small); Text("正在本机转写原片…") }
+            Text(transcripts.state(for: asset.url) == .waiting ? "已排队，等待本机转写" : "正在读取讲稿")
         }
     }
 
