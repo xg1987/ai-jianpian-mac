@@ -141,20 +141,17 @@ final class Transcripts: ObservableObject {
         let chosen = chosenLanguage
         let target = chosen.isEmpty ? Locale.current : Locale(identifier: chosen)
         let name = Locale.current.localizedString(forLanguageCode: target.language.languageCode?.identifier ?? "") ?? target.identifier
-        #if canImport(Speech)
-        if #available(macOS 26, *) {
-            return (await SpeechTranscriber.supportedLocale(equivalentTo: target), name)
-        }
-        #endif
-        return (nil, name)
+        return (await supportedLocale(target), name)
     }
 
     /// The languages this Mac can hear, for Settings.
     nonisolated static func supportedLanguages() async -> [Locale] {
         #if canImport(Speech)
         if #available(macOS 26, *) { return await SpeechTranscriber.supportedLocales }
-        #endif
+        return SFSpeechRecognizer.supportedLocales().filter { LegacyCourseSpeech.supported($0) != nil }
+        #else
         return []
+        #endif
     }
 
     /// The speech language was changed in Settings: what was heard in another language is heard again.
@@ -169,6 +166,7 @@ final class Transcripts: ObservableObject {
     }
 
     /// Ready transcripts by file (path), and what's waiting or being made.
+    @Published private(set) var failureReasons: [String: String] = [:]
     @Published private(set) var states: [String: State] = [:]
     struct ProgressSnapshot {
         let step: TranscriptionStep
@@ -192,10 +190,37 @@ final class Transcripts: ObservableObject {
         if working == url { stale.insert(url.path) }
     }
 
-    /// Speech recognition on this Mac needs macOS 26.
     static var available: Bool {
-        if #available(macOS 26, *) { return true }
+        #if canImport(Speech)
+        return true
+        #else
         return false
+        #endif
+    }
+
+    // QA can exercise the older on-device recognizer through the normal reader on a newer Mac.
+    private nonisolated static let testingLegacyReader = CommandLine.arguments.contains("--open")
+        && CommandLine.arguments.contains("--test-legacy-speech")
+
+    nonisolated static func supportedLocale(_ locale: Locale) async -> Locale? {
+        #if canImport(Speech)
+        if #available(macOS 26, *), !testingLegacyReader, let supported = await SpeechTranscriber.supportedLocale(equivalentTo: locale) { return supported }
+        return LegacyCourseSpeech.supported(locale)
+        #else
+        return nil
+        #endif
+    }
+
+    nonisolated static func read(_ url: URL, locale: Locale, vocabulary: [String] = [],
+                                 report: (@Sendable (TranscriptionStep) -> Void)? = nil) async throws -> Transcript? {
+        #if canImport(Speech)
+        if #available(macOS 26, *), !testingLegacyReader, let supported = await SpeechTranscriber.supportedLocale(equivalentTo: locale) {
+            return try await SpeechReader.read(url, locale: supported, vocabulary: vocabulary, report: report)
+        }
+        return try await LegacyCourseSpeech.read(url, locale: locale, vocabulary: vocabulary, report: report)
+        #else
+        return nil
+        #endif
     }
 
     func transcript(for url: URL) -> Transcript? { made[url.path] ?? load(url) }
@@ -279,7 +304,7 @@ final class Transcripts: ObservableObject {
                     t.waiters[url.path] = nil
                     t.next()
                     return
-                case .failed: result = nil
+                case .failed(let why): t.failureReasons[url.path] = why; result = nil
                 }
                 if t.stale.remove(url.path) != nil {
                     // Heard from the old file; the new one goes to the back of the line.
@@ -328,18 +353,18 @@ final class Transcripts: ObservableObject {
 
     // MARK: Listening
 
-    enum Heard { case heard(Transcript), unsupported(String), failed }
+    enum Heard { case heard(Transcript), unsupported(String), failed(String) }
 
     /// Every word in the file's sound, with its time, in the speech language. Empty if nothing's said.
     nonisolated static func transcribe(_ url: URL, report: (@Sendable (TranscriptionStep) -> Void)? = nil) async -> Heard {
-        #if canImport(Speech)
-        if #available(macOS 26, *) {
-            let language = await resolve()
-            guard let locale = language.locale else { return .unsupported(language.name) }
-            return (try? await SpeechReader.read(url, locale: locale, report: report)).flatMap { .heard($0) } ?? .failed
-        }
-        #endif
-        return .failed
+        let language = await resolve()
+        guard let locale = language.locale else { return .unsupported(language.name) }
+        do {
+            guard let transcript = try await read(url, locale: locale, report: report) else {
+                return .failed("无法读取原片音频，请检查文件后重试。")
+            }
+            return .heard(transcript)
+        } catch { return .failed(error.localizedDescription) }
     }
 }
 

@@ -121,13 +121,12 @@ final class Workspace: ObservableObject {
     func open(_ url: URL) {
         let path = url.standardizedFileURL.path
         if let open = tabs.first(where: { $0.openPath == path }) { select(open); return }
-        guard FileManager.default.fileExists(atPath: path) else {
-            active.importError = "“\(url.lastPathComponent)” can't be found. It may have been moved or deleted."
-            return
-        }
         guard !locked else { return }
-        if !active.isBlank { newTab() }
-        active.open(url: url)
+        do {
+            let loaded = try PortableProject.read(url)
+            if !active.isBlank { newTab() }
+            active.open(loaded, from: url)
+        } catch { active.importError = ProjectFileIssue.opening(url, error: error) }
     }
 
     /// Files opened from Finder or dropped on the Dock icon. Projects open in tabs; media goes into the tab in

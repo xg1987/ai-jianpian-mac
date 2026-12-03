@@ -6,6 +6,7 @@ import Sparkle
 /// Sparkle resolves relative enclosures against this per-launch, loopback-only URL.
 final class PersonalUpdateFeed {
     let source = PrivateReleaseSource()
+    var archiveProblem: ((String) -> Void)?
     private let route = "/" + UUID().uuidString + "/"
     private var listener: NWListener?
     private let queue = DispatchQueue(label: "cn.yishangyuan.update-feed")
@@ -53,7 +54,14 @@ final class PersonalUpdateFeed {
                     } else { Self.reply(connection, status: "404 Not Found"); return }
                     Self.reply(connection, status: "200 OK", body: data)
                 } catch {
-                    Self.reply(connection, status: "502 Bad Gateway")
+                    if name != "appcast.xml" { archiveProblem?(error.localizedDescription) }
+                    if case UpdateAccessError.authorization = error {
+                        Self.reply(connection, status: "403 Forbidden")
+                    } else if error is URLError {
+                        Self.reply(connection, status: "503 Service Unavailable")
+                    } else {
+                        Self.reply(connection, status: "502 Bad Gateway")
+                    }
                 }
             }
         }
@@ -71,6 +79,11 @@ final class PersonalUpdateFeed {
 private final class PersonalFeedDelegate: NSObject, SPUUpdaterDelegate {
     var url: URL?
     func feedURLString(for updater: SPUUpdater) -> String? { url?.absoluteString }
+    func updater(_ updater: SPUUpdater, willDownloadUpdate item: SUAppcastItem, with request: NSMutableURLRequest) {
+        // The private feed responds after the remote download and signature check have finished.
+        // Remote requests have their own shorter idle timeout and resume from the saved prefix.
+        if request.url?.host == "127.0.0.1" { request.timeoutInterval = 60 * 60 }
+    }
 }
 
 @MainActor
@@ -85,6 +98,9 @@ final class Updates: ObservableObject {
     func start() {
         guard !started, !CommandLine.arguments.dropFirst().contains(where: { $0.hasPrefix("--") }) else { return }
         started = true
+        feed.archiveProblem = { [weak self] message in
+            Task { @MainActor in self?.problem = message }
+        }
         do {
             try feed.start { result in
                 Task { @MainActor in

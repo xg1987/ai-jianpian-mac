@@ -154,10 +154,8 @@ final class MagicVoice: ObservableObject {
     }
 
     private func legacyRecognition(_ url: URL, id: UUID) async -> String? {
-        let allowed = await withCheckedContinuation { continuation in
-            SFSpeechRecognizer.requestAuthorization { continuation.resume(returning: $0 == .authorized) }
-        }
-        guard token == id, allowed, let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "zh-CN")),
+        do { try await LegacyCourseSpeech.authorize() } catch { return nil }
+        guard token == id, let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "zh-CN")),
               recognizer.supportsOnDeviceRecognition else { return nil }
         let request = SFSpeechURLRecognitionRequest(url: url)
         request.requiresOnDeviceRecognition = true

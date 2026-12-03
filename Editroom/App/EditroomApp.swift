@@ -247,6 +247,8 @@ struct EditroomApp: App {
                 Button("保存") { model.save() }.keyboardShortcut(keys.menu(.save))
                 Button("另存为…") { model.saveAs() }.keyboardShortcut(keys.menu(.saveAs))
                 Divider()
+                Button(model.isPackagingProject ? "正在打包工程…" : "打包工程…") { model.packageProject() }
+                    .disabled(model.isPackagingProject || model.isBlank)
                 Button("导入素材…") { model.showImportPanel() }.keyboardShortcut(keys.menu(.importMedia))
                 Button("导出…") { model.showExport = true }.keyboardShortcut(keys.menu(.export))
                 Divider()

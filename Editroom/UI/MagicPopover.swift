@@ -20,6 +20,7 @@ struct MagicRequestForm: View {
     @State private var justConnected: MagicAgent.Kind?
     /// Connecting started from here (so finishing it shows "connected").
     @State private var connecting: MagicAgent.Kind?
+    @State private var settings: OnlineEditor?
 
     private var hasEdit: Bool { model.project.clips.contains { $0.kind != .audio } }
 
@@ -45,7 +46,10 @@ struct MagicRequestForm: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(14)
         .background(Theme.panel)
-        .onAppear { connections.refresh() }
+        .sheet(item: $settings) { provider in
+            OnlineEditorSettings(provider: provider) { ai.refreshOnlineEditors() }
+        }
+        .onAppear { connections.refresh(); ai.refreshOnlineEditors() }
         .onChange(of: ai.available) { _, now in
             if let k = connecting, now.contains(k) {
                 justConnected = k
@@ -58,7 +62,17 @@ struct MagicRequestForm: View {
 
     @ViewBuilder private var content: some View {
         if let kind = ai.tab.kind {
-            if justConnected == kind {
+            if let provider = kind.online {
+                if ai.connected(kind) {
+                    PromptForm(model: model, ai: ai, voice: voice, kind: kind, request: $model.magicPrompt, hasEdit: hasEdit,
+                               manage: { settings = provider }) { go(kind) }
+                } else {
+                    Centered(logo: AppLogo(kind: kind, size: 32), title: "配置 \(provider.name)",
+                             text: "使用自己的 API 密钥发送剪辑要求、读取所需讲稿并编辑时间线。麦克风可用于本机听写。") {
+                        PillButton(title: "配置文字助手", prominent: true) { settings = provider }
+                    }
+                }
+            } else if justConnected == kind {
                 Centered(logo: AppLogo(kind: kind, size: 36), title: "已连接 \(kind.name)",
                          text: kind == .claude ? "输入剪辑要求。你可以在设置中随时断开连接。"
                                                : "输入剪辑要求。若要从 ChatGPT 中剪辑，请重新打开 ChatGPT。") {
@@ -92,7 +106,7 @@ struct MagicRequestForm: View {
                         Text("无需接口密钥").font(EditorTypeface.ui(size: 10.5)).foregroundStyle(Theme.textFaint)
                     }
                 }
-                if case .failed(let why) = connections.states[app(for: kind)] {
+                if let app = app(for: kind), case .failed(let why) = connections.states[app] {
                     Text(why).font(EditorTypeface.ui(size: 11)).foregroundStyle(Color(hex: 0xE5735C)).frame(maxWidth: .infinity).padding(.top, 6)
                 }
             } else if !ai.runnable(kind) {
@@ -168,19 +182,20 @@ struct MagicRequestForm: View {
 
     // MARK: Actions
 
-    private func app(for kind: MagicAgent.Kind) -> AgentApp {
+    private func app(for kind: MagicAgent.Kind) -> AgentApp? {
         switch kind {
         case .chatgpt: .chatgpt
         // The Claude app's extension; Claude Code when there's no Claude app.
         case .claude: AgentConnect.appURL(AgentConnect.claudeBundleID) != nil ? .claude : .claudeCode
+        default: nil
         }
     }
 
     private func connect(_ kind: MagicAgent.Kind) {
+        guard let app = app(for: kind) else { return }
         connecting = kind
         // Connecting an AI here means letting AI apps in.
         if !server.enabled { server.enabled = true }
-        let app = app(for: kind)
         if connections.states[app] == .connected {
             connections.refresh()
             justConnected = kind
@@ -199,7 +214,7 @@ struct MagicRequestForm: View {
 
     private func go(_ kind: MagicAgent.Kind) {
         guard voice.phase == .idle else { return }
-        model.addMagicPrompt(request, tab: kind == .claude ? .claude : .chatgpt)
+        model.addMagicPrompt(request, tab: ai.tab)
         ai.start(request: request, with: kind, model: model)
     }
 }
@@ -211,13 +226,26 @@ struct AITabs: View {
     @Binding var selection: MagicAgent.Tab
 
     var body: some View {
-        HStack(spacing: 2) {
-            ForEach(MagicAgent.Tab.allCases) { tab in
-                AITab(tab: tab, on: selection == tab) { selection = tab }
+        VStack(spacing: 2) {
+            row([.claude, .chatgpt, .local])
+            ViewThatFits(in: .horizontal) {
+                row([.gemini, .qwen, .deepseek, .doubao]).frame(minWidth: 300)
+                VStack(spacing: 2) {
+                    row([.gemini, .qwen])
+                    row([.deepseek, .doubao])
+                }
             }
         }
         .padding(3)
         .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Theme.bg))
+    }
+
+    private func row(_ tabs: [MagicAgent.Tab]) -> some View {
+        HStack(spacing: 2) {
+            ForEach(tabs) { tab in
+                AITab(tab: tab, on: selection == tab) { selection = tab }
+            }
+        }
     }
 }
 
@@ -265,7 +293,16 @@ struct AppLogo: View {
     }
 
     var body: some View {
-        if let icon {
+        if let provider = kind.online {
+            let symbol = switch provider {
+            case .gemini: "sparkle"
+            case .qwen: "hexagon"
+            case .deepseek: "water.waves"
+            case .doubao: "bubble.left"
+            }
+            Image(systemName: symbol).font(.system(size: size * 0.76, weight: .semibold))
+                .foregroundStyle(Theme.accent).frame(width: size, height: size)
+        } else if let icon {
             Image(nsImage: icon).resizable().interpolation(.high).frame(width: size, height: size)
         } else {
             RoundedRectangle(cornerRadius: size * 0.24, style: .continuous)
@@ -376,11 +413,21 @@ private struct PromptForm: View {
             HStack(alignment: .center, spacing: 5) {
                 // The model, and whose plan it uses, under it.
                 VStack(alignment: .leading, spacing: 5) {
-                    HStack(spacing: 5) {
-                        ModelChip(ai: ai, kind: kind, manage: manage)
-                        EffortChip(ai: ai, kind: kind)
+                    if let online = kind.online {
+                        Button(action: manage) {
+                            Label(online.modelID, systemImage: "slider.horizontal.3")
+                                .font(EditorTypeface.ui(size: 11)).lineLimit(1).truncationMode(.middle)
+                        }
+                        .buttonStyle(.plain)
+                        .help("配置模型与密钥")
+                        PlanNote(text: "\(online.name) API · 文字剪辑")
+                    } else {
+                        HStack(spacing: 5) {
+                            ModelChip(ai: ai, kind: kind, manage: manage)
+                            EffortChip(ai: ai, kind: kind)
+                        }
+                        PlanNote(text: "使用你的 \(kind.name) 订阅")
                     }
-                    PlanNote(text: "使用你的 \(kind.name) 订阅")
                 }
                 Spacer()
                 PillButton(title: "开始剪辑", prominent: true, action: go)
@@ -1108,7 +1155,7 @@ enum LocalMagic {
         let request = MagicMention.plain(typed, media: media, clips: MagicMention.clipLabels(model.project), folders: folders)
         let namedFolder = MagicMention.find(in: typed, media: media, folders: folders).contains { if case .folder = $0.mention { return true } else { return false } }
         if ClassroomCut.assessmentOnly(request) {
-            note(model, "要评估原声和列出选题，请选 ChatGPT 或 Claude。本次保留了原时间线。", changed: false, detail: ["在本机运行"])
+            note(model, "要评估原声和列出选题，请选择已连接的在线剪辑助手。本次保留了原时间线。", changed: false, detail: ["在本机运行"])
             return
         }
         // No request: Local's own improvement, with the same note at the end (Undo, Done).
@@ -1344,9 +1391,9 @@ enum LocalMagic {
                 // A question (not about the edit): Local only edits, so it says so and leaves the edit alone.
                 let question = request.contains("?") && recipe.cannotDo.isEmpty
                 model.magicNote = MagicAgent.Note(agent: nil, text: question ? """
-                    本机剪辑只能执行剪辑操作。要提问或评估选题，请切换到 ChatGPT 或 Claude。
+                    本机剪辑只能执行剪辑操作。要提问或评估选题，请切换到已配置的在线剪辑助手。
                     """ : """
-                    本机可以调整时长、节奏、色调、配乐和画面比例，也可以按名称增减素材。这次要求超出了本机支持的范围，可以切换到 ChatGPT 或 Claude 继续。
+                    本机可以调整时长、节奏、色调、配乐和画面比例，也可以按名称增减素材。这次要求超出了本机支持的范围，可以切换到已配置的在线剪辑助手继续。
                     """, changed: false, detail: "在本机运行")
                 if CommandLine.arguments.contains("--magic-local") {
                     FileHandle.standardError.write("MAGIC LOCAL said: (nothing done) \(what)\n".data(using: .utf8)!)

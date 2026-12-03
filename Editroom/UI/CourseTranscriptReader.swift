@@ -42,11 +42,11 @@ private final class CourseReadingDocument {
                 if let pick = byParagraph[headings.count]?.first {
                     result.append("    ")
                     let badge = result.length
-                    result.append(pick.priority == true ? "优先剪" : "值得剪")
+                    result.append(pick.badge)
                     let badgeRange = NSRange(location: badge, length: result.length - badge)
                     result.append("\n")
                     let reason = result.length
-                    result.append("推荐理由　" + pick.reason)
+                    result.append((pick.isSourceAlternative ? "原话依据　" : "推荐理由　") + pick.reason)
                     notes.append(Note(pick: pick, badge: badgeRange, reason: NSRange(location: reason, length: result.length - reason)))
                 }
                 headings.append(NSRange(location: start, length: result.length - start))
@@ -74,8 +74,11 @@ private final class CourseReadingDocument {
                 let firstWord = words[sentenceStart]
                 let range = NSRange(location: firstWord.range.location, length: result.length - firstWord.range.location)
                 sentences.append(Passage(range: range, start: firstWord.start, end: token.end))
+                let wordEnds = words[sentenceStart...].map {
+                    CourseReviewSentence.WordEnd(offset: NSMaxRange($0.range) - range.location, time: $0.end)
+                }
                 reviewSentences.append(CourseReviewSentence(paragraph: headings.count - 1, start: firstWord.start,
-                                                           end: token.end, text: result.substring(with: range)))
+                                                           end: token.end, text: result.substring(with: range), wordEnds: wordEnds))
                 sentenceStart = words.count
             }
             if endParagraph { paragraphCharacters = 0 }
@@ -119,7 +122,10 @@ private final class CourseReadingDocument {
 
     func range(for pick: CourseRecommendation) -> NSRange? {
         guard pick.isValid(in: reviewSentences) else { return nil }
-        return NSUnionRange(sentences[pick.first].range, sentences[pick.last].range)
+        var end = sentences[pick.last].range
+        if let prefix = pick.lastPrefix { end.length = (prefix as NSString).length }
+        let start = sentences[pick.first].range.location
+        return NSRange(location: start, length: NSMaxRange(end) - start)
     }
 
     func excerpt(for pick: CourseRecommendation, asset: UUID) -> CourseExcerpt? {
@@ -434,24 +440,23 @@ private struct CourseSourceReader: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 8) {
                     ForEach(picks) { pick in
-                        if pick.isValid(in: doc.reviewSentences) {
-                            let first = doc.reviewSentences[pick.first], last = doc.reviewSentences[pick.last]
-                            let chosen = selected?.time == first.start...last.end
+                        if let time = pick.time(in: doc.reviewSentences) {
+                            let chosen = selected?.time == time
                             Button {
                                 selected = doc.excerpt(for: pick, asset: asset.id)
                             } label: {
                                 VStack(alignment: .leading, spacing: 7) {
                                     HStack(spacing: 7) {
-                                        Text(CourseReadingDocument.clock(first.start) + " – " + CourseReadingDocument.clock(last.end))
+                                        Text(CourseReadingDocument.clock(time.lowerBound) + " – " + CourseReadingDocument.clock(time.upperBound))
                                             .monospacedDigit()
-                                        Text(pick.priority == true ? "优先剪" : "值得剪").foregroundStyle(Theme.accent)
+                                        Text(pick.badge).foregroundStyle(Theme.accent)
                                         Spacer(minLength: 1)
                                         if chosen { Image(systemName: "checkmark.circle.fill").foregroundStyle(Theme.accent) }
                                     }.font(.system(size: 11, weight: .semibold)).foregroundStyle(Theme.textDim)
                                     Text(pick.title).font(.system(size: 16, weight: .semibold))
-                                    (Text("推荐理由　").fontWeight(.semibold) + Text(pick.reason))
+                                    (Text(pick.isSourceAlternative ? "原话依据　" : "推荐理由　").fontWeight(.semibold) + Text(pick.reason))
                                         .font(.system(size: 14)).lineSpacing(3)
-                                    Text("原话　" + doc.reviewSentences[pick.evidence ?? pick.last].text).font(.system(size: 12)).lineSpacing(2)
+                                    Text("原话　" + pick.originalText(at: pick.evidence ?? pick.last, in: doc.reviewSentences)).font(.system(size: 12)).lineSpacing(2)
                                         .foregroundStyle(Theme.textDim).lineLimit(2)
                                 }
                                 .foregroundStyle(Theme.text).multilineTextAlignment(.leading)
@@ -479,7 +484,7 @@ private struct CourseSourceReader: View {
             Text("当前系统或语音识别语言不支持本机转写。")
         } else if transcripts.state(for: asset.url) == .failed {
             VStack(spacing: 12) {
-                Text("整课转写未完成")
+                Text(transcripts.failureReasons[asset.url.path] ?? "整课转写未完成")
                 Button("重新识别") { transcripts.make(asset.url, soon: true) }
             }
         } else if let progress = transcripts.progress(for: asset.url) {

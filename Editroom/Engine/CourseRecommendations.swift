@@ -5,11 +5,18 @@ struct CourseReviewSentence {
     let start: Double
     let end: Double
     let text: String
+    struct WordEnd { let offset: Int; let time: Double }
+    var wordEnds: [WordEnd] = []
+
+    func wordEnd(for prefix: String) -> WordEnd? {
+        let length = (prefix as NSString).length
+        return wordEnds.first { $0.offset >= length }
+    }
 }
 
 /// Only the editorial copy comes from the model. Sentence indices resolve against the source transcript.
 struct CourseRecommendation: Codable, Equatable, Identifiable {
-    static let revision = 5
+    static let revision = 6
     let paragraph: Int
     let first: Int
     let last: Int
@@ -17,13 +24,50 @@ struct CourseRecommendation: Codable, Equatable, Identifiable {
     let reason: String
     var evidence: Int? = nil
     var priority: Bool? = nil
+    var lastPrefix: String? = nil
+    var sourceOnly: Bool? = nil
 
     var id: Int { first }
+
+    static func sourceNote(_ title: String) -> String { "选段保留了说话人的原话：「" + title + "」" }
+
+    // Early revision-6 archives already used this exact note, before the flag was saved.
+    var isSourceAlternative: Bool { sourceOnly ?? (reason == Self.sourceNote(title)) }
+    var badge: String {
+        if isSourceAlternative { return "原话备选" }
+        return priority == true ? "优先剪" : "值得剪"
+    }
+
+    static func editorialOrder(_ picks: [Self]) -> [Self] {
+        let verified = picks.filter { !$0.isSourceAlternative }
+        let alternatives = picks.filter(\.isSourceAlternative).map { pick in
+            var result = pick
+            result.sourceOnly = true
+            result.priority = false
+            return result
+        }
+        return verified + alternatives
+    }
 
     func isValid(in sentences: [CourseReviewSentence]) -> Bool {
         sentences.indices.contains(first) && sentences.indices.contains(last) && first <= last &&
             paragraph == sentences[first].paragraph && sentences[last].end > sentences[first].start &&
-            (first...last).contains(evidence ?? last) && !title.isEmpty && !reason.isEmpty
+            (first...last).contains(evidence ?? last) && !title.isEmpty && !reason.isEmpty &&
+            (lastPrefix.map { prefix in
+                !prefix.isEmpty && sentences[last].text.hasPrefix(prefix)
+                    && sentences[last].wordEnd(for: prefix)?.offset == (prefix as NSString).length
+            } ?? true)
+    }
+
+    func time(in sentences: [CourseReviewSentence]) -> ClosedRange<Double>? {
+        guard isValid(in: sentences) else { return nil }
+        let ending = lastPrefix.flatMap { sentences[last].wordEnd(for: $0)?.time } ?? sentences[last].end
+        guard ending > sentences[first].start else { return nil }
+        return sentences[first].start...ending
+    }
+
+    func originalText(at index: Int, in sentences: [CourseReviewSentence]) -> String {
+        index == last ? (lastPrefix ?? sentences[index].text) : sentences[index].text
     }
 }
 
@@ -54,8 +98,9 @@ extension CourseTopics {
             guard candidate.isValid(in: sentences), !result.contains(where: { other in
                 other.paragraph == candidate.paragraph || (other.first...other.last).overlaps(candidate.first...candidate.last)
             }) else { return }
-            let pick = try await checkedHeadline(candidate, sentences: sentences, with: provider)
-            guard !result.contains(where: { Self.sameTopic($0.title, pick.title) }) else { return }
+            let limit = (result.map(\.first).filter { $0 > candidate.last }.min() ?? sentences.count) - 1
+            guard let pick = try await checkedRecommendation(candidate, sentences: sentences, through: limit, with: provider),
+                  !result.contains(where: { Self.sameTopic($0.title, pick.title) }) else { return }
             result.append(pick)
         }
         // Assignments often start at the end of one paragraph and finish in the next batch.
@@ -80,7 +125,7 @@ extension CourseTopics {
         }
         var visited = 0
         if let previous {
-            // Revision 4 already covered the whole transcript. Recheck its headlines and add missed exercises.
+            // Earlier complete passes already covered the transcript. Recheck their selections against the original.
             for (index, pick) in previous.enumerated() {
                 try progress(.init("正在复核已有选题", index, of: previous.count, unit: "条"), result)
                 try await accept(pick)
@@ -130,19 +175,26 @@ extension CourseTopics {
                 if let pick = try await review(first...last, window: left...right, sentences: sentences, with: provider) { try await accept(pick) }
             }
         }
+        return await rankedRecommendations(result, sentences: sentences, with: provider) { phase in
+            try progress(phase, result)
+        }
+    }
+
+    func rankedRecommendations(_ candidates: [CourseRecommendation], sentences: [CourseReviewSentence], with provider: Provider,
+                               progress: (CourseAnalysisProgress) throws -> Void) async -> [CourseRecommendation] {
+        var result = candidates
         guard !result.isEmpty else { return [] }
         let summaries = Dictionary(uniqueKeysWithValues: result.map {
-            ($0.first, $0.title + "｜" + $0.reason + "｜" + String(sentences[$0.evidence ?? $0.last].text.prefix(48)))
+            ($0.first, $0.title + "｜" + $0.reason + "｜" + String($0.originalText(at: $0.evidence ?? $0.last, in: sentences).prefix(48)))
         })
-        let lead = (try? await prioritize(result.map(\.first), summaries: summaries, with: provider) { phase in
-            try progress(phase, result)
-        }) ?? []
+        let eligible = result.filter { !$0.isSourceAlternative }.map(\.first)
+        let lead = (try? await prioritize(eligible, summaries: summaries, with: provider, progress: progress)) ?? []
         let order = Dictionary(uniqueKeysWithValues: lead.enumerated().map { ($0.element, $0.offset) })
         for i in result.indices { result[i].priority = order[result[i].first] != nil }
-        return result.sorted {
+        return CourseRecommendation.editorialOrder(result.sorted {
             let a = order[$0.first] ?? Int.max, b = order[$1.first] ?? Int.max
             return a == b ? $0.first < $1.first : a < b
-        }
+        })
     }
 
     private func prioritize(_ ids: [Int], summaries: [Int: String], with provider: Provider,
@@ -189,41 +241,121 @@ extension CourseTopics {
             .contains(where: { title.contains($0) })
     }
 
-    private func checkedHeadline(_ pick: CourseRecommendation, sentences: [CourseReviewSentence],
-                                 with provider: Provider) async throws -> CourseRecommendation {
-        guard Self.promisesAnAnswer(pick.title) else { return pick }
-        let clip = sentences[pick.first...pick.last]
-        let instruction = """
-        你审核一个短视频。你能看到的只有剪出的原话。用不带问号的陈述句写出片中实际发生的事。
-        若人物只讲自身困境、成本或感受，标题写这个处境。只有人物真正提供了做法，标题和理由才可以写该做法。
-        返回三个字符串：title 是不超过24字的具体中文标题，reason 是一句话推荐理由，quote 是支持两者的原句中连续的一段，须逐字复制8个字以上。
-        不拼接原话，不续写答案，不用“如何”“破局”一类标题，不把个人经历扩大成普遍规律。
-        """
-        let props = Dictionary(uniqueKeysWithValues: ["title", "reason", "quote"].map { ($0, ["type": "string"]) })
-        let schema: [String: Any] = ["type": "object", "properties": props, "required": ["title", "reason", "quote"]]
-        let prompt = clip.map(\.text).joined(separator: "\n")
-        let data: Data?
-        do { data = try await reply(instruction: instruction, prompt: prompt, schema: schema, with: provider, temperature: 0) }
-        catch TopicError.badResponse { data = nil }
-        struct Check: Decodable { let title, reason, quote: String }
-        if let data, let check = try? JSONDecoder().decode(Check.self, from: data) {
+    private static func unfinishedEnding(_ text: String) -> Bool {
+        let tail = text.trimmingCharacters(in: .punctuationCharacters.union(.whitespacesAndNewlines))
+        let unfinished = ["才能够", "就能够", "才可以", "之所以", "原因就是", "原因在于", "例如说",
+                          "比如说", "举例来说", "前提是", "问题在于", "换句话说", "也就是说"]
+        return unfinished.contains(where: tail.hasSuffix)
+    }
+
+    /// The verifier only sees words that will actually be handed to the editor.
+    /// A further sentence is admitted only when it finishes the thought within a continuous, unclaimed range.
+    func checkedRecommendation(_ pick: CourseRecommendation, sentences: [CourseReviewSentence], through limit: Int,
+                               with provider: Provider) async throws -> CourseRecommendation? {
+        guard pick.isValid(in: sentences), pick.last <= limit else { return nil }
+        let furthest = min(sentences.count - 1, limit, pick.last + 2)
+        var end = pick.last
+        var endPrefix = pick.lastPrefix
+        func canExtend() -> Bool {
+            end < furthest && sentences[end + 1].start - sentences[end].end <= 4
+                && sentences[end + 1].end - sentences[pick.first].start <= 125
+        }
+        func extend() async throws -> Bool {
+            guard endPrefix == nil, canExtend() else { return false }
+            let following = sentences[end + 1].text
+            let transitions = ["是不是这个道理", "大家能理解吗", "大家明白了吗", "接下来我们", "下面我们", "再举个例子", "换个话题", "所以说"]
+            let stop = transitions.compactMap { following.range(of: $0)?.lowerBound }
+                .filter { following.distance(from: following.startIndex, to: $0) >= 2 }.min()
+            let continuation = stop.map { String(following[..<$0]) } ?? following
+            let instruction = """
+            前句未说完。若后句开头直接补完它，从后句第一个字开始逐字复制到这个意思讲完为止，放在 JSON 字段 prefix。
+            后句很长、后半已换话题时，只复制前面的收尾。后句全部属于这个收尾时，复制整句。若没有接上，prefix 填空字符串。不改字、不加标点。
+            """
+            let schema: [String: Any] = ["type": "object", "required": ["prefix"], "properties": ["prefix": ["type": "string"]]]
+            let prefix: String
+            if stop != nil && Self.unfinishedEnding(sentences[end].text) {
+                prefix = continuation
+            } else {
+                let data = try await reply(instruction: instruction, prompt: "前句：" + sentences[end].text + "\n后句：" + continuation,
+                                           schema: schema, with: provider, temperature: 0)
+                guard let fields = try? JSONDecoder().decode([String: String].self, from: data),
+                      let words = fields["prefix"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !words.isEmpty, continuation.hasPrefix(words) else { return false }
+                prefix = words
+            }
+            let next = sentences[end + 1]
+            guard let word = next.wordEnd(for: prefix) else { return false }
+            end += 1
+            let aligned = (following as NSString).substring(to: word.offset)
+            endPrefix = aligned == following ? nil : aligned
+            return true
+        }
+        while true {
+            if Self.unfinishedEnding(endPrefix ?? sentences[end].text) {
+                guard try await extend() else { return nil }
+                continue
+            }
+            let clip = sentences[pick.first...end]
+            let instruction = """
+            你审核中文课堂短片，只看将剪入的逐句原话。先判断最后一句的语意是否说完，不以转写标点为准。
+            ending 只填“完整”“需续句”或“略过”。结尾半句话、说“比如”却没有例子、以提问引出尚未说出的回答时填“需续句”；修辞反问收束已讲明的观点可填“完整”。
+            跳转到无关内容、无法独立听懂的选段填“略过”。
+            title 用不超过24字的陈述句，只写实际听得到的观点或处境。保留原意、主体和语气。片中仅仅讨论安排，就不能写成已作决定。
+            reason 用一句话具体说明片中哪一处信息值得听。不能补写关系、角色分工、因果、成效或承诺。
+            返回 JSON 对象，字段是 ending、title、reason。略过或需续句时标题和理由可以留空。
+            """
+            let props = Dictionary(uniqueKeysWithValues: ["ending", "title", "reason"].map { ($0, ["type": "string"]) })
+            let schema: [String: Any] = ["type": "object", "properties": props, "required": Array(props.keys).sorted()]
+            func original(_ i: Int) -> String { i == end ? (endPrefix ?? sentences[i].text) : sentences[i].text }
+            var prompt = ""
+            for i in clip.indices {
+                let line = original(i)
+                if i < end, Self.unfinishedEnding(line) {
+                    prompt += line.trimmingCharacters(in: .punctuationCharacters.union(.whitespacesAndNewlines))
+                } else { prompt += line + "\n" }
+            }
+            let data = try await reply(instruction: instruction, prompt: prompt, schema: schema, with: provider, temperature: 0)
+            struct Check: Decodable { let ending, title, reason: String }
+            guard let check = try? JSONDecoder().decode(Check.self, from: data),
+                  ["完整", "需续句", "略过"].contains(check.ending) else { throw TopicError.badResponse }
+            if check.ending == "需续句" {
+                guard try await extend() else { return nil }
+                continue
+            }
+            guard check.ending == "完整" else { return nil }
             let title = check.title.trimmingCharacters(in: .whitespacesAndNewlines)
             let reason = check.reason.trimmingCharacters(in: .whitespacesAndNewlines)
-            let quote = check.quote.trimmingCharacters(in: .whitespacesAndNewlines)
+            let source = clip.indices.map(original).joined(separator: "\n")
             if (3...32).contains(title.count), !Self.promisesAnAnswer(title), (9...165).contains(reason.count),
-               quote.count >= 8, let proof = clip.firstIndex(where: { $0.text.contains(quote) }) {
-                return CourseRecommendation(paragraph: pick.paragraph, first: pick.first, last: pick.last, title: title,
-                                            reason: reason, evidence: proof)
+               let quote = try await supportingQuote(title: title, reason: reason, source: source, with: provider),
+               let proof = clip.indices.first(where: { original($0).contains(quote) }) {
+                return CourseRecommendation(paragraph: pick.paragraph, first: pick.first, last: end, title: title,
+                                            reason: reason, evidence: proof, lastPrefix: endPrefix)
             }
+            // A complete cut with an unsupported rewrite can still be described by its own words.
+            let proof = pick.evidence ?? pick.last
+            let phrases = original(proof).components(separatedBy: .punctuationCharacters)
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            let phrase = phrases.first { (8...32).contains($0.count) } ?? original(proof)
+            let literal = phrase.count > 48 ? String(phrase.prefix(47)) + "…" : phrase
+            return CourseRecommendation(paragraph: pick.paragraph, first: pick.first, last: end, title: literal,
+                                        reason: CourseRecommendation.sourceNote(literal), evidence: proof,
+                                        lastPrefix: endPrefix, sourceOnly: true)
         }
-        // If a rewrite cannot be tied to a source sentence, show a literal excerpt.
-        let proof = pick.evidence ?? pick.last
-        let phrases = sentences[proof].text.components(separatedBy: .punctuationCharacters)
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-        let source = phrases.first { (8...26).contains($0.count) } ?? sentences[proof].text
-        let title = source.count > 28 ? String(source.prefix(27)) + "…" : source
-        return CourseRecommendation(paragraph: pick.paragraph, first: pick.first, last: pick.last, title: title,
-                                    reason: "这段可以回听说话人讲到「" + title + "」时的具体经历。", evidence: proof)
+    }
+
+    private func supportingQuote(title: String, reason: String, source: String, with provider: Provider) async throws -> String? {
+        let instruction = """
+        逐项核对标题、理由中的主体、事实、建议、因果和语气。全部由短片原话支持时，quote 填最能支持标题要点的一段连续原文，至少8个字，从同一句逐字复制。
+        如果补写角色分工、把可能写成事实、标题或理由的关键点在片中找不到，quote 填空字符串。只返回 JSON 对象。
+        """
+        let schema: [String: Any] = ["type": "object", "required": ["quote"], "properties": ["quote": ["type": "string"]]]
+        let prompt = "标题：" + title + "\n理由：" + reason + "\n剪入原话：\n" + source
+        do {
+            let data = try await reply(instruction: instruction, prompt: prompt, schema: schema, with: provider, temperature: 0)
+            let quote = (try? JSONDecoder().decode([String: String].self, from: data))?["quote"]?.trimmingCharacters(in: .whitespacesAndNewlines)
+            return (quote?.count ?? 0) >= 8 ? quote : nil
+        } catch TopicError.badResponse { return nil }
     }
 
     private static func fields(_ n: Int) -> [String: Any] {

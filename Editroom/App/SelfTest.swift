@@ -9,6 +9,27 @@ import VideoToolbox
 enum SelfTest {
     nonisolated static func runIfRequested() {
         let args = CommandLine.arguments
+        if args.contains("--selftest"), args.contains("--online-editing") {
+            Task { @MainActor in
+                do { try await OnlineEditingSelfTest.run(); log("Online editing checks passed"); exit(0) }
+                catch { log("Online editing checks failed: \(error.localizedDescription)"); exit(1) }
+            }
+            return
+        }
+        if args.contains("--selftest"), let i = args.firstIndex(of: "--legacy-course-speech"), args.count > i + 1 {
+            let file = URL(fileURLWithPath: args[i + 1])
+            Task { @MainActor in
+                do {
+                    let heard = try await LegacyCourseSpeech.read(file, locale: Locale(identifier: "zh-CN"), vocabulary: [], report: nil)
+                    guard !heard.words.isEmpty, zip(heard.words, heard.words.dropFirst()).allSatisfy({ $0.start <= $1.start }) else {
+                        throw LegacyCourseSpeech.Failure(message: "没有得到带时间码的有序讲稿")
+                    }
+                    log("本机兼容转写完成，\(heard.words.count) 个词，结束于 \(heard.words.last?.end ?? 0) 秒")
+                    exit(0)
+                } catch { log(error.localizedDescription); exit(1) }
+            }
+            return
+        }
         if args.contains("--selftest"), let i = args.firstIndex(of: "--classroom-title"), args.count > i + 2 {
             Task { @MainActor in
                 do {

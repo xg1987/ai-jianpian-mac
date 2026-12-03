@@ -43,8 +43,10 @@ struct SpeechToolsPanel: View {
                         Button(vocabulary.isEmpty ? "新增" : "编辑") { draft = vocabulary; editingWords = true }
                     }
                     Divider()
-                    Toggle("翻译语言", isOn: $translate)
-                    languageMenu("翻译目标语言", choice: $target, automatic: false).disabled(!translate)
+                    if #available(macOS 26, *) {
+                        Toggle("翻译语言", isOn: $translate)
+                        languageMenu("翻译目标语言", choice: $target, automatic: false).disabled(!translate)
+                    }
                     Divider()
                     Toggle("智能划重点", isOn: $highlight)
                     Divider()
@@ -124,7 +126,7 @@ struct SpeechToolsPanel: View {
     }
 
     @MainActor private func recognize() async {
-        guard !running, #available(macOS 26, *) else { return }
+        guard !running, Transcripts.available else { return }
         let base = model.project, document = model.fileURL, selected = targets
         guard !selected.isEmpty else { return }
         running = true
@@ -144,12 +146,12 @@ struct SpeechToolsPanel: View {
                     else { code = Transcripts.chosenLanguage }
                 }
                 let locale = code.isEmpty ? Locale.current : Locale(identifier: code)
-                guard let supported = await SpeechTranscriber.supportedLocale(equivalentTo: locale) else {
+                guard let supported = await Transcripts.supportedLocale(locale) else {
                     throw PanelError("本机不支持所选识别语言，请选择其他源语言。")
                 }
                 if words.isEmpty, let cached = model.media.transcript(id), Locale(identifier: cached.language) == supported {
                     scripts[id] = cached
-                } else if let result = try await SpeechReader.read(url, locale: supported, vocabulary: words) {
+                } else if let result = try await Transcripts.read(url, locale: supported, vocabulary: words) {
                     scripts[id] = result
                 } else { throw PanelError("无法读取原声，请检查素材后重试。") }
             }
@@ -192,7 +194,7 @@ struct SpeechToolsPanel: View {
             var translated = next.captions?.translations ?? [:]
             for id in ids {
                 translated[id] = nil
-                guard translate, let script = scripts[id] else { continue }
+                guard #available(macOS 26, *), translate, let script = scripts[id] else { continue }
                 let from = Locale.Language(identifier: script.language), to = Locale.Language(identifier: target)
                 if from.languageCode == to.languageCode { continue }
                 message = "正在翻译字幕…"

@@ -177,6 +177,7 @@ final class EditorModel: ObservableObject {
     @Published private(set) var viewerOnly = false
     @Published private(set) var importCount = 0
     @Published var importError: String?
+    @Published var isPackagingProject = false
 
     let view = TimelineViewState()
     let clock = Clock()
@@ -930,16 +931,14 @@ final class EditorModel: ObservableObject {
     }
 
     func open(url: URL) {
-        do {
-            var doc = try JSONDecoder().decode(SavedDocument.self, from: Data(contentsOf: url))
-            doc.project.resolveMovedMedia(projectDir: url.deletingLastPathComponent())
-            load(doc.project, url: url, offerLocate: true)
-            noteRecent(url)
-            // Test launches (`--open`, `--selftest`) don't change what opens next time.
-            if !CommandLine.arguments.contains("--selftest"), !CommandLine.arguments.contains("--open") { lastSession = url.path }
-        } catch {
-            importError = "Couldn't open \(url.lastPathComponent)."
-        }
+        do { open(try PortableProject.read(url), from: url) }
+        catch { importError = ProjectFileIssue.opening(url, error: error) }
+    }
+
+    func open(_ project: Project, from url: URL) {
+        load(project, url: url, offerLocate: true)
+        noteRecent(url)
+        if !CommandLine.arguments.contains("--selftest"), !CommandLine.arguments.contains("--open") { lastSession = url.path }
     }
 
     var title: String {
@@ -3280,7 +3279,7 @@ final class EditorModel: ObservableObject {
 
     func openRecent(_ url: URL) {
         guard FileManager.default.fileExists(atPath: url.path) else {
-            importError = "“\(url.lastPathComponent)” can't be found. It may have been moved or deleted."
+            importError = ProjectFileIssue.opening(url, error: CocoaError(.fileReadNoSuchFile))
             return
         }
         Workspace.shared.open(url)

@@ -14,7 +14,7 @@ struct CourseReadingArchive: Codable {
     var recommendationRevision: Int? = nil
 
     var currentRecommendations: [CourseRecommendation]? {
-        recommendationRevision == CourseRecommendation.revision ? recommendations : nil
+        recommendationRevision == CourseRecommendation.revision ? recommendations.map(CourseRecommendation.editorialOrder) : nil
     }
 
     static func companion(to file: URL) -> URL {
@@ -112,13 +112,16 @@ final class CourseTopics: ObservableObject {
         func valid(_ values: [CourseRecommendation]) -> Bool {
             values.allSatisfy { $0.isValid(in: sentences) } && Set(values.map(\.id)).count == values.count
         }
-        let picks = [reading?.currentRecommendations, cachedPicks].compactMap { $0 }.first(where: valid)
+        let picks = [reading?.currentRecommendations, cachedPicks].compactMap { $0 }.first(where: valid).map(CourseRecommendation.editorialOrder)
         var previous: [CourseRecommendation]?
         if picks == nil {
-            let oldFile = folder.appendingPathComponent(key + "-picks-v4.json")
-            let oldCache = (try? Data(contentsOf: oldFile)).flatMap { try? JSONDecoder().decode([CourseRecommendation].self, from: $0) }
-            previous = [reading?.recommendationRevision == 4 ? reading?.recommendations : nil, oldCache]
-                .compactMap { $0 }.first(where: valid)
+            for revision in [5, 4] {
+                let oldFile = folder.appendingPathComponent(key + "-picks-v\(revision).json")
+                let oldCache = (try? Data(contentsOf: oldFile)).flatMap { try? JSONDecoder().decode([CourseRecommendation].self, from: $0) }
+                previous = [reading?.recommendationRevision == revision ? reading?.recommendations : nil, oldCache]
+                    .compactMap { $0 }.first(where: valid)
+                if previous != nil { break }
+            }
         }
         provisional[source] = nil
         recommendations[source] = picks
@@ -189,7 +192,7 @@ final class CourseTopics: ObservableObject {
 
     private func saveCompanions(_ source: URL, _ labels: [String]) {
         let picks = recommendations[source]
-        for (file, var reading) in companions[source] ?? [:] where reading.topics != labels || (picks != nil && reading.currentRecommendations != picks) || !FileManager.default.fileExists(atPath: file.path) {
+        for (file, var reading) in companions[source] ?? [:] where reading.topics != labels || (picks != nil && (reading.recommendationRevision != CourseRecommendation.revision || reading.recommendations != picks)) || !FileManager.default.fileExists(atPath: file.path) {
             reading.topics = labels
             if let picks {
                 reading.recommendations = picks

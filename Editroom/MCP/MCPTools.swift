@@ -249,7 +249,7 @@ enum MCPTools {
                 return json(["asset_id": asset.id.uuidString, "status": "no_sound", "note": "\(asset.name) has no sound."])
             }
             guard Transcripts.available else {
-                return json(["asset_id": asset.id.uuidString, "status": "unavailable", "note": "Hearing speech needs macOS 26 on this Mac."])
+                return json(["asset_id": asset.id.uuidString, "status": "unavailable", "note": "Local speech recognition is unavailable on this Mac."])
             }
             guard let t = await Transcripts.shared.ready(url) else {
                 if Transcripts.shared.state(for: url) == .unsupported, let language = Transcripts.shared.unsupportedLanguage {
@@ -397,7 +397,7 @@ enum MCPTools {
                 }], model, who, draft)
                 return json(["captions": captionsJSON(draft?.project ?? model.project, model)])
             }
-            guard Transcripts.available else { throw MCPToolError("Captions need speech recognition, which needs macOS 26 on this Mac.") }
+            guard Transcripts.available else { throw MCPToolError("Local speech recognition is unavailable on this Mac.") }
             let targets = p.unlocked(given.isEmpty ? (p.captions == nil ? p.defaultCaptionTargets : []) : p.captionTargets(given))
             if !given.isEmpty, targets.isEmpty { throw MCPToolError("Those clips have no sound to caption.") }
             if p.captions == nil, targets.isEmpty { throw MCPToolError("There's no one talking to caption: give clip_ids of clips with speech.") }

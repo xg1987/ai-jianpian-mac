@@ -14,6 +14,22 @@ enum UpdateAccessError: LocalizedError {
     }
 }
 
+extension UpdateAccessError {
+    static func http(_ status: Int, headers: [String: String]) -> Self {
+        if status == 403, headers["retry-after"] != nil || headers["x-ratelimit-remaining"] == "0" { return .github(status) }
+        if [401, 403, 404].contains(status) { return .authorization }
+        return .github(status)
+    }
+
+    static func cliFailure(_ message: String) -> Error {
+        let text = message.lowercased()
+        if text.contains("rate limit") { return UpdateAccessError.github(429) }
+        for status in [401, 403, 404] where text.contains("http " + String(status)) { return UpdateAccessError.authorization }
+        if text.contains("gh auth login") || text.contains("not logged") { return UpdateAccessError.authorization }
+        return URLError(.cannotConnectToHost)
+    }
+}
+
 enum UpdateAccess {
     static let repository = "xg1987/ai-jianpian-mac"
     static let releasePage = URL(string: "https://github.com/\(repository)/releases/latest")!
@@ -50,7 +66,7 @@ enum UpdateAccess {
     }
 }
 
-private final class ReleaseRedirects: NSObject, URLSessionTaskDelegate {
+class ReleaseRedirects: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     func urlSession(_ session: URLSession, task: URLSessionTask,
                     willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
                     completionHandler: @escaping (URLRequest?) -> Void) {
@@ -59,6 +75,10 @@ private final class ReleaseRedirects: NSObject, URLSessionTaskDelegate {
             completionHandler(nil); return
         }
         var next = request
+        if let range = task.originalRequest?.value(forHTTPHeaderField: "Range") {
+            next.setValue(range, forHTTPHeaderField: "Range")
+            next.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
+        }
         if host != "api.github.com" { next.setValue(nil, forHTTPHeaderField: "Authorization") }
         completionHandler(next)
     }
@@ -75,7 +95,8 @@ actor PrivateReleaseSource {
         return URLSession(configuration: config, delegate: ReleaseRedirects(), delegateQueue: nil)
     }()
     // Keep previous build IDs resolvable if a new version ships during an open install dialog.
-    private var archives: [String: Asset] = [:]
+    private var archives: [String: ReleaseArchive] = [:]
+    private var downloads: [String: Task<Data, Error>] = [:]
 
     private var prepared: (data: Data, time: ContinuousClock.Instant)?
 
@@ -103,18 +124,39 @@ actor PrivateReleaseSource {
         guard let enclosure = try document.nodes(forXPath: "/rss/channel/item/enclosure").first as? XMLElement,
               let name = enclosure.attribute(forName: "url")?.stringValue,
               name.range(of: #"^AIJianpian-[0-9]+\.zip$"#, options: .regularExpression) != nil,
-              let zip = release.assets.first(where: { $0.name == name }),
+              let encoded = enclosure.attribute(forLocalName: "edSignature", uri: "http://www.andymatuschak.org/xml-namespaces/sparkle")?.stringValue,
+              let signature = Data(base64Encoded: encoded), signature.count == 64,
+              let zip = release.assets.first(where: { $0.name == name }), zip.id > 0,
               Int(enclosure.attribute(forName: "length")?.stringValue ?? "") == zip.size, zip.size > 0
         else { throw UpdateAccessError.invalidRelease }
-        archives[name] = zip
+        archives[name] = ReleaseArchive(id: zip.id, size: zip.size, signature: signature)
         return xml
     }
 
     func archive(_ name: String) async throws -> Data {
         guard let asset = archives[name] else { throw UpdateAccessError.invalidRelease }
-        let data = try await fetch("assets/\(asset.id)")
-        guard data.count == asset.size else { throw UpdateAccessError.invalidRelease }
-        return data
+        let identity = asset.cacheName
+        if let existing = downloads[identity] { return try await existing.value }
+        guard let encoded = Bundle.main.object(forInfoDictionaryKey: "SUPublicEDKey") as? String,
+              let key = Data(base64Encoded: encoded) else { throw UpdateAccessError.invalidRelease }
+        let path = "repos/\(UpdateAccess.repository)/releases/assets/\(asset.id)"
+        let transport: ArchiveTransport
+        if let token = try UpdateAccess.savedToken() {
+            var request = URLRequest(url: URL(string: "https://api.github.com/\(path)")!)
+            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+            request.setValue("application/octet-stream", forHTTPHeaderField: "Accept")
+            request.setValue("AIJianpian-Mac-Updater", forHTTPHeaderField: "User-Agent")
+            transport = .token(request)
+        } else if let cli = UpdateAccess.cli {
+            transport = .cli(executable: cli, endpoint: path)
+        } else { throw UpdateAccessError.authorization }
+        let directory = URL.cachesDirectory.appending(path: "AIJianpianMac/ReleaseArchives")
+        let download = Task.detached(priority: .utility) {
+            try await asset.download(in: directory, publicKey: key, transport: transport)
+        }
+        downloads[identity] = download
+        defer { downloads[identity] = nil }
+        return try await download.value
     }
 
     private func fetch(_ endpoint: String, token override: String? = nil) async throws -> Data {
@@ -128,8 +170,13 @@ actor PrivateReleaseSource {
             let (file, response) = try await session.download(for: request)
             defer { try? FileManager.default.removeItem(at: file) }
             let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-            if [401, 403, 404].contains(status) { throw UpdateAccessError.authorization }
-            guard status == 200 else { throw UpdateAccessError.github(status) }
+            guard status == 200 else {
+                let http = response as? HTTPURLResponse
+                var headers: [String: String] = [:]
+                headers["retry-after"] = http?.value(forHTTPHeaderField: "Retry-After")
+                headers["x-ratelimit-remaining"] = http?.value(forHTTPHeaderField: "X-RateLimit-Remaining")
+                throw UpdateAccessError.http(status, headers: headers)
+            }
             return try Data(contentsOf: file, options: .alwaysMapped)
         }
         guard let cli = UpdateAccess.cli else { throw UpdateAccessError.authorization }
@@ -153,10 +200,7 @@ actor PrivateReleaseSource {
             let message = String(decoding: errors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
             process.waitUntilExit()
             guard process.terminationStatus == 0 else {
-                if ["401", "403", "404", "gh auth login", "not logged"].contains(where: message.contains) {
-                    throw UpdateAccessError.authorization
-                }
-                throw URLError(.cannotConnectToHost)
+                throw UpdateAccessError.cliFailure(message)
             }
             return try Data(contentsOf: output, options: .alwaysMapped)
         }.value

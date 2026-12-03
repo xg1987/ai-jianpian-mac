@@ -454,6 +454,7 @@ struct MediaAsset: Identifiable, Codable, Hashable {
     var relativePath: String?
     /// Set when the original had to be converted to something AVFoundation can decode.
     var playablePath: String?
+    var relativePlayablePath: String?
     var name: String
     var kind: MediaKind
     var duration: Double
@@ -471,18 +472,24 @@ extension Project {
     /// Records where each file sits relative to the project's folder.
     mutating func stampRelativePaths(projectDir: URL) {
         let base = projectDir.standardizedFileURL.pathComponents
-        for i in assets.indices {
-            let file = URL(fileURLWithPath: assets[i].path).standardizedFileURL.pathComponents
+        func relative(_ path: String) -> String {
+            let file = URL(fileURLWithPath: path).standardizedFileURL.pathComponents
             var shared = 0
             while shared < base.count, shared < file.count, base[shared] == file[shared] { shared += 1 }
-            let parts = Array(repeating: "..", count: base.count - shared) + file[shared...]
-            assets[i].relativePath = parts.joined(separator: "/")
+            return (Array(repeating: "..", count: base.count - shared) + file[shared...]).joined(separator: "/")
+        }
+        if packagedMedia == true {
+            for i in clips.indices {
+                if let look = clips[i].grade?.look, look.hasPrefix("/") { clips[i].grade?.look = relative(look) }
+            }
+        }
+        for i in assets.indices {
+            assets[i].relativePath = relative(assets[i].path)
+            assets[i].relativePlayablePath = assets[i].playablePath.map(relative)
         }
         for i in (folders ?? []).indices {
-            let dir = URL(fileURLWithPath: folders![i].path).standardizedFileURL.pathComponents
-            var shared = 0
-            while shared < base.count, shared < dir.count, base[shared] == dir[shared] { shared += 1 }
-            folders![i].relativePath = (Array(repeating: "..", count: base.count - shared) + dir[shared...]).joined(separator: "/")
+            let path = folders![i].path
+            folders![i].relativePath = relative(path)
         }
     }
 
@@ -491,6 +498,37 @@ extension Project {
     @discardableResult
     mutating func resolveMovedMedia(projectDir: URL) -> Int {
         var found = 0
+        // A portable document stores paths relative to itself, including locally converted proxies.
+        func resolved(_ path: String, relative: String?) -> String {
+            if !path.hasPrefix("/") { return projectDir.appendingPathComponent(path).standardizedFileURL.path }
+            if let relative, packagedMedia == true || !FileManager.default.fileExists(atPath: path) {
+                let target = projectDir.appendingPathComponent(relative).standardizedFileURL.path
+                if FileManager.default.fileExists(atPath: target) { return target }
+            }
+            return path
+        }
+        for i in assets.indices {
+            if let playable = assets[i].playablePath {
+                assets[i].playablePath = resolved(playable, relative: assets[i].relativePlayablePath)
+            }
+            if packagedMedia == true {
+                let original = assets[i].path
+                assets[i].path = resolved(original, relative: assets[i].relativePath)
+                if original != assets[i].path { found += 1 }
+            }
+        }
+        if packagedMedia == true {
+            for i in clips.indices {
+                if let look = clips[i].grade?.look, !look.hasPrefix("/"), BuiltInLook.named(look) == nil {
+                    clips[i].grade?.look = projectDir.appendingPathComponent(look).standardizedFileURL.path
+                }
+            }
+            for i in (folders ?? []).indices {
+                let folder = folders![i]
+                let target = resolved(folder.path, relative: folder.relativePath)
+                movePaths(from: folder.path, to: target)
+            }
+        }
         // A folder brought in whole, moved along with the project: everything in it moves with it.
         for f in folders ?? [] where !FileManager.default.fileExists(atPath: f.path) {
             guard let rel = f.relativePath else { continue }
@@ -523,6 +561,7 @@ struct Project: Codable, Equatable {
     var firstFrameCover: FirstFrameCover?
     /// The original for an independent full-course reading project.
     var courseSourceID: UUID?
+    var packagedMedia: Bool?
     var courseSelection: CourseExcerpt?
     var readingSource: MediaAsset? { clips.isEmpty ? asset(courseSourceID) : nil }
     var isHDR: Bool { hdr == true }

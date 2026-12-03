@@ -139,7 +139,7 @@ struct ContentView: View {
             openSettings()
             model.showAgents = false
         }
-        .alert("Import", isPresented: Binding(get: { model.importError != nil }, set: { if !$0 { model.importError = nil } })) {
+        .alert("操作未完成", isPresented: Binding(get: { model.importError != nil }, set: { if !$0 { model.importError = nil } })) {
             Button("OK", role: .cancel) {}
         } message: {
             Text(model.importError ?? "")
