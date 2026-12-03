@@ -9,6 +9,16 @@ import VideoToolbox
 enum SelfTest {
     nonisolated static func runIfRequested() {
         let args = CommandLine.arguments
+        if args.contains("--selftest"), let i = args.firstIndex(of: "--smart-cut-undo"), args.count > i + 3 {
+            MainActor.assumeIsolated {
+                do {
+                    try SmartCutUndoSelfTest.run(fixture: URL(fileURLWithPath: args[i + 1]),
+                                                 folder: URL(fileURLWithPath: args[i + 2]), phase: args[i + 3])
+                    log("Smart cut undo checks passed")
+                    exit(0)
+                } catch { log("Smart cut undo checks failed: \(error.localizedDescription)"); exit(1) }
+            }
+        }
         if args.contains("--selftest"), args.contains("--online-editing") {
             Task { @MainActor in
                 do { try await OnlineEditingSelfTest.run(); log("Online editing checks passed"); exit(0) }

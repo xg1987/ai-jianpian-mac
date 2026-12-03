@@ -32,7 +32,7 @@ struct TimelineToolbar: View {
         HStack(spacing: 3) {
             modeMenu
             Divider().frame(height: 16)
-            button("撤销","arrow.uturn.backward",model.canUndo) { model.undo() }
+            button("撤销","arrow.uturn.backward",model.canUndo) { model.requestUndo() }
             button("重做","arrow.uturn.forward",model.canRedo) { model.redo() }
             CutControlGroup(model: model, clock: model.clock)
             button("删除所选片段","trash",!model.selection.isEmpty || !model.captionSelection.isEmpty) { model.deleteSelection() }

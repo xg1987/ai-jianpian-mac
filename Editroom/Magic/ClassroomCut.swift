@@ -57,7 +57,7 @@ enum ClassroomCut {
                     return
                 }
                 model.returnToEditedPreview()
-                model.mutate { $0 = result.project }
+                model.mutate(origin: .smartEdit) { $0 = result.project }
                 model.courseExcerpt = nil
                 model.seek(to: 0)
                 model.zoomToFit()

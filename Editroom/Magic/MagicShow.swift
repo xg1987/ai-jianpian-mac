@@ -104,7 +104,7 @@ final class MagicShow: NSObject {
 
     /// The edit made at once, without the show: one undo step, the timeline fitted to it.
     static func applyAtOnce(model: EditorModel, plan: MagicPlan) {
-        model.mutate { q in
+        model.mutate(origin: .smartEdit) { q in
             q = plan.base
             for task in plan.tasks { task.edit.apply(&q, 1) }
         }
@@ -143,7 +143,7 @@ final class MagicShow: NSObject {
         }
         // No timeline on screen to show it on: just make the change.
         guard let canvas = TimelineCanvas.current, let window = canvas.window, window.isVisible else {
-            model.mutate { p in for e in edits { e.apply(&p, 1) } }
+            model.mutate(origin: .smartEdit) { p in for e in edits { e.apply(&p, 1) } }
             performer.done(performer.start)
             return
         }
@@ -607,6 +607,7 @@ final class MagicShow: NSObject {
     private func begin() {
         if !agentMode { MagicState.shared.stage = "Editing" }
         model.pause()
+        model.commitLive()
         model.selection = []
         model.rebuildSuspended = true
 
@@ -1632,7 +1633,7 @@ final class MagicShow: NSObject {
         var p = plan.base
         for i in order { slots[i].edit.apply(&p, 1) }
         model.live(autoCommit: false) { $0 = p }
-        model.commitLive()
+        model.commitLive(origin: .smartEdit)
         model.sourcePreview.clear()
         canvas.magicMarks = MagicMarks()
         if let performer {

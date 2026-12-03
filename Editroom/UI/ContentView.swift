@@ -375,7 +375,7 @@ enum KeyCommands {
         case .closeTab: Workspace.shared.closeActive()
         case .previousTab: Workspace.shared.selectPrevious()
         case .nextTab: Workspace.shared.selectNext()
-        case .undo: model.undo()
+        case .undo: model.requestUndo()
         case .redo: model.redo()
         case .playPause: model.togglePlay()
         case .stepBack: model.step(frames: -1)

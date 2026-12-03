@@ -91,6 +91,8 @@ with tempfile.TemporaryDirectory(dir=folder) as work:
     if version == "0.1.36":
         ET.SubElement(item, "description").text = "智能剪辑沿用课堂人物调色、固定封面和已保存的字幕字体，自动铺配乐与提示音。片头保留发音前的自然间隙，播放器会预读原声再起播。"
 
+    if version == "1.4.14":
+        ET.SubElement(item, "description").text = "智能剪辑整条撤销前会确认并保存可恢复的作品。输入剪辑要求时撤销只影响正在编辑的文字。"
     if version == "1.4.13":
         ET.SubElement(item, "description").text = "智能剪辑的 ChatGPT 新增 API Key 连接方式，可使用 OpenAI 项目密钥分析讲稿和剪辑。六个在线助手每行三个排列，并改进切换助手时的面板布局。"
     if version == "1.4.11":

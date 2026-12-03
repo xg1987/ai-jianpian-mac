@@ -218,8 +218,14 @@ final class EditorModel: ObservableObject {
     /// Set while something is being dragged out of the library.
     var dragPayload: DragPayload?
 
-    private var undoStack: [Project] = []
-    private var redoStack: [Project] = []
+    enum EditOrigin { case manual, smartEdit }
+    private struct HistoryStep: Equatable {
+        var project: Project
+        let origin: EditOrigin
+    }
+
+    private var undoStack: [HistoryStep] = []
+    private var redoStack: [HistoryStep] = []
     /// For each redo step, the library items there were before it: so redoing a deletion takes the
     /// items away again, without touching anything imported since.
     private var redoKnown: [Set<UUID>] = []
@@ -1032,13 +1038,13 @@ final class EditorModel: ObservableObject {
     }
 
     /// One undoable change.
-    func mutate(_ body: (inout Project) -> Void) {
+    func mutate(origin: EditOrigin = .manual, _ body: (inout Project) -> Void) {
         commitLive()
         var p = project
         body(&p)
         p.sanitize()
         guard p != project else { return }
-        undoStack.append(project)
+        undoStack.append(HistoryStep(project: project, origin: origin))
         if undoStack.count > 200 { undoStack.removeFirst() }
         redoStack.removeAll()
         redoKnown.removeAll()
@@ -1095,22 +1101,68 @@ final class EditorModel: ObservableObject {
         setNeedsRebuild()
     }
 
-    func commitLive() {
+    func commitLive(origin: EditOrigin = .manual) {
         liveTimer?.invalidate()
         liveTimer = nil
         guard let snapshot = liveSnapshot else { return }
         liveSnapshot = nil
         if snapshot != project {
-            undoStack.append(snapshot)
+            undoStack.append(HistoryStep(project: snapshot, origin: origin))
             redoStack.removeAll()
-        redoKnown.removeAll()
+            redoKnown.removeAll()
         }
+    }
+
+    var undoRemovesSmartCut: Bool {
+        if let liveSnapshot, liveSnapshot != project { return false }
+        guard let step = undoStack.last else { return false }
+        return step.origin == .smartEdit && step.project.clips.isEmpty && project.duration > 0
+    }
+
+    /// Confirm only the step that would remove a complete generated edit from its timeline.
+    @discardableResult
+    func requestUndo(makeAlert: () -> EditroomAlert = { EditroomAlert() }) -> Bool {
+        commitLive()
+        guard let step = undoStack.last else { return false }
+        if undoRemovesSmartCut {
+            let document = fileURL
+            let current = project
+            let alert = makeAlert()
+            alert.messageText = "撤销整次智能剪辑？"
+            alert.informativeText = "《" + tabDisplayTitle + "》的时间线将变为空。可以立即重做，也可以在「文件」菜单里选「恢复撤销的智能剪辑作品…」。"
+            let keep = alert.addButton(withTitle: "取消")
+            let remove = alert.addButton(withTitle: "撤销整次剪辑")
+            remove.keyEquivalent = ""
+            alert.layout()
+            keep.keyEquivalent = "\r"
+            alert.window.defaultButtonCell = keep.cell as? NSButtonCell
+            // A button has one key equivalent. Keep Return on the safe default and handle Escape separately.
+            let escape = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+                if event.window === alert.window, event.keyCode == 53 {
+                    keep.performClick(nil)
+                    return nil
+                }
+                return event
+            }
+            defer { if let escape { NSEvent.removeMonitor(escape) } }
+            guard alert.runModal() == .alertSecondButtonReturn,
+                  fileURL == document, project == current, undoStack.last == step else { return false }
+            do {
+                try SmartEditRecovery.preserve(project: current, documentURL: document)
+            } catch {
+                importError = "成片仍在时间线上。保存恢复副本失败：" + error.localizedDescription
+                return false
+            }
+        }
+        undo()
+        return true
     }
 
     func undo() {
         commitLive()
-        guard var prev = undoStack.popLast() else { return }
-        redoStack.append(project)
+        guard let step = undoStack.popLast() else { return }
+        var prev = step.project
+        redoStack.append(HistoryStep(project: project, origin: step.origin))
         redoKnown.append(Set(prev.assets.map(\.id)))
         // The library isn't undone (imports and relinks stay), except that items a step deleted come back.
         prev.assets = Self.restoring(prev.assets, into: project.assets)
@@ -1122,6 +1174,7 @@ final class EditorModel: ObservableObject {
         prev.magicHistory = project.magicHistory
         project = prev
         didChange()
+        if step.origin == .smartEdit, prev.clips.isEmpty { seek(to: 0) }
     }
 
     /// Linked folders follow the library: those of either version that still hold something are kept.
@@ -1143,9 +1196,10 @@ final class EditorModel: ObservableObject {
 
     func redo() {
         commitLive()
-        guard var next = redoStack.popLast() else { return }
+        guard let step = redoStack.popLast() else { return }
+        var next = step.project
         let known = redoKnown.popLast() ?? []
-        undoStack.append(project)
+        undoStack.append(HistoryStep(project: project, origin: step.origin))
         // Items the step deleted go again; everything else in the library stays as it is now.
         let deleted = known.subtracting(next.assets.map(\.id))
         next.assets = project.assets.filter { !deleted.contains($0.id) }

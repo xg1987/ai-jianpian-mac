@@ -235,6 +235,7 @@ struct EditroomApp: App {
             CommandGroup(replacing: .newItem) {
                 Button("新建工程") { model.newProject() }.keyboardShortcut(keys.menu(.new))
                 Button("打开工程…") { model.openProject() }.keyboardShortcut(keys.menu(.open))
+                Button("恢复撤销的智能剪辑作品…") { SmartEditRecovery.restore(in: workspace) }
                 Menu("Open Recent") {
                     ForEach(model.recentProjects, id: \.self) { url in
                         Button(url.deletingPathExtension().lastPathComponent) { model.openRecent(url) }
@@ -256,8 +257,8 @@ struct EditroomApp: App {
                 Button("Close") { workspace.closeActive() }.keyboardShortcut(keys.menu(.closeTab))
             }
             CommandGroup(replacing: .undoRedo) {
-                Button("Undo") { model.undo() }.keyboardShortcut(keys.menu(.undo))
-                Button("Redo") { model.redo() }.keyboardShortcut(keys.menu(.redo))
+                Button("Undo") { Self.editHistory(model: model, redo: false, responder: NSApp.keyWindow?.firstResponder) }.keyboardShortcut(keys.menu(.undo))
+                Button("Redo") { Self.editHistory(model: model, redo: true, responder: NSApp.keyWindow?.firstResponder) }.keyboardShortcut(keys.menu(.redo))
             }
             CommandMenu("剪辑") {
                 Button("在播放头处分割") { model.splitAtPlayhead() }.keyboardShortcut(keys.menu(.split))
@@ -349,6 +350,19 @@ struct EditroomApp: App {
             SettingsView(model: model)
                 .font(EditorTypeface.ui(size: NSFont.systemFontSize))
         }
+    }
+
+    static func editHistory(model: EditorModel, redo: Bool, responder: NSResponder?) {
+        if let text = responder as? NSTextView, text.isEditable {
+            guard let manager = text.undoManager else { return }
+            if redo {
+                if manager.canRedo { manager.redo() }
+            } else if manager.canUndo {
+                manager.undo()
+            }
+            return
+        }
+        if redo { model.redo() } else { model.requestUndo() }
     }
 
     private func bind(_ key: ReferenceWritableKeyPath<EditorModel, Bool>) -> Binding<Bool> {

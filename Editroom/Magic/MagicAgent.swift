@@ -956,7 +956,7 @@ final class MagicAgent: ObservableObject {
                 model.magicNote = Note(agent: kind, text: said, changed: true, detail: detail)
             }
             if !shown {
-                model.mutate { p in for e in edits { e.apply(&p, 1) } }
+                model.mutate(origin: .smartEdit) { p in for e in edits { e.apply(&p, 1) } }
                 if model.courseExcerpt == selectedExcerpt { model.courseExcerpt = nil }
                 model.magicNote = Note(agent: kind, text: said, changed: true, detail: detail)
             }

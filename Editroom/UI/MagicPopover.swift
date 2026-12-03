@@ -1116,8 +1116,7 @@ struct MagicNoteView: View {
             if model.canUndoMagicResult {
                 PillButton(title: "撤销这次剪辑", prominent: false) {
                     guard model.canUndoMagicResult else { return }
-                    model.undo()
-                    close()
+                    if model.requestUndo() { close() }
                 }
             }
         }
@@ -1384,7 +1383,7 @@ enum LocalMagic {
                     note(model, pointedEdit.said, changed: true, detail: ["在本机运行", "\(Int(Date().timeIntervalSince(started).rounded()))s"])
                 }
                 if !played {
-                    model.mutate { q in for task in plan.tasks { task.edit.apply(&q, 1) } }
+                    model.mutate(origin: .smartEdit) { q in for task in plan.tasks { task.edit.apply(&q, 1) } }
                     note(model, pointedEdit.said, changed: true, detail: ["在本机运行"])
                 }
                 return
@@ -1454,7 +1453,7 @@ enum LocalMagic {
             note(model, outcome.said, changed: true, detail: ["在本机运行", "\(Int(Date().timeIntervalSince(started).rounded()))s"])
         }
         if !played {
-            model.mutate { q in for task in plan.tasks { task.edit.apply(&q, 1) } }
+            model.mutate(origin: .smartEdit) { q in for task in plan.tasks { task.edit.apply(&q, 1) } }
             note(model, outcome.said, changed: true, detail: ["在本机运行"])
         }
     }

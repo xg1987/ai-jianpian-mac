@@ -623,6 +623,9 @@ enum MCPTools {
             switch args["action"] as? String {
             case "undo":
                 guard model.canUndo else { throw MCPToolError("Nothing to undo.") }
+                guard !model.undoRemovesSmartCut else {
+                    throw MCPToolError("这一步会清空整条智能剪辑成片。请在 App 内点「撤销」确认。")
+                }
                 model.undo()
             case "redo":
                 guard model.canRedo else { throw MCPToolError("Nothing to redo.") }
