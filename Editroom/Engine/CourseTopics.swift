@@ -10,6 +10,12 @@ struct CourseReadingArchive: Codable {
     let assetID: UUID
     let transcript: Transcript
     var topics: [String]
+    var recommendations: [CourseRecommendation]? = nil
+    var recommendationRevision: Int? = nil
+
+    var currentRecommendations: [CourseRecommendation]? {
+        recommendationRevision == CourseRecommendation.revision ? recommendations : nil
+    }
 
     static func companion(to file: URL) -> URL {
         file.deletingPathExtension().appendingPathExtension("讲稿.json")
@@ -27,8 +33,10 @@ struct CourseReadingArchive: Codable {
 final class CourseTopics: ObservableObject {
     static let shared = CourseTopics()
     @Published private(set) var titles: [URL: [String]] = [:]
+    @Published private(set) var recommendations: [URL: [CourseRecommendation]] = [:]
+    @Published private(set) var provisional: [URL: [CourseRecommendation]] = [:]
     @Published private(set) var status: [URL: String] = [:]
-    private var jobs = Set<URL>()
+    private var jobs: [URL: String] = [:]
     private var companions: [URL: [URL: CourseReadingArchive]] = [:]
     private let archiveQueue = DispatchQueue(label: "course-reading.archive", qos: .utility)
     private let runtime: CourseTopicRuntime
@@ -52,54 +60,91 @@ final class CourseTopics: ObservableObject {
         SHA256.hash(data: Data(value.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 
-    func generate(_ paragraphs: [String], source: URL, file: URL? = nil, reading: CourseReadingArchive? = nil) {
+    func generate(_ paragraphs: [String], sentences: [CourseReviewSentence] = [], source: URL, file: URL? = nil, reading: CourseReadingArchive? = nil) {
         guard !paragraphs.isEmpty else { return }
-        if let file, let reading { companions[source, default: [:]][CourseReadingArchive.companion(to: file)] = reading }
-        guard jobs.insert(source).inserted else {
+        let textKey = Self.digest(paragraphs.joined(separator: "\u{1f}"))
+        let timingKey = Self.digest(sentences.map { "\($0.paragraph)/\($0.start)/\($0.end)" }.joined(separator: "|"))
+        let key = textKey + timingKey
+        if let active = jobs[source], active != key { companions[source] = nil }
+        if let file, let reading {
+            companions[source, default: [:]][CourseReadingArchive.companion(to: file)] = reading
+        }
+        if jobs[source] == key {
             if let labels = titles[source] { saveCompanions(source, labels) }
             return
         }
+        jobs[source] = key
         let folder = cacheDirectory
-        let file = folder.appendingPathComponent(Self.digest(paragraphs.joined(separator: "\u{1f}")) + "-v1.json")
+        let file = folder.appendingPathComponent(textKey + "-v1.json")
+        let picksFile = folder.appendingPathComponent(key + "-picks-v\(CourseRecommendation.revision).json")
         let cache = (try? Data(contentsOf: file)).flatMap { try? JSONDecoder().decode([String].self, from: $0) }
         let portable = reading?.topics
         var labels = [cache, portable].compactMap { $0 }.filter { $0.count == paragraphs.count }
             .max { $0.filter { !$0.isEmpty }.count < $1.filter { !$0.isEmpty }.count } ?? Array(repeating: "", count: paragraphs.count)
+        let cachedPicks = (try? Data(contentsOf: picksFile)).flatMap { try? JSONDecoder().decode([CourseRecommendation].self, from: $0) }
+        let picks = [reading?.currentRecommendations, cachedPicks].compactMap { $0 }.first {
+            $0.allSatisfy { $0.isValid(in: sentences) } && Set($0.map(\.id)).count == $0.count
+        }
+        provisional[source] = nil
+        recommendations[source] = picks
         titles[source] = labels
         saveCompanions(source, labels)
         let missing = labels.indices.filter { labels[$0].isEmpty }
-        guard !missing.isEmpty else { status[source] = nil; jobs.remove(source); companions[source] = nil; return }
+        guard !missing.isEmpty || (!sentences.isEmpty && picks == nil) else {
+            status[source] = nil; jobs[source] = nil; companions[source] = nil; return
+        }
         status[source] = usesApple ? "正在使用苹果本机模型生成主题" : runtime.preparationStatus
         Task {
             defer {
-                jobs.remove(source)
-                companions[source] = nil
+                if jobs[source] == key {
+                    jobs[source] = nil
+                    companions[source] = nil
+                }
                 if jobs.isEmpty { runtime.stop() }
             }
             do {
                 let provider = try await provider()
+                guard jobs[source] == key else { return }
                 for start in stride(from: 0, to: missing.count, by: 6) {
                     let batch = Array(missing[start..<min(start + 6, missing.count)])
                     status[source] = "本机生成主题 \(paragraphs.count - missing.count + start)/\(paragraphs.count)"
                     let batchTitles = try await summarize(batch.map { paragraphs[$0] }, with: provider)
+                    guard jobs[source] == key else { return }
                     for (i, title) in zip(batch, batchTitles) { labels[i] = title }
                     titles[source] = labels
                     saveCompanions(source, labels)
                     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
                     try JSONEncoder().encode(labels).write(to: file, options: .atomic)
                 }
+                if !sentences.isEmpty, picks == nil {
+                    let result = try await shortlist(titles: labels, sentences: sentences, with: provider) { message, verified in
+                        guard self.jobs[source] == key else { throw CancellationError() }
+                        if self.provisional[source] != verified { self.provisional[source] = verified }
+                        self.status[source] = message
+                    }
+                    guard jobs[source] == key else { return }
+                    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                    try JSONEncoder().encode(result).write(to: picksFile, options: .atomic)
+                    recommendations[source] = result
+                    provisional[source] = nil
+                    saveCompanions(source, labels)
+                }
                 status[source] = nil
             } catch {
-                status[source] = (error as? TopicError)?.errorDescription ?? "主题准备或生成中断，请检查网络和可用空间后继续。"
+                guard jobs[source] == key else { return }
+                status[source] = (error as? TopicError)?.errorDescription ?? "讲稿分析中断，可继续生成。"
             }
         }
     }
 
-    func isGenerating(_ source: URL) -> Bool { jobs.contains(source) }
+    func isGenerating(_ source: URL) -> Bool { jobs[source] != nil }
 
     private func saveCompanions(_ source: URL, _ labels: [String]) {
-        for (file, var reading) in companions[source] ?? [:] where reading.topics != labels || !FileManager.default.fileExists(atPath: file.path) {
+        let picks = recommendations[source]
+        for (file, var reading) in companions[source] ?? [:] where reading.topics != labels || reading.recommendations != picks || !FileManager.default.fileExists(atPath: file.path) {
             reading.topics = labels
+            reading.recommendations = picks
+            reading.recommendationRevision = picks == nil ? nil : CourseRecommendation.revision
             companions[source]?[file] = reading
             let snapshot = reading
             archiveQueue.async {
@@ -109,13 +154,13 @@ final class CourseTopics: ObservableObject {
         }
     }
 
-    private enum Provider { case apple, qwen(URL) }
-    private enum TopicError: LocalizedError {
+    enum Provider { case apple, qwen(URL) }
+    enum TopicError: LocalizedError {
         case noModel, badResponse
         var errorDescription: String? {
             switch self {
             case .noModel: "本机主题模型暂不可用。"
-            case .badResponse: "本机模型返回的标题不完整，可以继续生成。"
+            case .badResponse: "本机模型的结果不完整，可以继续生成。"
             }
         }
     }
@@ -140,6 +185,18 @@ final class CourseTopics: ObservableObject {
         let keys = paragraphs.indices.map { String($0 + 1) }
         let input = Dictionary(uniqueKeysWithValues: zip(keys, paragraphs))
         let prompt = String(decoding: try JSONEncoder().encode(input), as: UTF8.self)
+        let properties = Dictionary(uniqueKeysWithValues: keys.map { ($0, ["type": "string"]) })
+        let format: [String: Any] = ["type": "object", "properties": properties, "required": keys, "additionalProperties": false]
+        let data = try await reply(instruction: instruction, prompt: prompt, schema: format, with: provider)
+        guard let result = try? JSONDecoder().decode([String: String].self, from: data) else { throw TopicError.badResponse }
+        return try keys.map { key in
+            guard let title = result[key]?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !title.isEmpty, title.count <= 36, !title.contains("\n") else { throw TopicError.badResponse }
+            return title
+        }
+    }
+
+    func reply(instruction: String, prompt: String, schema: [String: Any], with provider: Provider, temperature: Double = 0.1, outputTokens: Int = 450) async throws -> Data {
         let answer: String
         switch provider {
         case .apple:
@@ -151,26 +208,19 @@ final class CourseTopics: ObservableObject {
             throw TopicError.noModel
             #endif
         case .qwen(let base):
-            let properties = Dictionary(uniqueKeysWithValues: keys.map { ($0, ["type": "string"]) })
-            let format: [String: Any] = ["type": "object", "properties": properties, "required": keys, "additionalProperties": false]
             let body: [String: Any] = ["model": modelName, "system": instruction, "prompt": prompt, "stream": false, "think": false,
-                                       "format": format, "options": ["temperature": 0.1, "num_predict": 450, "num_ctx": 4096], "keep_alive": "2m"]
+                                       "format": schema, "options": ["temperature": temperature, "num_predict": outputTokens, "num_ctx": 4096], "keep_alive": "2m"]
             var request = URLRequest(url: base.appendingPathComponent("api/generate"))
             request.httpMethod = "POST"
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            request.httpBody = try JSONSerialization.data(withJSONObject: body)
+            request.httpBody = try JSONSerialization.data(withJSONObject: body, options: [.sortedKeys])
             let (data, http) = try await session.data(for: request)
             guard (http as? HTTPURLResponse)?.statusCode == 200,
                   let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let response = object["response"] as? String else { throw TopicError.badResponse }
             answer = response
         }
-        guard let first = answer.firstIndex(of: "{"), let last = answer.lastIndex(of: "}"), first <= last,
-              let result = try? JSONDecoder().decode([String: String].self, from: Data(answer[first...last].utf8)) else { throw TopicError.badResponse }
-        return try keys.map { key in
-            guard let title = result[key]?.trimmingCharacters(in: .whitespacesAndNewlines),
-                  !title.isEmpty, title.count <= 36, !title.contains("\n") else { throw TopicError.badResponse }
-            return title
-        }
+        guard let first = answer.firstIndex(of: "{"), let last = answer.lastIndex(of: "}"), first <= last else { throw TopicError.badResponse }
+        return Data(answer[first...last].utf8)
     }
 }

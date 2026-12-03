@@ -15,10 +15,18 @@ private final class CourseReadingDocument {
     let topics: [String]
     let words: [Passage]
     let sentences: [Passage]
+    let reviewSentences: [CourseReviewSentence]
+    struct Note {
+        let pick: CourseRecommendation
+        let badge, reason: NSRange
+    }
+    let notes: [Note]
 
-    init(_ transcript: Transcript, topics: [String] = []) {
+    init(_ transcript: Transcript, topics: [String] = [], recommendations: [CourseRecommendation] = []) {
         let result = NSMutableString()
         var headings: [NSRange] = [], words: [Passage] = [], sentences: [Passage] = []
+        var reviewSentences: [CourseReviewSentence] = [], notes: [Note] = []
+        let byParagraph = Dictionary(grouping: recommendations, by: \.paragraph)
         var paragraphCharacters = 0
         var sentenceStart = 0
         var previousCharacter: Character?
@@ -30,6 +38,16 @@ private final class CourseReadingDocument {
                 result.append(Self.clock(token.start))
                 if headings.count < topics.count, !topics[headings.count].isEmpty {
                     result.append("    " + topics[headings.count])
+                }
+                if let pick = byParagraph[headings.count]?.first {
+                    result.append("    ")
+                    let badge = result.length
+                    result.append(pick.priority == true ? "优先剪" : "值得剪")
+                    let badgeRange = NSRange(location: badge, length: result.length - badge)
+                    result.append("\n")
+                    let reason = result.length
+                    result.append("推荐理由　" + pick.reason)
+                    notes.append(Note(pick: pick, badge: badgeRange, reason: NSRange(location: reason, length: result.length - reason)))
                 }
                 headings.append(NSRange(location: start, length: result.length - start))
                 result.append("\n")
@@ -54,9 +72,10 @@ private final class CourseReadingDocument {
                 || paragraphCharacters >= 400
             if stop || endParagraph {
                 let firstWord = words[sentenceStart]
-                sentences.append(Passage(range: NSRange(location: firstWord.range.location,
-                                                         length: result.length - firstWord.range.location),
-                                         start: firstWord.start, end: token.end))
+                let range = NSRange(location: firstWord.range.location, length: result.length - firstWord.range.location)
+                sentences.append(Passage(range: range, start: firstWord.start, end: token.end))
+                reviewSentences.append(CourseReviewSentence(paragraph: headings.count - 1, start: firstWord.start,
+                                                           end: token.end, text: result.substring(with: range)))
                 sentenceStart = words.count
             }
             if endParagraph { paragraphCharacters = 0 }
@@ -66,6 +85,8 @@ private final class CourseReadingDocument {
         self.headings = headings
         self.words = words
         self.sentences = sentences
+        self.reviewSentences = reviewSentences
+        self.notes = notes
     }
 
     static func clock(_ seconds: Double) -> String {
@@ -94,6 +115,16 @@ private final class CourseReadingDocument {
     // A time label belongs to the sentence just below it.
     func sentence(atCharacter index: Int) -> Passage? {
         sentences.first { NSMaxRange($0.range) > index }
+    }
+
+    func range(for pick: CourseRecommendation) -> NSRange? {
+        guard pick.isValid(in: reviewSentences) else { return nil }
+        return NSUnionRange(sentences[pick.first].range, sentences[pick.last].range)
+    }
+
+    func excerpt(for pick: CourseRecommendation, asset: UUID) -> CourseExcerpt? {
+        guard let range = range(for: pick), let (time, quote, _) = selection(range) else { return nil }
+        return CourseExcerpt(assetID: asset, time: time, text: quote, topic: pick.title)
     }
 
     func selection(_ range: NSRange) -> (ClosedRange<Double>, String, String?)? {
@@ -198,9 +229,12 @@ private struct CourseSourceReader: View {
     @State private var document: CourseReadingDocument?
     @State private var courseReading: CourseReadingArchive?
     @State private var selected: CourseExcerpt?
+    @State private var recommendedOnly = false
     @AppStorage("magicEnabled") private var magicEnabled = true
     @State private var exportFailure: String?
     @State private var offline = false
+
+    private var picks: [CourseRecommendation] { topics.recommendations[asset.url] ?? topics.provisional[asset.url] ?? [] }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -233,24 +267,47 @@ private struct CourseSourceReader: View {
                     Text(state).font(.system(size: 11)).foregroundStyle(Theme.textDim)
                     Spacer()
                     if !topics.isGenerating(asset.url), let document {
-                        Button("继续生成") { topics.generate(document.paragraphs, source: asset.url, file: model.fileURL, reading: courseReading) }
+                        Button("继续生成") {
+                            topics.generate(document.paragraphs, sentences: document.reviewSentences, source: asset.url,
+                                            file: model.fileURL, reading: courseReading)
+                        }
                             .font(.system(size: 11))
                     }
                 }.padding(.horizontal, 20).padding(.bottom, 8)
             }
             Hairline()
             if let document, !document.words.isEmpty {
-                CourseReadingText(document: document, play: { if !offline { model.audition(asset, from: $0) } },
-                                  selectionChanged: { selection in
-                    selected = selection.map { CourseExcerpt(assetID: asset.id, time: $0.0, text: $0.1, topic: $0.2) }
-                })
+                HStack(spacing: 6) {
+                    filterButton("全文", active: !recommendedOnly) { recommendedOnly = false; selected = nil }
+                    filterButton("只看推荐", count: (topics.recommendations[asset.url] ?? topics.provisional[asset.url])?.count, active: recommendedOnly) {
+                        recommendedOnly = true; selected = nil
+                    }
+                    Spacer(minLength: 2)
+                    if topics.recommendations[asset.url] != nil {
+                        Text("已通读 \(document.headings.count) 段")
+                            .font(.system(size: 11)).foregroundStyle(Theme.textDim).lineLimit(1)
+                    }
+                }
+                .padding(.horizontal, 16).padding(.vertical, 9)
+                Hairline()
+                if recommendedOnly {
+                    recommendationList(document)
+                } else {
+                    CourseReadingText(document: document, play: { if !offline { model.audition(asset, from: $0) } },
+                                      selectPick: { selected = document.excerpt(for: $0, asset: asset.id) },
+                                      selectionChanged: { selection in
+                        selected = selection.map { CourseExcerpt(assetID: asset.id, time: $0.0, text: $0.1, topic: $0.2) }
+                    })
+                }
                 Hairline()
                 VStack(alignment: .leading, spacing: 8) {
                     if offline {
                         Text("重新连接原片后可试听或剪辑。")
                     } else if let selected {
                         Text(selected.timeLabel).monospacedDigit()
-                    } else {
+                    } else if recommendedOnly && !picks.isEmpty {
+                        Text("点选推荐，即可试听原声或交给智能剪辑。")
+                    } else if !recommendedOnly {
                         Text("点一句回听原声，拖选正文后可试听或剪辑。")
                     }
                     HStack(spacing: 8) {
@@ -293,7 +350,12 @@ private struct CourseSourceReader: View {
         }
         .onChange(of: topics.titles[asset.url]) { _, titles in
             if let titles, let original = courseReading?.transcript {
-                document = CourseReadingDocument(original, topics: titles)
+                document = CourseReadingDocument(original, topics: titles, recommendations: picks)
+            }
+        }
+        .onChange(of: picks) { _, _ in
+            if let original = courseReading?.transcript {
+                document = CourseReadingDocument(original, topics: topics.titles[asset.url] ?? [], recommendations: picks)
             }
         }
         .alert("讲稿导出失败", isPresented: Binding(get: { exportFailure != nil }, set: { if !$0 { exportFailure = nil } })) {
@@ -306,13 +368,88 @@ private struct CourseSourceReader: View {
         let saved = CourseReadingArchive.read(model.fileURL, assetID: asset.id)
         if let existing = transcripts.transcript(for: asset.url) ?? saved?.transcript {
             let oldTitles = saved?.transcript == existing ? saved?.topics ?? [] : []
-            let archive = CourseReadingArchive(assetID: asset.id, transcript: existing, topics: oldTitles)
+            let oldPicks = saved?.transcript == existing ? saved?.currentRecommendations : nil
+            let archive = CourseReadingArchive(assetID: asset.id, transcript: existing, topics: oldTitles, recommendations: oldPicks,
+                                              recommendationRevision: oldPicks == nil ? nil : CourseRecommendation.revision)
             courseReading = archive
-            let reading = CourseReadingDocument(existing, topics: topics.titles[asset.url] ?? oldTitles)
+            let reading = CourseReadingDocument(existing, topics: oldTitles, recommendations: oldPicks ?? [])
             document = reading
-            topics.generate(reading.paragraphs, source: asset.url, file: model.fileURL, reading: archive)
+            topics.generate(reading.paragraphs, sentences: reading.reviewSentences, source: asset.url, file: model.fileURL, reading: archive)
+            if let labels = topics.titles[asset.url], labels != oldTitles || picks != (oldPicks ?? []) {
+                document = CourseReadingDocument(existing, topics: labels, recommendations: picks)
+            }
         } else if !offline && transcripts.state(for: asset.url) == nil {
             transcripts.make(asset.url, soon: true)
+        }
+    }
+
+    private func filterButton(_ title: String, count: Int? = nil, active: Bool, action: @escaping () -> Void) -> some View {
+        Button {
+            if !active { action() }
+        } label: {
+            HStack(spacing: 6) {
+                Text(title)
+                if let count { Text("\(count)").monospacedDigit() }
+            }
+            .font(.system(size: 13, weight: .semibold)).padding(.horizontal, 11).padding(.vertical, 5)
+            .foregroundStyle(active ? Theme.onText : Theme.text)
+            .background(active ? Theme.text : Theme.raised, in: Capsule())
+        }
+        .buttonStyle(.plain).accessibilityLabel(title)
+        .accessibilityValue(count.map { String($0) } ?? "").accessibilityAddTraits(active ? .isSelected : [])
+    }
+
+    @ViewBuilder private func recommendationList(_ doc: CourseReadingDocument) -> some View {
+        if picks.isEmpty {
+            VStack(spacing: 9) {
+                if topics.isGenerating(asset.url) {
+                    ProgressView().controlSize(.small)
+                    Text("正在分析整课讲稿")
+                } else if topics.recommendations[asset.url] != nil {
+                    Text("这份讲稿暂未找到适合独立剪出的段落")
+                } else {
+                    Text("推荐尚未生成")
+                }
+            }
+            .font(.system(size: 13)).foregroundStyle(Theme.textDim)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(picks) { pick in
+                        if pick.isValid(in: doc.reviewSentences) {
+                            let first = doc.reviewSentences[pick.first], last = doc.reviewSentences[pick.last]
+                            let chosen = selected?.time == first.start...last.end
+                            Button {
+                                selected = doc.excerpt(for: pick, asset: asset.id)
+                            } label: {
+                                VStack(alignment: .leading, spacing: 7) {
+                                    HStack(spacing: 7) {
+                                        Text(CourseReadingDocument.clock(first.start) + " – " + CourseReadingDocument.clock(last.end))
+                                            .monospacedDigit()
+                                        Text(pick.priority == true ? "优先剪" : "值得剪").foregroundStyle(Theme.accent)
+                                        Spacer(minLength: 1)
+                                        if chosen { Image(systemName: "checkmark.circle.fill").foregroundStyle(Theme.accent) }
+                                    }.font(.system(size: 11, weight: .semibold)).foregroundStyle(Theme.textDim)
+                                    Text(pick.title).font(.system(size: 16, weight: .semibold))
+                                    (Text("推荐理由　").fontWeight(.semibold) + Text(pick.reason))
+                                        .font(.system(size: 14)).lineSpacing(3)
+                                    Text("原话　" + doc.reviewSentences[pick.evidence ?? pick.last].text).font(.system(size: 12)).lineSpacing(2)
+                                        .foregroundStyle(Theme.textDim).lineLimit(2)
+                                }
+                                .foregroundStyle(Theme.text).multilineTextAlignment(.leading)
+                                .frame(maxWidth: .infinity, alignment: .leading).padding(11)
+                                .background(chosen ? Theme.accent.opacity(0.09) : Theme.raised, in: RoundedRectangle(cornerRadius: 8))
+                                .overlay(RoundedRectangle(cornerRadius: 8).stroke(chosen ? Theme.accent : Theme.stroke))
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain).accessibilityLabel(pick.title)
+                            .accessibilityValue(pick.reason).accessibilityAddTraits(chosen ? .isSelected : [])
+                        }
+                    }
+                }.padding(.horizontal, 12).padding(.vertical, 10)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 
@@ -338,7 +475,8 @@ private struct CourseSourceReader: View {
         panel.allowedContentTypes = [.plainText]
         panel.nameFieldStringValue = asset.name + "-整课讲稿.txt"
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        do { try doc.text.write(to: url, atomically: true, encoding: .utf8) }
+        let text = courseReading.map { CourseReadingDocument($0.transcript, topics: doc.topics).text } ?? doc.text
+        do { try text.write(to: url, atomically: true, encoding: .utf8) }
         catch { exportFailure = error.localizedDescription }
     }
 }
@@ -367,6 +505,7 @@ private struct CourseSelectionButtonStyle: ButtonStyle {
 private struct CourseReadingText: NSViewRepresentable {
     let document: CourseReadingDocument
     let play: (Double) -> Void
+    let selectPick: (CourseRecommendation) -> Void
     let selectionChanged: (((ClosedRange<Double>, String, String?))?) -> Void
 
     final class ReaderTextView: NSTextView {
@@ -425,7 +564,15 @@ private struct CourseReadingText: NSViewRepresentable {
     func updateNSView(_ scroll: NSScrollView, context: Context) {
         guard let view = scroll.documentView as? ReaderTextView else { return }
         context.coordinator.selected = selectionChanged
-        view.seekAtCharacter = { if let sentence = document.sentence(atCharacter: $0) { play(sentence.start) } }
+        view.seekAtCharacter = { [weak view] index in
+            if let note = document.notes.first(where: { NSLocationInRange(index, NSUnionRange($0.badge, $0.reason)) }),
+               let range = document.range(for: note.pick) {
+                view?.setSelectedRange(range)
+                selectPick(note.pick)
+            } else if let sentence = document.sentence(atCharacter: index) {
+                play(sentence.start)
+            }
+        }
         guard context.coordinator.document !== document else { return }
         let previous = context.coordinator.document
         let selected = view.selectedRange()
@@ -447,6 +594,10 @@ private struct CourseReadingText: NSViewRepresentable {
                 body.addAttributes([.font: NSFont.systemFont(ofSize: 14, weight: .semibold), .foregroundColor: Theme.NS.text],
                                    range: NSRange(location: heading.location + 12, length: heading.length - 12))
             }
+        }
+        for note in document.notes {
+            body.addAttributes([.font: NSFont.systemFont(ofSize: 12, weight: .bold), .foregroundColor: Theme.NS.accent], range: note.badge)
+            body.addAttributes([.font: NSFont.systemFont(ofSize: 13, weight: .regular), .foregroundColor: Theme.NS.textDim], range: note.reason)
         }
         view.textStorage?.setAttributedString(body)
         if let previous {
