@@ -201,7 +201,7 @@ struct MagicVoiceButton: View {
     let model: EditorModel
     @ObservedObject var voice: MagicVoice
     @ObservedObject private var ai = MagicAgent.shared
-    private var preferLive: Bool { ai.tab == .chatgpt && ai.connected(.chatgpt) }
+    private var preferLive: Bool { ai.tab == .chatgpt && ai.chatGPTConnection == .codex && ai.connected(.chatgpt) }
     var body: some View {
         let label = voice.title(preferLive: preferLive)
         Button { voice.toggle(model: model, preferLive: preferLive) } label: {

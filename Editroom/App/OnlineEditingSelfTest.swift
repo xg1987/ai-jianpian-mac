@@ -17,14 +17,28 @@ enum OnlineEditingSelfTest {
                 try await OnlineEditing.run(provider: provider, modelID: scenario, key: "local-test-only", endpoint: endpoint,
                                             brief: "测试草稿标题", draft: draft, assessment: assessment, transport: session)
             }
+            if provider == .openai {
+                guard endpoint.absoluteString == "https://api.openai.com/v1/responses" else {
+                    throw OnlineEditError("OpenAI 接口地址错误")
+                }
+                do {
+                    _ = try await OnlineEditing.run(provider: provider, modelID: "good", key: "",
+                                                    endpoint: endpoint, brief: "空密钥", draft: draft,
+                                                    assessment: false, transport: session)
+                    throw OnlineEditError("缺少凭据时仍发起了请求")
+                } catch let error as OnlineEditError {
+                    guard error.message.contains("密钥") else { throw error }
+                }
+            }
             let reply = try await send("good")
             guard reply == "已写入标题", draft.project.clips.contains(where: { $0.text.string == "草稿标题" }),
                   model.project == draft.openedProject, draft.calls == 2 else { throw OnlineEditError("草稿工具校验失败 \(provider.name)") }
             let readOnly = try await send("assessment", assessment: true)
             guard readOnly == "已评估", draft.calls == 2 else { throw OnlineEditError("只读评估调用修改了工程") }
-            let failures = ["401": "401", "403": "403", "404": "404", "429": "429", "503": "503",
+            var failures = ["401": "401", "403": "403", "404": "404", "429": "429", "503": "503",
                             "invalid": "无法读取", "partial": "提前结束", "empty": "空答复", "interrupted": "503",
                             "bad_call": "工具调用不完整"]
+            if provider == .openai { failures["failed"] = "失败" }
             for (scenario, expected) in failures {
                 do {
                     _ = try await send(scenario)
@@ -90,11 +104,13 @@ private final class OnlineEditingFixture: URLProtocol {
                 data = bytes
             } else { throw OnlineEditError("模拟请求体为空") }
             let provider = try OnlineEditor.allCases.first { try request.url == $0.endpoint(for: $0.baseURL) }
-            guard provider != nil, request.httpMethod == "POST", request.value(forHTTPHeaderField: "Authorization") == "Bearer local-test-only",
+            guard let provider, request.httpMethod == "POST", request.value(forHTTPHeaderField: "Authorization") == "Bearer local-test-only",
                   let body = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let scenario = body["model"] as? String, let messages = body["messages"] as? [[String: Any]],
+                  let scenario = body["model"] as? String,
                   let tools = body["tools"] as? [[String: Any]] else { throw OnlineEditError("模拟请求格式错误") }
-            let names = Set(tools.compactMap { ($0["function"] as? [String: Any])?["name"] as? String })
+            let responses = provider == .openai
+            let functions = responses ? tools : tools.compactMap { $0["function"] as? [String: Any] }
+            let names = Set(functions.compactMap { $0["name"] as? String })
             guard names.contains("get_project"), !names.contains("export"), !names.contains("save_project"),
                   names.contains("add_title") == (scenario != "assessment") else { throw OnlineEditError("工具权限错误") }
             if scenario == "ongoing" {
@@ -105,38 +121,99 @@ private final class OnlineEditingFixture: URLProtocol {
             if scenario == "offline" { throw URLError(.notConnectedToInternet) }
             var status = Int(scenario) ?? 200
             let answer: [String: Any]
-            let last = messages.last
-            if scenario == "invalid" { answer = [:] }
-            else if scenario == "empty" { answer = ["choices": [["message": ["role": "assistant", "content": ""]]]] }
-            else if scenario == "bad_call" { answer = ["choices": [["message": ["role": "assistant", "tool_calls": [["type": "function"]]]]]] }
-            else if scenario == "partial" { answer = ["choices": [["finish_reason": "length", "message": ["role": "assistant", "content": "未完成"]]]] }
-            else if last?["role"] as? String == "tool" {
-                if scenario == "interrupted" { status = 503 }
-                if scenario == "assessment" {
-                    guard (last?["content"] as? String)?.contains("不可用") == true else { throw OnlineEditError("越权工具未被拦截") }
-                } else {
-                    guard messages.count == 5, messages[3]["tool_call_id"] as? String == "read",
-                          last?["tool_call_id"] as? String == "write", (last?["content"] as? String)?.contains("added") == true,
-                          messages[2]["reasoning_content"] as? String == "fixture",
-                          let calls = messages[2]["tool_calls"] as? [[String: Any]], calls.first?["extra_content"] != nil
-                    else { throw OnlineEditError("多工具回传错误") }
+            if responses {
+                let input = body["input"] as? [[String: Any]] ?? []
+                if scenario == "interrupted", input.contains(where: { $0["type"] as? String == "function_call_output" }) {
+                    status = 503
                 }
-                answer = ["choices": [["finish_reason": "stop", "message": ["role": "assistant", "content": scenario == "assessment" ? "已评估" : "已写入标题"]]]]
+                answer = try responsesAnswer(body: body, input: input, tools: tools, scenario: scenario, status: status)
             } else {
-                func call(_ id: String, _ name: String, _ args: String) -> [String: Any] {
-                    ["id": id, "type": "function", "function": ["name": name, "arguments": args],
-                     "extra_content": ["google": ["thought_signature": "fixture"]]]
-                }
-                let read = call("read", "get_project", "{}")
-                let write = call("write", "add_title", #"{"text":"草稿标题","start":0,"duration":1}"#)
-                let calls = scenario == "assessment" ? [write] : [read, write]
-                answer = ["choices": [["finish_reason": "tool_calls", "message": ["role": "assistant", "content": NSNull(),
-                                                                                  "reasoning_content": "fixture", "tool_calls": calls]]]]
+                guard let messages = body["messages"] as? [[String: Any]] else { throw OnlineEditError("对话消息缺失") }
+                if scenario == "interrupted", messages.last?["role"] as? String == "tool" { status = 503 }
+                answer = try chatAnswer(scenario: scenario, messages: messages)
             }
             let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: "HTTP/1.1", headerFields: nil)!
             client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
             client?.urlProtocol(self, didLoad: try JSONSerialization.data(withJSONObject: answer))
             client?.urlProtocolDidFinishLoading(self)
         } catch { client?.urlProtocol(self, didFailWithError: error) }
+    }
+
+    private func chatAnswer(scenario: String, messages: [[String: Any]]) throws -> [String: Any] {
+        let last = messages.last
+        let answer: [String: Any]
+        if scenario == "invalid" { answer = [:] }
+        else if scenario == "empty" { answer = ["choices": [["message": ["role": "assistant", "content": ""]]]] }
+        else if scenario == "bad_call" { answer = ["choices": [["message": ["role": "assistant", "tool_calls": [["type": "function"]]]]]] }
+        else if scenario == "partial" { answer = ["choices": [["finish_reason": "length", "message": ["role": "assistant", "content": "未完成"]]]] }
+        else if last?["role"] as? String == "tool" {
+            if scenario == "assessment" {
+                guard (last?["content"] as? String)?.contains("不可用") == true else { throw OnlineEditError("越权工具未被拦截") }
+            } else {
+                guard messages.count == 5, messages[3]["tool_call_id"] as? String == "read",
+                      last?["tool_call_id"] as? String == "write", (last?["content"] as? String)?.contains("added") == true,
+                      messages[2]["reasoning_content"] as? String == "fixture",
+                      let calls = messages[2]["tool_calls"] as? [[String: Any]], calls.first?["extra_content"] != nil
+                else { throw OnlineEditError("多工具回传错误") }
+            }
+            answer = ["choices": [["finish_reason": "stop", "message": ["role": "assistant", "content": scenario == "assessment" ? "已评估" : "已写入标题"]]]]
+        } else {
+            func call(_ id: String, _ name: String, _ args: String) -> [String: Any] {
+                ["id": id, "type": "function", "function": ["name": name, "arguments": args],
+                 "extra_content": ["google": ["thought_signature": "fixture"]]]
+            }
+            let read = call("read", "get_project", "{}")
+            let write = call("write", "add_title", #"{"text":"草稿标题","start":0,"duration":1}"#)
+            let calls = scenario == "assessment" ? [write] : [read, write]
+            answer = ["choices": [["finish_reason": "tool_calls", "message": ["role": "assistant", "content": NSNull(),
+                                                                              "reasoning_content": "fixture", "tool_calls": calls]]]]
+        }
+        return answer
+    }
+
+    private func responsesAnswer(body: [String: Any], input: [[String: Any]], tools: [[String: Any]],
+                                 scenario: String, status: Int) throws -> [String: Any] {
+        guard body["store"] as? Bool == false, body["previous_response_id"] == nil, body["messages"] == nil,
+              (body["include"] as? [String])?.contains("reasoning.encrypted_content") == true,
+              !(body["instructions"] as? String ?? "").isEmpty, input.first?["role"] as? String == "user",
+              input.first?["content"] as? String == "测试草稿标题",
+              tools.allSatisfy({ $0["type"] as? String == "function" && $0["function"] == nil &&
+                  $0["strict"] as? Bool == false && $0["parameters"] is [String: Any] })
+        else { throw OnlineEditError("Responses 请求格式错误") }
+
+        let reasoning: [String: Any] = ["type": "reasoning", "id": "rs_test", "encrypted_content": "opaque-test-value", "summary": []]
+        let read: [String: Any] = ["type": "function_call", "id": "fc_read", "call_id": "read", "name": "get_project", "arguments": "{}"]
+        let write: [String: Any] = ["type": "function_call", "id": "fc_write", "call_id": "write", "name": "add_title",
+                                    "arguments": #"{"text":"草稿标题","start":0,"duration":1}"#]
+        if status != 200 { return ["error": ["message": "模拟服务商错误", "type": "test_error"]] }
+        var answer: [String: Any] = ["object": "response", "id": "resp_test", "status": "completed"]
+        switch scenario {
+        case "invalid": return [:]
+        case "empty": answer["output"] = []
+        case "failed":
+            answer["status"] = "failed"
+            answer["error"] = ["code": "server_error", "message": "模拟失败"]
+        case "partial":
+            answer["status"] = "incomplete"
+            answer["incomplete_details"] = ["reason": "max_output_tokens"]
+        case "bad_call": answer["output"] = [["type": "function_call", "name": "get_project", "arguments": "{}"]]
+        default:
+            if input.count == 1 {
+                answer["output"] = scenario == "assessment" ? [reasoning, write] : [reasoning, read, write]
+            } else {
+                guard input.contains(where: { $0["type"] as? String == "reasoning" && $0["encrypted_content"] as? String == "opaque-test-value" })
+                else { throw OnlineEditError("Responses 遗失推理上下文") }
+                let calls = input.filter { $0["type"] as? String == "function_call" }.compactMap { $0["call_id"] as? String }
+                let outputs = input.filter { $0["type"] as? String == "function_call_output" }
+                let expected = scenario == "assessment" ? ["write"] : ["read", "write"]
+                guard calls == expected, outputs.compactMap({ $0["call_id"] as? String }) == expected,
+                      (outputs.last?["output"] as? String)?.contains(scenario == "assessment" ? "不可用" : "added") == true
+                else { throw OnlineEditError("Responses 工具返回未对应调用或越权限制") }
+                let text = scenario == "assessment" ? "已评估" : "已写入标题"
+                answer["output"] = [["type": "message", "role": "assistant", "status": "completed",
+                                     "content": [["type": "output_text", "text": text, "annotations": []]]]]
+            }
+        }
+        return answer
     }
 }

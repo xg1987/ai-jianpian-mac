@@ -13,8 +13,6 @@ struct MagicPanel: View {
         self.voice = model.magicVoice
     }
 
-    @State private var composerHeight: CGFloat = 236
-
     private var working: Bool { ai.running || state.busy || state.stage != nil }
     private var detached: Bool { model.magicPlacement == .window }
 
@@ -50,6 +48,19 @@ struct MagicPanel: View {
                 .padding(.vertical, 8)
                 .disabled(working)
                 .onChange(of: ai.tab) { _, _ in voice.cancel() }
+            if ai.tab == .chatgpt {
+                Picker("ChatGPT 连接方式", selection: $ai.chatGPTConnection) {
+                    Text("Codex 登录").tag(MagicAgent.ChatGPTConnection.codex)
+                    Text("API Key").tag(MagicAgent.ChatGPTConnection.apiKey)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .accessibilityLabel("ChatGPT 连接方式")
+                .padding(.horizontal, 14)
+                .padding(.bottom, 8)
+                .disabled(working)
+                .onChange(of: ai.chatGPTConnection) { _, _ in voice.cancel() }
+            }
             Hairline()
             if working {
                 HStack(spacing: 8) {
@@ -102,12 +113,11 @@ struct MagicPanel: View {
                     ScrollView {
                         MagicRequestForm(model: model, ai: ai, voice: voice)
                             .disabled(working)
-                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: {
-                                composerHeight = $0
-                            }
                     }
                     .scrollBounceBehavior(.basedOnSize)
-                    .frame(height: min(composerHeight, max(0, area.size.height * 0.58)))
+                    // Size the scroll viewport to the current form in the same layout pass.
+                    .frame(maxHeight: max(0, area.size.height * 0.58))
+                    .fixedSize(horizontal: false, vertical: true)
                 }
             }
         }

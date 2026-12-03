@@ -62,14 +62,17 @@ struct MagicRequestForm: View {
 
     @ViewBuilder private var content: some View {
         if let kind = ai.tab.kind {
-            if let provider = kind.online {
+            if let provider = ai.onlineEditor(for: kind) {
                 if ai.connected(kind) {
                     PromptForm(model: model, ai: ai, voice: voice, kind: kind, request: $model.magicPrompt, hasEdit: hasEdit,
                                manage: { settings = provider }) { go(kind) }
                 } else {
                     Centered(logo: AppLogo(kind: kind, size: 32), title: "配置 \(provider.name)",
-                             text: "使用自己的 API 密钥发送剪辑要求、读取所需讲稿并编辑时间线。麦克风可用于本机听写。") {
-                        PillButton(title: "配置文字助手", prominent: true) { settings = provider }
+                             text: provider == .openai ? "使用 OpenAI 项目的 API Key 分析讲稿和剪辑视频。用量计入密钥所属的组织。"
+                                 : "使用自己的 API 密钥发送剪辑要求、读取所需讲稿并编辑时间线。麦克风可用于本机听写。") {
+                        PillButton(title: provider == .openai ? "配置 API Key" : "配置文字助手", prominent: true) {
+                            settings = provider
+                        }
                     }
                 }
             } else if justConnected == kind {
@@ -221,31 +224,21 @@ struct MagicRequestForm: View {
 
 // MARK: Pieces
 
-/// Claude, ChatGPT or Local, in the style of the timeline's select and cut switch.
+/// The six assistants share two rows, with on-device editing below them.
 struct AITabs: View {
     @Binding var selection: MagicAgent.Tab
+    private let columns = Array(repeating: GridItem(.flexible(minimum: 0), spacing: 4), count: 3)
 
     var body: some View {
-        VStack(spacing: 2) {
-            row([.claude, .chatgpt, .local])
-            ViewThatFits(in: .horizontal) {
-                row([.gemini, .qwen, .deepseek, .doubao]).frame(minWidth: 300)
-                VStack(spacing: 2) {
-                    row([.gemini, .qwen])
-                    row([.deepseek, .doubao])
+        LazyVGrid(columns: columns, alignment: .leading, spacing: 4) {
+            ForEach(MagicAgent.Tab.allCases) { tab in
+                AITab(tab: tab, on: selection == tab) {
+                    if selection != tab { selection = tab }
                 }
             }
         }
-        .padding(3)
+        .padding(4)
         .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Theme.bg))
-    }
-
-    private func row(_ tabs: [MagicAgent.Tab]) -> some View {
-        HStack(spacing: 2) {
-            ForEach(tabs) { tab in
-                AITab(tab: tab, on: selection == tab) { selection = tab }
-            }
-        }
     }
 }
 
@@ -257,7 +250,7 @@ private struct AITab: View {
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 6) {
+            HStack(spacing: 4) {
                 if let kind = tab.kind {
                     AppLogo(kind: kind, size: 15).opacity(on ? 1 : 0.8)
                 } else {
@@ -266,16 +259,21 @@ private struct AITab: View {
                         .frame(width: 15, height: 15)
                         .offset(y: -1.5)
                 }
-                Text(NSLocalizedString(tab.name, comment: "")).font(EditorTypeface.ui(size: 11.5, weight: .semibold))
+                Text(NSLocalizedString(tab.name, comment: ""))
+                    .font(EditorTypeface.ui(size: 11.5, weight: .semibold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.82)
             }
             .foregroundStyle(on || hovering ? Theme.text : Theme.textDim)
-            .frame(maxWidth: .infinity)
-            .frame(height: 26)
-            .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(on ? Theme.raised : .clear))
-            .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Theme.ink.opacity(on ? 0.1 : 0)))
+            .padding(.horizontal, 5)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(height: 28)
+            .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(on ? Theme.raised : hovering ? Theme.raised.opacity(0.55) : .clear))
+            .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(on ? Theme.accent.opacity(0.7) : .clear))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(on ? .isSelected : [])
         .onHover { hovering = $0 }
         .animation(.easeOut(duration: 0.12), value: hovering)
     }
@@ -292,14 +290,18 @@ struct AppLogo: View {
         return NSWorkspace.shared.icon(forFile: url.path)
     }
 
+    private var symbol: String? {
+        switch kind {
+        case .gemini: "sparkle"
+        case .qwen: "hexagon"
+        case .deepseek: "water.waves"
+        case .doubao: "bubble.left"
+        case .claude, .chatgpt: nil
+        }
+    }
+
     var body: some View {
-        if let provider = kind.online {
-            let symbol = switch provider {
-            case .gemini: "sparkle"
-            case .qwen: "hexagon"
-            case .deepseek: "water.waves"
-            case .doubao: "bubble.left"
-            }
+        if let symbol {
             Image(systemName: symbol).font(.system(size: size * 0.76, weight: .semibold))
                 .foregroundStyle(Theme.accent).frame(width: size, height: size)
         } else if let icon {
@@ -413,12 +415,14 @@ private struct PromptForm: View {
             HStack(alignment: .center, spacing: 5) {
                 // The model, and whose plan it uses, under it.
                 VStack(alignment: .leading, spacing: 5) {
-                    if let online = kind.online {
+                    if let online = ai.onlineEditor(for: kind) {
                         Button(action: manage) {
                             Label(online.modelID, systemImage: "slider.horizontal.3")
                                 .font(EditorTypeface.ui(size: 11)).lineLimit(1).truncationMode(.middle)
                         }
                         .buttonStyle(.plain)
+                        .accessibilityLabel("配置模型与密钥")
+                        .accessibilityValue(online.modelID)
                         .help("配置模型与密钥")
                         PlanNote(text: "\(online.name) API · 文字剪辑")
                     } else {
@@ -662,7 +666,8 @@ private struct PromptBox: View {
             // A leftover "@selected" alone, with nothing selected now, goes.
             let trimmed = text.trimmingCharacters(in: .whitespaces)
             if trimmed.isEmpty || trimmed == "@selected" {
-                text = model.selection.contains(where: { id in model.project.clips.contains { $0.id == id } }) ? "@selected " : ""
+                let initialText = model.selection.contains(where: { id in model.project.clips.contains { $0.id == id } }) ? "@selected " : ""
+                if text != initialText { text = initialText }
             }
             // `--magic-type "text"` (testing): types into the box, as a person would.
             let args = CommandLine.arguments
