@@ -134,7 +134,7 @@ enum LocalSpeech {
         guard let audio = try? await asset.loadTracks(withMediaType: .audio).first else { return nil }
         let range = CMTimeRange(start: CMTime(seconds: start, preferredTimescale: 48000),
                                 duration: CMTime(seconds: duration, preferredTimescale: 48000))
-        guard let wave = WaveformReader.read(asset: asset, track: audio, peaksPerSecond: 50, timeRange: range),
+        guard let wave = await WaveformReader.read(url: url, trackID: audio.trackID, peaksPerSecond: 50, timeRange: range),
               !wave.peaks.isEmpty else { return nil }
         var quiet = [Range<Double>]()
         var first: Int?

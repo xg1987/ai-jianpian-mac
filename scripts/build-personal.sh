@@ -14,6 +14,7 @@ xcrun swiftc -swift-version 5 -O -parse-as-library -D PERSONAL_VISION_TOOL \
   -target arm64-apple-macos27.0 -sdk "$(xcrun --sdk macosx27.0 --show-sdk-path)" \
   Editroom/Engine/FrameKeywords.swift -o "$contents/MacOS/FrameKeywords"
 codesign --force --sign - "$contents/MacOS/FrameKeywords"
+SDKROOT="$sdk" ARCHS=arm64 scripts/build-waveform-decoder.sh "$contents/MacOS/WaveformDecoder"
 scripts/prepare-sparkle.sh
 frameworks="build/sparkle/Sparkle.xcframework/macos-arm64_x86_64"
 mkdir -p "$contents/Frameworks"

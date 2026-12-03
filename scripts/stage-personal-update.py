@@ -91,6 +91,8 @@ with tempfile.TemporaryDirectory(dir=folder) as work:
     if version == "0.1.36":
         ET.SubElement(item, "description").text = "智能剪辑沿用课堂人物调色、固定封面和已保存的字幕字体，自动铺配乐与提示音。片头保留发音前的自然间隙，播放器会预读原声再起播。"
 
+    if version == "1.4.9":
+        ET.SubElement(item, "description").text = "修复重开长课工程时，后台读取音频波形可能导致整个编辑器意外退出的问题。波形在独立进程中生成，并复用已有缓存，可与讲稿转写同时进行。"
     if version == "1.4.8":
         ET.SubElement(item, "description").text = "整课讲稿显示原片转写时长和百分比；「只看推荐」显示模型准备、主题整理、筛选和复核的进度。内置十五首课堂配乐和独立封面。整课推荐会复核跨段练习，并按选段原话修正标题与理由。"
     if version == "0.1.46":
