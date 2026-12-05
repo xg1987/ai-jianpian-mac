@@ -721,7 +721,13 @@ final class MagicAgent: ObservableObject {
             if !effort(for: kind).isEmpty { p.arguments! += ["-c", "model_reasoning_effort=\"\(effort(for: kind))\""] }
             p.arguments! += ["-"]
         case .gemini:
-            p.arguments = ["-p", "", "--output-format", "stream-json", "--yolo"]
+            let geminiDir = folder.appendingPathComponent(".gemini", isDirectory: true)
+            try? fm.createDirectory(at: geminiDir, withIntermediateDirectories: true)
+            let mcpConfig: [String: Any] = ["mcpServers": ["editroom": ["httpUrl": url]]]
+            if let data = try? JSONSerialization.data(withJSONObject: mcpConfig, options: [.prettyPrinted, .sortedKeys]) {
+                try? data.write(to: geminiDir.appendingPathComponent("settings.json"), options: .atomic)
+            }
+            p.arguments = ["-p", "", "--output-format", "stream-json", "--yolo", "--allowed-mcp-server-names", "editroom"]
             if !model(for: kind).isEmpty { p.arguments! += ["-m", model(for: kind)] }
         default: return
         }

@@ -91,6 +91,8 @@ with tempfile.TemporaryDirectory(dir=folder) as work:
     if version == "0.1.36":
         ET.SubElement(item, "description").text = "智能剪辑沿用课堂人物调色、固定封面和已保存的字幕字体，自动铺配乐与提示音。片头保留发音前的自然间隙，播放器会预读原声再起播。"
 
+    if version == "1.4.23":
+        ET.SubElement(item, "description").text = "修复深度复审发现的 3 个隐患：为 Gemini CLI 传入独立临时草稿会话（?draft=）避免操作偏差，云端讲稿选段失败时自动无缝回退至本机模型（并修正提示文案与千问推理截断），以及兼容 Gemini/Grok 无参工具调用空参数。"
     if version == "1.4.22":
         ET.SubElement(item, "description").text = "整课讲稿爆款选材支持优先调用已配置的云端大模型（如 DeepSeek、通义千问、Gemini、OpenAI、Grok 等），并加强主讲人核心输出与纯学员闲聊的区分过滤。"
     if version == "1.4.21":

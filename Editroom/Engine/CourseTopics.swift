@@ -131,9 +131,12 @@ final class CourseTopics: ObservableObject {
         guard !missing.isEmpty || (!sentences.isEmpty && picks == nil) else {
             status[source] = nil; jobs[source] = nil; companions[source] = nil; return
         }
-        let apple = usesApple
+        let cloud = onlineProvider()
+        let apple = cloud == nil && usesApple
         let titled = paragraphs.count - missing.count
-        status[source] = apple ? .init("正在准备段落主题", titled, of: paragraphs.count, unit: "段") : runtime.preparationProgress
+        status[source] = cloud != nil
+            ? .init("正在使用云端模型分析讲稿", titled, of: paragraphs.count, unit: "段")
+            : (apple ? .init("正在准备段落主题", titled, of: paragraphs.count, unit: "段") : runtime.preparationProgress)
         Task {
             defer {
                 if jobs[source] == key {
@@ -144,7 +147,7 @@ final class CourseTopics: ObservableObject {
             }
             do {
                 let preparation = Task { @MainActor in
-                    guard !apple else { return }
+                    guard cloud == nil && !apple else { return }
                     while !Task.isCancelled, jobs[source] == key {
                         let next = runtime.preparationProgress
                         if status[source] != next { status[source] = next }
@@ -287,51 +290,63 @@ final class CourseTopics: ObservableObject {
                   let response = object["response"] as? String else { throw TopicError.badResponse }
             answer = response
         case .online(let editor, let modelID, let endpoint, let key):
-            var request = URLRequest(url: endpoint)
-            request.httpMethod = "POST"
-            request.timeoutInterval = 90
-            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
-            let body: [String: Any]
-            if editor == .openai {
-                body = [
-                    "model": modelID,
-                    "instructions": instruction + "\n严格只返回合法的 JSON 对象，不要输出任何额外文字或代码块。",
-                    "input": prompt,
-                    "text": ["format": ["type": "json_object"]]
-                ]
-            } else {
-                body = [
-                    "model": modelID,
-                    "temperature": temperature,
-                    "max_tokens": outputTokens,
-                    "response_format": ["type": "json_object"],
-                    "messages": [
-                        ["role": "system", "content": instruction + "\n严格只返回合法的 JSON 对象，不要输出任何额外文字或代码块。"],
-                        ["role": "user", "content": prompt]
+            do {
+                var request = URLRequest(url: endpoint)
+                request.httpMethod = "POST"
+                request.timeoutInterval = 90
+                request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+                let tokens = max(outputTokens, 1200)
+                var body: [String: Any]
+                if editor == .openai {
+                    body = [
+                        "model": modelID,
+                        "instructions": instruction + "\n严格只返回合法的 JSON 对象，不要输出任何额外文字或代码块。",
+                        "input": prompt,
+                        "text": ["format": ["type": "json_object"]]
                     ]
-                ]
-            }
-            request.httpBody = try JSONSerialization.data(withJSONObject: body, options: [.sortedKeys])
-            let (data, http) = try await session.data(for: request)
-            guard let status = (http as? HTTPURLResponse)?.statusCode, (200..<300).contains(status),
-                  let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-                throw TopicError.badResponse
-            }
-            if editor == .openai {
-                let output = object["output"] as? [[String: Any]] ?? []
-                let text = output.flatMap { ($0["content"] as? [[String: Any]]) ?? [] }
-                    .compactMap { $0["text"] as? String }
-                    .joined()
-                guard !text.isEmpty else { throw TopicError.badResponse }
-                answer = text
-            } else {
-                guard let choices = object["choices"] as? [[String: Any]],
-                      let message = choices.first?["message"] as? [String: Any],
-                      let text = message["content"] as? String, !text.isEmpty else {
+                } else {
+                    body = [
+                        "model": modelID,
+                        "temperature": temperature,
+                        "max_tokens": tokens,
+                        "response_format": ["type": "json_object"],
+                        "messages": [
+                            ["role": "system", "content": instruction + "\n严格只返回合法的 JSON 对象，不要输出任何额外文字或代码块。"],
+                            ["role": "user", "content": prompt]
+                        ]
+                    ]
+                    if editor == .qwen { body["enable_thinking"] = false }
+                }
+                request.httpBody = try JSONSerialization.data(withJSONObject: body, options: [.sortedKeys])
+                let (data, http) = try await session.data(for: request)
+                guard let status = (http as? HTTPURLResponse)?.statusCode, (200..<300).contains(status),
+                      let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                    throw TopicError.badResponse
+                }
+                let text: String
+                if editor == .openai {
+                    let output = object["output"] as? [[String: Any]] ?? []
+                    text = output.flatMap { ($0["content"] as? [[String: Any]]) ?? [] }
+                        .compactMap { $0["text"] as? String }
+                        .joined()
+                } else {
+                    guard let choices = object["choices"] as? [[String: Any]],
+                          let message = choices.first?["message"] as? [String: Any],
+                          let content = message["content"] as? String else {
+                        throw TopicError.badResponse
+                    }
+                    text = content
+                }
+                guard let first = text.firstIndex(of: "{"), let last = text.lastIndex(of: "}"), first <= last else {
                     throw TopicError.badResponse
                 }
                 answer = text
+            } catch {
+                if Task.isCancelled { throw error }
+                let fallback: Provider = usesApple ? .apple : .qwen(try await runtime.endpoint())
+                return try await reply(instruction: instruction, prompt: prompt, schema: schema,
+                                       with: fallback, temperature: temperature, outputTokens: outputTokens)
             }
         }
         guard let first = answer.firstIndex(of: "{"), let last = answer.lastIndex(of: "}"), first <= last else { throw TopicError.badResponse }

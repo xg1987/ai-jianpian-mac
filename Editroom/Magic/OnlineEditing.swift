@@ -220,7 +220,9 @@ enum OnlineEditing {
                 guard ids.insert(id).inserted else { throw OnlineEditError("服务商返回的工具调用不完整：调用 ID 重复。") }
                 var output = "此工具不可用，请选择已提供的剪辑工具。"
                 if names.contains(name) {
-                    if var args = (try? JSONSerialization.jsonObject(with: Data(raw.utf8))) as? [String: Any] {
+                    let trimmedRaw = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let parsedArgs = trimmedRaw.isEmpty ? [:] : (try? JSONSerialization.jsonObject(with: Data(trimmedRaw.utf8))) as? [String: Any]
+                    if var args = parsedArgs {
                         if name == "set_effects" {
                             for (field, value) in args where field != "clip_id" {
                                 if let json = value as? String, let object = (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? [String: Any] {
