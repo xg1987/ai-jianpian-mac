@@ -82,11 +82,24 @@ struct MagicRequestForm: View {
                     PillButton(title: "继续", prominent: true) { justConnected = nil }
                 }
             } else if !ai.installed(kind) {
-                Centered(logo: AppLogo(kind: kind, size: 36), title: "安装 \(kind.name)",
-                         text: kind == .claude ? "请先在这台 Mac 上安装 Claude，再回来连接。"
-                                               : "请先在这台 Mac 上安装 ChatGPT，再回来连接其中的 Codex。") {
-                    PillButton(title: "下载 \(kind.name)", prominent: true) {
-                        if let url = (kind == .claude ? AgentApp.claude : AgentApp.chatgpt).download { NSWorkspace.shared.open(url) }
+                if kind == .gemini {
+                    Centered(logo: AppLogo(kind: kind, size: 36), title: "安装 Gemini CLI",
+                             text: "免 Key 登录需先安装官方 Gemini CLI 并登录 Google 账号。在终端运行：\nnpm install -g @google/gemini-cli && gemini") {
+                        HStack(spacing: 8) {
+                            PillButton(title: "复制安装命令", prominent: true) {
+                                NSPasteboard.general.clearContents()
+                                NSPasteboard.general.setString("npm install -g @google/gemini-cli && gemini", forType: .string)
+                            }
+                            PillButton(title: "刷新状态", prominent: false) { connections.refresh() }
+                        }
+                    }
+                } else {
+                    Centered(logo: AppLogo(kind: kind, size: 36), title: "安装 \(kind.name)",
+                             text: kind == .claude ? "请先在这台 Mac 上安装 Claude，再回来连接。"
+                                                   : "请先在这台 Mac 上安装 ChatGPT，再回来连接其中的 Codex。") {
+                        PillButton(title: "下载 \(kind.name)", prominent: true) {
+                            if let url = (kind == .claude ? AgentApp.claude : AgentApp.chatgpt).download { NSWorkspace.shared.open(url) }
+                        }
                     }
                 }
             } else if kind == .claude, connections.states[.claude] == .waiting {
@@ -101,16 +114,31 @@ struct MagicRequestForm: View {
                     }
                 }
             } else if !ai.connected(kind) {
-                Centered(logo: AppLogo(kind: kind, size: 36), title: "连接 \(kind.name)",
-                         text: kind == .claude ? "使用你的 Claude 订阅剪辑。发起剪辑请求时才会共享相关内容。"
-                                               : "使用你的 ChatGPT 订阅，通过应用内的 Codex 剪辑视频。") {
-                    VStack(spacing: 7) {
-                        PillButton(title: "连接 \(kind.name)", prominent: true) { connect(kind) }
-                        Text("无需接口密钥").font(EditorTypeface.ui(size: 10.5)).foregroundStyle(Theme.textFaint)
+                if kind == .gemini {
+                    Centered(logo: AppLogo(kind: kind, size: 36), title: "连接 Gemini",
+                             text: "使用你的 Google 账号（通过 Gemini CLI）免 API Key 剪辑视频。") {
+                        VStack(spacing: 7) {
+                            PillButton(title: "连接 Gemini", prominent: true) {
+                                if !server.enabled { server.enabled = true }
+                                try? connections.connectGemini()
+                                connections.refresh()
+                                if ai.connected(.gemini) { justConnected = .gemini }
+                            }
+                            Text("无需接口密钥").font(EditorTypeface.ui(size: 10.5)).foregroundStyle(Theme.textFaint)
+                        }
                     }
-                }
-                if let app = app(for: kind), case .failed(let why) = connections.states[app] {
-                    Text(why).font(EditorTypeface.ui(size: 11)).foregroundStyle(Color(hex: 0xE5735C)).frame(maxWidth: .infinity).padding(.top, 6)
+                } else {
+                    Centered(logo: AppLogo(kind: kind, size: 36), title: "连接 \(kind.name)",
+                             text: kind == .claude ? "使用你的 Claude 订阅剪辑。发起剪辑请求时才会共享相关内容。"
+                                                   : "使用你的 ChatGPT 订阅，通过应用内的 Codex 剪辑视频。") {
+                        VStack(spacing: 7) {
+                            PillButton(title: "连接 \(kind.name)", prominent: true) { connect(kind) }
+                            Text("无需接口密钥").font(EditorTypeface.ui(size: 10.5)).foregroundStyle(Theme.textFaint)
+                        }
+                    }
+                    if let app = app(for: kind), case .failed(let why) = connections.states[app] {
+                        Text(why).font(EditorTypeface.ui(size: 11)).foregroundStyle(Color(hex: 0xE5735C)).frame(maxWidth: .infinity).padding(.top, 6)
+                    }
                 }
             } else if !ai.runnable(kind) {
                 // Connected for use from the Claude app, but Magic runs Claude Code, which the Claude
@@ -296,6 +324,7 @@ struct AppLogo: View {
         case .qwen: "hexagon"
         case .deepseek: "water.waves"
         case .doubao: "bubble.left"
+        case .grok: "atom"
         case .claude, .chatgpt: nil
         }
     }

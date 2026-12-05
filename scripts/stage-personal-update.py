@@ -91,6 +91,8 @@ with tempfile.TemporaryDirectory(dir=folder) as work:
     if version == "0.1.36":
         ET.SubElement(item, "description").text = "智能剪辑沿用课堂人物调色、固定封面和已保存的字幕字体，自动铺配乐与提示音。片头保留发音前的自然间隙，播放器会预读原声再起播。"
 
+    if version == "1.4.20":
+        ET.SubElement(item, "description").text = "新增 Gemini CLI 账号免 Key 登录模式（支持在面板切换「账号登录 (CLI)」与「API Key」，并将 Gemini 默认模型更新为 gemini-2.5-flash）；新增 Grok 剪辑助手（支持 xAI API Key 接入）。"
     if version == "1.4.19":
         ET.SubElement(item, "description").text = "优化短视频剪辑节奏与播放流畅度：智能剪辑不再过度碎切正常呼吸停顿（仅剪长停顿与明显重说）；无转场硬切复用同一视频轨道消除切点卡顿，增加 15ms 音频微淡入淡出消除爆音突兀感，并放宽音画同步微调阈值。"
     if version == "1.4.18":

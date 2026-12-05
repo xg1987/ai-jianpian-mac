@@ -61,6 +61,19 @@ struct MagicPanel: View {
                 .disabled(working)
                 .onChange(of: ai.chatGPTConnection) { _, _ in voice.cancel() }
             }
+            if ai.tab == .gemini {
+                Picker("Gemini 连接方式", selection: $ai.geminiConnection) {
+                    Text("账号登录 (CLI)").tag(MagicAgent.GeminiConnection.cli)
+                    Text("API Key").tag(MagicAgent.GeminiConnection.apiKey)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .accessibilityLabel("Gemini 连接方式")
+                .padding(.horizontal, 14)
+                .padding(.bottom, 8)
+                .disabled(working)
+                .onChange(of: ai.geminiConnection) { _, _ in voice.cancel() }
+            }
             Hairline()
             if working {
                 HStack(spacing: 8) {

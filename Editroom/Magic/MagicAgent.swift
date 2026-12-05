@@ -12,7 +12,7 @@ final class MagicAgent: ObservableObject {
     private static let log = Logger(subsystem: "cn.yishangyuan.aijianpian.mac", category: "assistant-picker")
 
     enum Kind: String, CaseIterable, Identifiable {
-        case claude, chatgpt, gemini, qwen, deepseek, doubao
+        case claude, chatgpt, gemini, qwen, deepseek, doubao, grok
         var online: OnlineEditor? { OnlineEditor(rawValue: rawValue) }
         var id: String { rawValue }
         var name: String { online?.name ?? (self == .claude ? "Claude" : "ChatGPT") }
@@ -20,7 +20,7 @@ final class MagicAgent: ObservableObject {
 
     /// The Magic popover's tabs: an AI, or the built-in cut on this Mac.
     enum Tab: String, CaseIterable, Identifiable {
-        case claude, chatgpt, gemini, qwen, deepseek, doubao, local
+        case claude, chatgpt, gemini, qwen, deepseek, doubao, grok, local
         var id: String { rawValue }
         var kind: Kind? { Kind(rawValue: rawValue) }
         var name: String { kind?.name ?? "Local" }
@@ -30,12 +30,22 @@ final class MagicAgent: ObservableObject {
         case codex, apiKey
     }
 
+    enum GeminiConnection: String {
+        case cli, apiKey
+    }
+
     @Published var chatGPTConnection = ChatGPTConnection(rawValue: UserDefaults.standard.string(forKey: "magicChatGPTConnection") ?? "") ?? .codex {
         didSet { UserDefaults.standard.set(chatGPTConnection.rawValue, forKey: "magicChatGPTConnection") }
     }
 
+    @Published var geminiConnection = GeminiConnection(rawValue: UserDefaults.standard.string(forKey: "magicGeminiConnection") ?? "")
+        ?? (OnlineEditor.gemini.hasKey ? .apiKey : .cli) {
+        didSet { UserDefaults.standard.set(geminiConnection.rawValue, forKey: "magicGeminiConnection") }
+    }
+
     func onlineEditor(for kind: Kind) -> OnlineEditor? {
         if kind == .chatgpt, chatGPTConnection == .apiKey { return .openai }
+        if kind == .gemini, geminiConnection == .cli { return nil }
         return kind.online
     }
 
@@ -107,14 +117,20 @@ final class MagicAgent: ObservableObject {
         switch kind {
         case .claude: return c.states[.claude] == .connected || c.states[.claudeCode] == .connected
         case .chatgpt: return c.states[.chatgpt] == .connected
+        case .gemini: return c.geminiCLI != nil && c.geminiMcpConnected
         default: return false
         }
     }
 
-    /// The program Magic runs is on this Mac: Claude Code, or the Codex that comes with ChatGPT.
+    /// The program Magic runs is on this Mac: Claude Code, Codex, or Gemini CLI.
     func runnable(_ kind: Kind) -> Bool {
         if onlineEditor(for: kind) != nil { return true }
-        return kind == .claude ? AgentConnect.shared.claudeCLI != nil : AgentConnect.shared.codexCLI != nil
+        switch kind {
+        case .claude: return AgentConnect.shared.claudeCLI != nil
+        case .chatgpt: return AgentConnect.shared.codexCLI != nil
+        case .gemini: return AgentConnect.shared.geminiCLI != nil
+        default: return false
+        }
     }
 
     /// The app (or its program) is on this Mac at all.
@@ -123,6 +139,7 @@ final class MagicAgent: ObservableObject {
         switch kind {
         case .claude: return AgentConnect.appURL(AgentConnect.claudeBundleID) != nil || AgentConnect.shared.claudeCLI != nil
         case .chatgpt: return AgentConnect.chatgptBundleIDs.contains { AgentConnect.appURL($0) != nil } || AgentConnect.shared.codexCLI != nil
+        case .gemini: return AgentConnect.shared.geminiCLI != nil
         default: return true
         }
     }
@@ -188,6 +205,11 @@ final class MagicAgent: ObservableObject {
                 return ModelOption(id: slug, name: name, efforts: efforts ?? ["low", "medium", "high", "xhigh"],
                                    defaultEffort: m?["default_reasoning_level"] as? String ?? "medium")
             }
+        case .gemini:
+            return [
+                ("gemini-2.5-pro", "Gemini 2.5 Pro", "Best edits"),
+                ("gemini-2.5-flash", "Gemini 2.5 Flash", "Fast"),
+            ].map { ModelOption(id: $0.0, name: $0.1, blurb: $0.2, efforts: [], defaultEffort: "") }
         default: return []
         }
     }
@@ -460,7 +482,11 @@ final class MagicAgent: ObservableObject {
         }
         var cli: URL?
         if online == nil {
-            cli = kind == .claude ? AgentConnect.shared.claudeCLI : AgentConnect.shared.codexCLI
+            switch kind {
+            case .claude: cli = AgentConnect.shared.claudeCLI
+            case .gemini: cli = AgentConnect.shared.geminiCLI
+            default: cli = AgentConnect.shared.codexCLI
+            }
             guard cli != nil else { return }
         }
         let id = UUID()
@@ -592,6 +618,10 @@ final class MagicAgent: ObservableObject {
     /// Signed in already, or signs in now (once, in the browser) if the person wants to.
     private func signIn(_ kind: Kind, _ cli: URL) async -> Bool {
         if await signedIn(kind, cli) { return true }
+        if kind == .gemini {
+            alert("请先登录 Gemini", "请在终端运行一次 `gemini` 并选择 Login with Google 完成授权，然后回来继续剪辑。")
+            return false
+        }
         let ask = EditroomAlert()
         ask.messageText = "Sign in to \(kind.name)"
         ask.informativeText = kind == .claude
@@ -617,6 +647,8 @@ final class MagicAgent: ObservableObject {
         case .chatgpt:
             let out = await run(cli, ["login", "status"])
             return out.localizedCaseInsensitiveContains("logged in") && !out.localizedCaseInsensitiveContains("not logged in")
+        case .gemini:
+            return AgentConnect.shared.geminiSignedIn
         default: return false
         }
     }
@@ -688,6 +720,9 @@ final class MagicAgent: ObservableObject {
             if !model(for: kind).isEmpty { p.arguments! += ["-m", model(for: kind)] }
             if !effort(for: kind).isEmpty { p.arguments! += ["-c", "model_reasoning_effort=\"\(effort(for: kind))\""] }
             p.arguments! += ["-"]
+        case .gemini:
+            p.arguments = ["-p", "", "--output-format", "stream-json", "--yolo"]
+            if !model(for: kind).isEmpty { p.arguments! += ["-m", model(for: kind)] }
         default: return
         }
         p.environment = Self.environment
@@ -739,6 +774,7 @@ final class MagicAgent: ObservableObject {
             switch kind {
             case .claude: readClaude(json)
             case .chatgpt: readCodex(json)
+            case .gemini: readGemini(json)
             default: return
             }
         }
@@ -775,6 +811,26 @@ final class MagicAgent: ObservableObject {
             failure = ((json["error"] as? [String: Any])?["message"] as? String) ?? "ChatGPT stopped."
         case ("error", _):
             failure = json["message"] as? String ?? failure
+        default: break
+        }
+    }
+
+    private func readGemini(_ json: [String: Any]) {
+        switch json["type"] as? String {
+        case "tool_use":
+            if let name = json["tool_name"] as? String { toolCalled(name) }
+        case "message":
+            if json["role"] as? String == "assistant",
+               let text = json["content"] as? String, !text.isEmpty {
+                lastMessage = text
+            }
+        case "result":
+            if let text = json["response"] as? String, !text.isEmpty { lastMessage = text }
+            if json["status"] as? String == "error" {
+                failure = ((json["error"] as? [String: Any])?["message"] as? String) ?? "Gemini stopped."
+            }
+        case "error":
+            failure = (json["message"] as? String) ?? failure
         default: break
         }
     }
@@ -919,8 +975,14 @@ final class MagicAgent: ObservableObject {
             : "Codex's sign-in on this Mac has expired. Sign in again in your browser, and Magic will try your request again."
         ask.addButton(withTitle: "Sign In")
         ask.addButton(withTitle: "Cancel")
-        guard ask.runModal() == .alertFirstButtonReturn,
-              let cli = kind == .claude ? AgentConnect.shared.claudeCLI : AgentConnect.shared.codexCLI else { return }
+        guard ask.runModal() == .alertFirstButtonReturn else { return }
+        let cli: URL?
+        switch kind {
+        case .claude: cli = AgentConnect.shared.claudeCLI
+        case .gemini: cli = AgentConnect.shared.geminiCLI
+        default: cli = AgentConnect.shared.codexCLI
+        }
+        guard let cli else { return }
         let retry = lastRun
         running = true
         stopped = false

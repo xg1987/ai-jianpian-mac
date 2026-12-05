@@ -449,6 +449,57 @@ final class AgentConnect: ObservableObject {
         return nil
     }
 
+    // MARK: Gemini CLI
+
+    private var geminiHome: URL { home.appendingPathComponent(".gemini") }
+    private var geminiSettings: URL { geminiHome.appendingPathComponent("settings.json") }
+
+    var geminiCLI: URL? {
+        let fm = FileManager.default
+        let h = home.path
+        let known = ["\(h)/.local/bin/gemini", "\(h)/.npm-global/bin/gemini", "/opt/homebrew/bin/gemini", "/usr/local/bin/gemini"]
+        return known.first(where: { fm.isExecutableFile(atPath: $0) }).map { URL(fileURLWithPath: $0) }
+    }
+
+    var geminiSignedIn: Bool {
+        let fm = FileManager.default
+        return fm.fileExists(atPath: geminiHome.appendingPathComponent("oauth_creds.json").path)
+            || fm.fileExists(atPath: geminiHome.appendingPathComponent("google_accounts.json").path)
+    }
+
+    var geminiMcpConnected: Bool {
+        guard let data = try? Data(contentsOf: geminiSettings),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let servers = json["mcpServers"] as? [String: Any] else { return false }
+        return servers["ai_jianpian_mac"] != nil || servers["editroom"] != nil
+    }
+
+    func connectGemini() throws {
+        let fm = FileManager.default
+        try fm.createDirectory(at: geminiHome, withIntermediateDirectories: true)
+        let launcher = try writeLauncher(in: supportFolder, from: "gemini")
+        var json: [String: Any] = [:]
+        if let data = try? Data(contentsOf: geminiSettings),
+           let existing = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            json = existing
+        }
+        var servers = (json["mcpServers"] as? [String: Any]) ?? [:]
+        servers["ai_jianpian_mac"] = ["command": "/bin/sh", "args": [launcher.path]]
+        json["mcpServers"] = servers
+        let encoded = try JSONSerialization.data(withJSONObject: json, options: [.prettyPrinted, .sortedKeys])
+        try encoded.write(to: geminiSettings, options: .atomic)
+    }
+
+    func disconnectGemini() throws {
+        guard let data = try? Data(contentsOf: geminiSettings),
+              var json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              var servers = json["mcpServers"] as? [String: Any] else { return }
+        servers.removeValue(forKey: "ai_jianpian_mac")
+        json["mcpServers"] = servers
+        let encoded = try JSONSerialization.data(withJSONObject: json, options: [.prettyPrinted, .sortedKeys])
+        try encoded.write(to: geminiSettings, options: .atomic)
+    }
+
     private func runClaudeCLI(_ args: [String]) async throws {
         guard let cli = claudeCLI else { throw ConnectError(message: "Claude Code isn't installed.") }
         let result: (Int32, String) = await Task.detached {

@@ -2,7 +2,7 @@ import Foundation
 import Security
 
 enum OnlineEditor: String, CaseIterable, Identifiable {
-    case gemini, qwen, deepseek, doubao, openai
+    case gemini, qwen, deepseek, doubao, openai, grok
     var id: Self { self }
 
     var name: String {
@@ -12,16 +12,18 @@ enum OnlineEditor: String, CaseIterable, Identifiable {
         case .deepseek: "DeepSeek"
         case .doubao: "豆包"
         case .openai: "OpenAI"
+        case .grok: "Grok"
         }
     }
 
     var defaultModel: String {
         switch self {
-        case .gemini: "gemini-4-hydrogen"
+        case .gemini: "gemini-2.5-flash"
         case .qwen: "qwen-plus"
         case .deepseek: "deepseek-flash"
         case .doubao: ""
         case .openai: "gpt-5-mini"
+        case .grok: "grok-3-mini"
         }
     }
 
@@ -32,6 +34,7 @@ enum OnlineEditor: String, CaseIterable, Identifiable {
         case .deepseek: "https://api.deepseek.com"
         case .doubao: "https://ark.cn-beijing.volces.com/api/v3"
         case .openai: "https://api.openai.com/v1"
+        case .grok: "https://api.x.ai/v1"
         }
     }
 
