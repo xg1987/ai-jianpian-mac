@@ -138,11 +138,39 @@ enum ChineseCaptions {
         return !isHan(l) && !isHan(r) && !"，。！？、；：”）》".contains(r) && !"“（《".contains(l)
     }
 
-    // Change a character only with its corroborating context; keep every original time.
+    // Change a character only with its corroborating context (equal UTF-16 length); keep every original time.
     private static let rules: [(NSRegularExpression, String)] = [
         ("(?<=第几)[则祖](?=[一二三四五六七八九十0-9]+组)", "组"),
-        ("美(?=堂课都)", "每"),
-        ("(?<=[一二三四五六七八九十])左(?=先举.{0,5}[一二三四五六七八九十]组)", "组")
+        ("美(?=堂课)", "每"),
+        ("(?<=每堂)客", "课"),
+        ("(?<=[一二三四五六七八九十])左(?=先举.{0,5}[一二三四五六七八九十]组)", "组"),
+        ("(?<=代一)[尘晨辰成城]", "宸"),
+        ("(?<=一)[尘晨辰成城](?=老师|讲|说)", "宸"),
+        ("(?<=不)在(?=说|做|去|来|看|想|问|提|怕|管|理|纠结|内耗|焦虑)", "再"),
+        ("(?<=不要)在(?=纠结|内耗|焦虑|害怕|犹豫|怀疑|等|拖|看|想|说|问)", "再"),
+        ("因该", "应该"),
+        ("即然", "既然"),
+        ("一值", "一直"),
+        ("事候", "时候"),
+        ("好象", "好像"),
+        ("以经", "已经"),
+        ("必竟", "毕竟"),
+        ("因伟", "因为"),
+        ("所已", "所以"),
+        ("在次", "再次"),
+        ("在见", "再见"),
+        ("在来", "再来"),
+        ("启有此理", "岂有此理"),
+        ("莫明其妙", "莫名其妙"),
+        ("迫不急待", "迫不及待"),
+        ("世外桃园", "世外桃源"),
+        ("再接再励", "再接再厉"),
+        ("一如继往", "一如既往"),
+        ("心平气合", "心平气和"),
+        ("浅移默化", "潜移默化"),
+        ("顺其自燃", "顺其自然"),
+        ("无微不致", "无微不至"),
+        ("实是求是", "实事求是")
     ].compactMap { pattern, replacement in
         (try? NSRegularExpression(pattern: pattern)).map { ($0, replacement) }
     }
@@ -177,10 +205,10 @@ enum ChineseCaptions {
             ends.insert(r.upperBound.utf16Offset(in: text))
             return true
         }
-        // Keep a spoken quantity and unit together even if the system tokenizer
-        // considers the numeral and the measure word separate dictionary tokens.
+        // Keep spoken quantities and common multi-character compounds together so phrases don't split mid-word.
         let noSplit = NSMutableIndexSet()
-        if let quantity = try? NSRegularExpression(pattern: #"(?:[0-9０-９一二两三四五六七八九十百千半]+(?:分钟|秒钟|小时|个|组|天|年|秒|次)|第几组)"#) {
+        let keepPattern = #"(?:[0-9０-９一二两三四五六七八九十百千半]+(?:分钟|秒钟|小时|个|组|天|年|秒|次)|第几组|不是|没有|因为|所以|但是|不过|如果|虽然|而且|其实|就是|那么|可以|应该|已经|一直|一定|一个|一种|这样|那样|什么|怎么|为什么|怎么样|自己|我们|你们|他们|大家|真正|关键|千万|不要|不会|不能)"#
+        if let quantity = try? NSRegularExpression(pattern: keepPattern) {
             for m in quantity.matches(in: text, range: NSRange(location: 0, length: text.utf16.count)) where m.range.length > 1 {
                 noSplit.add(in: NSRange(location: m.range.location + 1, length: m.range.length - 1))
             }
@@ -387,9 +415,11 @@ extension Project {
 enum CaptionLayout {
     /// Longest phrase, in characters, and longest time on screen.
     static let maxChars = 26
+    static let chineseMaxChars = 16
     static let maxSeconds = 2.6
     /// A pause this long starts a new caption.
     static let pause = 0.5
+    static let chinesePause = 0.32
 
     static func allRows(_ project: Project, transcript: (MediaAsset) -> Transcript?) -> [CaptionBlock] {
         var out = blocks(project, transcript: transcript)
@@ -524,7 +554,8 @@ enum CaptionLayout {
             total += w.text.count + (i > 0 && ChineseCaptions.needsSpace(run[i-1].text, w.text) ? 1 : 0)
             ends.append(total)
         }
-        let byChars = Int((Double(total) / Double(maxChars)).rounded(.up))
+        let charLimit = chinese ? chineseMaxChars : maxChars
+        let byChars = Int((Double(total) / Double(charLimit)).rounded(.up))
         let byTime = Int(((last.end - first.start) / maxSeconds).rounded(.up))
         let n = min(run.count, max(1, byChars, byTime))
         guard n > 1 else { return [run] }
@@ -535,17 +566,31 @@ enum CaptionLayout {
             let target = Double(total) * Double(k) / Double(n)
             // Cut after word i (from ... run.count - (n - k) - 1, leaving a word for each phrase to come).
             // Never inside a retyped word's new words: they're one edit.
-            var best: Int?, bestScore = Double.infinity
-            for i in from...(run.count - (n - k) - 1) where run[i].source != run[i + 1].source {
-                if chinese && !allowed.contains(i) { continue }
+            let upper = run.count - (n - k) - 1
+            guard from <= upper else { break }
+            func scoreAt(_ i: Int) -> Double {
                 var score = abs(Double(ends[i]) - target)
-                if let c = run[i].text.last, ",，；：".contains(c) { score -= 6 }
+                if let c = run[i].text.last, ",，；：".contains(c) { score -= 8 }
                 if chinese {
                     let upcoming = run[(i+1)..<min(i+5, run.count)].map(\.text).joined()
-                    if ["第几", "真有吗", "大家", "接下来", "也就是说"].contains(where: upcoming.hasPrefix) { score -= 3 }
-                    score -= min(0.5, max(0, run[i+1].start - run[i].end)) * 6
+                    if ["因为", "所以", "但是", "不过", "如果", "虽然", "而且", "其实", "就是", "那么", "第几", "真有吗", "大家", "接下来", "也就是说"].contains(where: upcoming.hasPrefix) { score -= 4 }
+                    score -= min(0.5, max(0, run[i+1].start - run[i].end)) * 8
+                    if total - ends[i] <= 2 { score += 6 }
                 }
+                return score
+            }
+            var best: Int?, bestScore = Double.infinity
+            for i in from...upper where run[i].source != run[i + 1].source {
+                if chinese && !allowed.contains(i) { continue }
+                let score = scoreAt(i)
                 if score < bestScore { bestScore = score; best = i }
+            }
+            if best == nil {
+                for i in from...upper where run[i].source != run[i + 1].source {
+                    if let next = run[i + 1].text.first, next.isPunctuation { continue }
+                    let score = scoreAt(i)
+                    if score < bestScore { bestScore = score; best = i }
+                }
             }
             guard let best else { break }
             cuts.append(best)
@@ -604,12 +649,18 @@ enum CaptionLayout {
         // even phrases as keep each one short, so no word is left on its own.
         var runs: [[CaptionBlock.Word]] = []
         for w in heard {
-            if let last = runs.last?.last, w.start - last.end < pause,
-               last.text.last.map({ !".?!。！？".contains($0) }) == true {
-                runs[runs.count - 1].append(w)
-            } else {
-                runs.append([w])
+            if let current = runs.last, let last = current.last {
+                let isChinese = refine && (w.text.contains(where: ChineseCaptions.isHan) || current.contains { $0.text.contains(where: ChineseCaptions.isHan) })
+                let currentChars = current.reduce(0) { $0 + $1.text.count }
+                let pauseLimit = (isChinese && currentChars >= 4) ? chinesePause : pause
+                let sentenceBreak = last.text.last.map { ".?!。！？".contains($0) } == true
+                let clauseBreak = isChinese && currentChars >= 5 && last.text.last.map { "，,；：".contains($0) } == true
+                if w.start - last.end < pauseLimit && !sentenceBreak && !clauseBreak {
+                    runs[runs.count - 1].append(w)
+                    continue
+                }
             }
+            runs.append([w])
         }
         let protected = Set(fixes.map(\.start))
         let groups = runs.flatMap { run -> [[CaptionBlock.Word]] in

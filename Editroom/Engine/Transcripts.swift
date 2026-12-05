@@ -211,13 +211,30 @@ final class Transcripts: ObservableObject {
         #endif
     }
 
+    nonisolated static let defaultChineseVocabulary: [String] = [
+        "一宸", "代一宸", "一宸老师", "国学", "传统文化", "易经", "周易", "八卦", "五行", "阴阳",
+        "太极", "八字", "命理", "紫微斗数", "风水", "道德经", "心经", "论语", "因果", "福报",
+        "业力", "磁场", "能量", "开悟", "修心", "内耗", "原生家庭", "情绪价值", "觉察", "第几组", "每堂课"
+    ]
+
+    private nonisolated static func mergedVocabulary(_ custom: [String], locale: Locale) -> [String] {
+        guard locale.language.languageCode?.identifier == "zh" else { return custom }
+        let saved = (UserDefaults.standard.string(forKey: "captionPanel.vocabulary") ?? "")
+            .components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        var seen = Set<String>()
+        return (custom + saved + defaultChineseVocabulary).filter { seen.insert($0).inserted }
+    }
+
     nonisolated static func read(_ url: URL, locale: Locale, vocabulary: [String] = [],
                                  report: (@Sendable (TranscriptionStep) -> Void)? = nil) async throws -> Transcript? {
+        let words = mergedVocabulary(vocabulary, locale: locale)
         #if canImport(Speech)
         if #available(macOS 26, *), !testingLegacyReader, let supported = await SpeechTranscriber.supportedLocale(equivalentTo: locale) {
-            return try await SpeechReader.read(url, locale: supported, vocabulary: vocabulary, report: report)
+            return try await SpeechReader.read(url, locale: supported, vocabulary: words, report: report)
         }
-        return try await LegacyCourseSpeech.read(url, locale: locale, vocabulary: vocabulary, report: report)
+        return try await LegacyCourseSpeech.read(url, locale: locale, vocabulary: words, report: report)
         #else
         return nil
         #endif

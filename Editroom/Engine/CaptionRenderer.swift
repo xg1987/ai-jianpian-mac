@@ -226,7 +226,7 @@ private struct ChineseCaptionDisplay {
                     naturalEnd = end + 1
                     if width >= limit * 0.55 && naturalEnd < words.count {
                         let next = words[naturalEnd..<min(naturalEnd + 3, words.count)].map(\.text).joined()
-                        if ["是", "因为", "但是", "所以", "而且"].contains(where: next.hasPrefix) { clauseEnd = naturalEnd }
+                        if ["是", "因为", "但是", "所以", "而且", "如果", "虽然", "不过", "其实", "就是", "那么"].contains(where: next.hasPrefix) { clauseEnd = naturalEnd }
                     }
                 }
                 end += 1
