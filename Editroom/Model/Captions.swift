@@ -24,7 +24,8 @@ struct CaptionTrack: Codable, Hashable {
     // Keys are local to this recognition pass. Fractions follow the cue through moves and retiming.
     var divisions: [String: Double]?
     var dividedText: [String: String]?
-    /// User-set display length in timeline seconds, independent of spoken word timing.
+    /// User-set display start offset and display length in timeline seconds, independent of spoken word timing.
+    var displayStarts: [String: Double]?
     var displayLengths: [String: Double]?
     var refineChinese: Bool?
     var hidden = false
@@ -300,6 +301,21 @@ extension Project {
         }
     }
 
+    mutating func setCaptionRange(_ block: CaptionBlock, startOffset: Double, length: Double) {
+        if let pass = block.passID {
+            guard let i = savedCaptionTracks?.firstIndex(where: { $0.id == pass }) else { return }
+            if savedCaptionTracks?[i].track.displayStarts == nil { savedCaptionTracks?[i].track.displayStarts = [:] }
+            if savedCaptionTracks?[i].track.displayLengths == nil { savedCaptionTracks?[i].track.displayLengths = [:] }
+            savedCaptionTracks?[i].track.displayStarts?[block.localKey] = startOffset
+            savedCaptionTracks?[i].track.displayLengths?[block.localKey] = length
+        } else {
+            if captions?.displayStarts == nil { captions?.displayStarts = [:] }
+            if captions?.displayLengths == nil { captions?.displayLengths = [:] }
+            captions?.displayStarts?[block.localKey] = startOffset
+            captions?.displayLengths?[block.localKey] = length
+        }
+    }
+
     mutating func divideCaption(_ block: CaptionBlock, at time: Double) {
         let fraction = (time - block.start) / (block.end - block.start)
         guard fraction > 0, fraction < 1 else { return }
@@ -406,7 +422,8 @@ enum CaptionLayout {
         for i in out.indices.dropLast() where out[i].end > out[i + 1].start {
             out[i].end = max(out[i].start + 0.05, out[i + 1].start)
         }
-        guard let track = project.captions, track.divisions?.isEmpty == false || track.displayLengths?.isEmpty == false else { return out }
+        guard let track = project.captions,
+              track.divisions?.isEmpty == false || track.displayStarts?.isEmpty == false || track.displayLengths?.isEmpty == false else { return out }
         var visible = out.flatMap { divided($0, track: track, limit: project.duration) }
         // An erased split piece leaves real space before the next visible caption.
         for i in visible.indices.dropLast() where visible[i + 1].start > visible[i].start {
@@ -447,6 +464,10 @@ enum CaptionLayout {
     private static func divided(_ source: CaptionBlock, track: CaptionTrack, limit: Double) -> [CaptionBlock] {
         var block = source
         let key = block.localKey
+        if let offset = track.displayStarts?[key], offset.isFinite {
+            let maxStart = (track.displayLengths?[key].map { _ in limit } ?? block.end) - 0.05
+            block.start = max(0, min(maxStart, block.start + offset))
+        }
         if let length = track.displayLengths?[key], length.isFinite, length > 0, limit > block.start {
             block.end = min(limit, block.start + length)
         }

@@ -107,8 +107,9 @@ final class EditorModel: ObservableObject {
     @Published var snapping = UserDefaults.standard.object(forKey: "timelineSnapping") as? Bool ?? true {
         didSet { UserDefaults.standard.set(snapping, forKey: "timelineSnapping") }
     }
-    @Published var mainMagnet = UserDefaults.standard.object(forKey: "mainTrackMagnet") as? Bool ?? true {
-        didSet { UserDefaults.standard.set(mainMagnet, forKey: "mainTrackMagnet") }
+    static let mainMagnetKey = "mainTrackMagnetDefaultOff"
+    @Published var mainMagnet = UserDefaults.standard.object(forKey: mainMagnetKey) as? Bool ?? false {
+        didSet { UserDefaults.standard.set(mainMagnet, forKey: Self.mainMagnetKey) }
     }
     @Published var followCategories = Set((UserDefaults.standard.stringArray(forKey: "mainFollowCategories") ?? MainFollowCategory.allCases.map(\.rawValue)).compactMap(MainFollowCategory.init(rawValue:))) {
         didSet { UserDefaults.standard.set(followCategories.map(\.rawValue), forKey: "mainFollowCategories") }
@@ -989,9 +990,9 @@ final class EditorModel: ObservableObject {
     func resume() {
         let d = UserDefaults.standard
         if let stored = d.stringArray(forKey: "mainFollowCategories") { followCategories = Set(stored.compactMap(MainFollowCategory.init(rawValue:))) }
-        snapping = d.object(forKey: "timelineSnapping") as? Bool ?? true
-        mainMagnet = d.object(forKey: "mainTrackMagnet") as? Bool ?? true
-        followMain = d.object(forKey: "followMainTrack") as? Bool ?? true
+        if let v = d.object(forKey: "timelineSnapping") as? Bool, v != snapping { snapping = v }
+        if let v = d.object(forKey: Self.mainMagnetKey) as? Bool, v != mainMagnet { mainMagnet = v }
+        if let v = d.object(forKey: "followMainTrack") as? Bool, v != followMain { followMain = v }
         if let v = d.object(forKey: "skimming") as? Bool, v != skimming { skimming = v }
         if let v = d.object(forKey: "thumbnails") as? Bool, v != thumbnails { thumbnails = v }
         if d.bool(forKey: "stickyEdges") != sticky { sticky = d.bool(forKey: "stickyEdges") }
@@ -2332,16 +2333,27 @@ final class EditorModel: ObservableObject {
 
     // MARK: Editing commands
 
+    private func removeClips(_ ids: Set<UUID>, ripple: Bool) {
+        let unlocked = project.unlocked(ids)
+        guard !unlocked.isEmpty else { return }
+        let original = project
+        mutate { p in
+            p.remove(ids: unlocked, ripple: ripple)
+            if !ripple, mainMagnet {
+                p.arrangePrimary(after: original, edited: unlocked, magnetic: true, follow: followMain, categories: followCategories)
+            }
+        }
+    }
+
     func deleteSelection(ripple: Bool = false) {
         if selection.isEmpty, !captionSelection.isEmpty { return deleteSelectedCaptions() }
         guard !selection.isEmpty else { return }
-        let ids = project.unlocked(project.linked(selection))
-        guard !ids.isEmpty else { return }
-        let original = project
-        mutate { p in
-            p.remove(ids: ids, ripple: ripple)
-            if !ripple { p.arrangePrimary(after: original, edited: ids, magnetic: mainMagnet, follow: followMain, categories: followCategories) }
-        }
+        removeClips(selection, ripple: ripple)
+    }
+
+    func deleteSelectionWithLinks(ripple: Bool = false) {
+        guard !selection.isEmpty else { return }
+        removeClips(project.linked(selection), ripple: ripple)
     }
 
     private func splitTargets(_ ids: Set<UUID>, at time: Double) -> Set<UUID> {
@@ -2570,6 +2582,7 @@ final class EditorModel: ObservableObject {
         h.combine(project.captions?.manual)
         h.combine(project.captions?.divisions)
         h.combine(project.captions?.dividedText)
+        h.combine(project.captions?.displayStarts)
         h.combine(project.captions?.displayLengths)
         h.combine(project.duration)
         h.combine(transcriptVersion)
@@ -2963,8 +2976,7 @@ final class EditorModel: ObservableObject {
         return project.clips.filter { ids.contains($0.id) }
     }
 
-    func copySelection() {
-        let clips = selectedForCopy
+    private func copyClips(_ clips: [Clip]) {
         guard let t0 = clips.map(\.start).min() else { return }
         let used = Set(clips.compactMap(\.assetID) + clips.compactMap { $0.reversedFrom?.assetID })
         var index: [UUID: Int] = [:]
@@ -2974,8 +2986,13 @@ final class EditorModel: ObservableObject {
                                    trackIndex: index, source: self)
     }
 
+    func copySelection() {
+        copyClips(selectedForCopy)
+    }
+
     func cutSelection() {
-        copySelection()
+        let ids = project.unlocked(selection)
+        copyClips(project.clips.filter { ids.contains($0.id) })
         deleteSelection()
     }
 
@@ -3047,12 +3064,16 @@ final class EditorModel: ObservableObject {
     /// between the copies. Copies whose track has gone or is locked land on an open track of their kind.
     func placed(_ clips: [Clip], at t: Double) -> [Clip] {
         var links: [UUID: UUID] = [:]
+        let counts = Dictionary(grouping: clips.compactMap(\.linkID), by: { $0 }).mapValues(\.count)
         return clips.map { original in
             var c = original
             c.id = UUID()
             if let l = c.linkID {
-                if links[l] == nil { links[l] = UUID() }
-                c.linkID = links[l]
+                if (counts[l] ?? 0) < 2 { c.linkID = nil }
+                else {
+                    if links[l] == nil { links[l] = UUID() }
+                    c.linkID = links[l]
+                }
             }
             c.start += t
             let token = c.trackID == TrackToken.newVideo || c.trackID == TrackToken.newAudio

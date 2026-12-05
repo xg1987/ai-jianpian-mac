@@ -896,6 +896,13 @@ extension Project {
     @discardableResult
     mutating func split(ids: Set<UUID>, at t: Double, preserveCaptions: Bool = false) -> Set<UUID> {
         let minDur = 0.5 / fps
+        let splitting = Set(ids.filter { id in
+            guard let i = index(of: id) else { return false }
+            let c = clips[i]
+            return t > c.start + minDur && t < c.end - minDur
+        })
+        let linkedCounts = Dictionary(grouping: clips.compactMap(\.linkID), by: { $0 }).mapValues(\.count)
+        let splitLinkCounts = Dictionary(grouping: splitting.compactMap { index(of: $0).flatMap { clips[$0].linkID } }, by: { $0 }).mapValues(\.count)
         var created = Set<UUID>()
         var linkMap: [UUID: UUID] = [:]
         for id in ids {
@@ -908,9 +915,15 @@ extension Project {
             right.fadeIn = 0
             right.trimHead(to: t)
             if let l = c.linkID {
-                let mapped = linkMap[l] ?? UUID()
-                linkMap[l] = mapped
-                right.linkID = mapped
+                if linkedCounts[l] == splitLinkCounts[l] {
+                    let mapped = linkMap[l] ?? UUID()
+                    linkMap[l] = mapped
+                    right.linkID = mapped
+                } else {
+                    // Splitting one side of a linked group alone breaks its link without touching the unselected partner.
+                    clips[i].linkID = nil
+                    right.linkID = nil
+                }
             }
             clips[i].fadeOut = 0
             clips[i].trimTail(to: t)
@@ -920,9 +933,17 @@ extension Project {
         return created
     }
 
+    mutating func pruneOrphanLinks() {
+        let counts = Dictionary(grouping: clips.compactMap(\.linkID), by: { $0 }).mapValues(\.count)
+        for i in clips.indices {
+            if let l = clips[i].linkID, (counts[l] ?? 0) < 2 { clips[i].linkID = nil }
+        }
+    }
+
     mutating func remove(ids: Set<UUID>, ripple: Bool) {
         let removed = clips.filter { ids.contains($0.id) }.sorted { $0.start > $1.start }
         clips.removeAll { ids.contains($0.id) }
+        pruneOrphanLinks()
         guard ripple else { return }
         for r in removed {
             for i in clips.indices where clips[i].trackID == r.trackID && clips[i].start >= r.end - 1e-6 {
@@ -1422,18 +1443,30 @@ extension Project {
         let newStarts = Dictionary(uniqueKeysWithValues: order.map { (clips[$0].id, clips[$0].start) })
         let links = Dictionary(grouping: order.compactMap { i in clips[i].linkID.map { ($0, clips[i].start) } }, by: { $0.0 })
         let prior = Dictionary(uniqueKeysWithValues: previous.clips.map { ($0.id, $0) })
-        for i in clips.indices where clips[i].trackID != track && !isLocked(clips[i].trackID) {
+        let nonPrimary = clips.indices.filter { clips[$0].trackID != track && !isLocked(clips[$0].trackID) }
+            .sorted { clips[$0].start < clips[$1].start }
+        for i in nonPrimary {
             let c = clips[i]
+            let proposed: Double
             if let link = c.linkID, let matches = links[link], matches.count == 1 {
                 let oldPicture = old.first { $0.linkID == link }
                 let offset = oldPicture.flatMap { picture in prior[c.id].map { $0.start - picture.start } } ?? 0
-                clips[i].start = max(0, matches[0].1 + offset)
-                continue
+                proposed = max(0, matches[0].1 + offset)
+            } else {
+                guard follow, categories.contains(MainFollowCategory(c)), !edited.contains(c.id), let original = prior[c.id],
+                      let anchor = old.last(where: { $0.start <= original.start && original.start < $0.end }),
+                      let start = newStarts[anchor.id] else { continue }
+                proposed = max(0, original.start + start - anchor.start)
             }
-            guard follow, categories.contains(MainFollowCategory(c)), !edited.contains(c.id), let original = prior[c.id],
-                  let anchor = old.last(where: { $0.start <= original.start && original.start < $0.end }),
-                  let start = newStarts[anchor.id] else { continue }
-            clips[i].start = max(0, original.start + start - anchor.start)
+            if proposed < c.start {
+                let occupiedEnd = clips.filter {
+                    $0.id != c.id && $0.trackID == c.trackID && $0.start <= c.start
+                        && $0.start < proposed + c.duration - 1e-6 && $0.end > proposed + 1e-6
+                }.map(\.end).max() ?? 0
+                clips[i].start = max(proposed, occupiedEnd)
+            } else {
+                clips[i].start = proposed
+            }
         }
         if follow, categories.contains(.titles), var cues = captions?.manual {
             for i in cues.indices {

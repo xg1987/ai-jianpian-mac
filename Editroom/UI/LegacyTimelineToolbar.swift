@@ -36,6 +36,7 @@ struct TimelineToolbar: View {
             button("重做","arrow.uturn.forward",model.canRedo) { model.redo() }
             CutControlGroup(model: model, clock: model.clock)
             button("删除所选片段","trash",!model.selection.isEmpty || !model.captionSelection.isEmpty) { model.deleteSelection() }
+            button("分离音频","rectangle.split.1x2",model.selectionIsLinked) { model.detachAudio() }
             if let c=model.toolbarClip {
                 if c.kind == .video || c.kind == .audio {
                     button("踩点","waveform.path.ecg",model.media.waveform(c) != nil) {
@@ -185,8 +186,8 @@ private struct CutControlGroup: View {
                 .buttonStyle(.plain)
                 .foregroundStyle(Theme.text.opacity(0.86))
                 .accessibilityLabel(operation.rawValue)
-                .editorToolHint(operation.rawValue)
-                .disabled(operation == .split ? !model.canSplitAtPlayhead : !model.canRippleTrim)
+                .editorToolHint(operation == .split && !model.canSplitAtPlayhead ? "分割（请先点选片段或字幕）" : operation.rawValue)
+                .disabled(operation == .split ? !model.canSplitAtPlayhead : !model.canToolbarTrim(head: operation == .left))
             }
         }
     }

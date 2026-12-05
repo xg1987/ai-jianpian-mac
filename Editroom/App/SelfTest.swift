@@ -186,8 +186,51 @@ enum SelfTest {
             try check(other.allSatisfy { m.project.clip($0.id) == $0 }, "Unselected media changed")
             try check(m.project.clips.count == original.clips.count + ids.count, "Wrong number of media cuts")
             try check(m.captionBlocks == blocks, "Media cut changed caption text, timings or identity")
+            if ids.count == 1, let single = ids.first, original.clip(single)?.kind == .video {
+                let leftVideo = m.project.clip(single)
+                let rightVideo = m.project.clips.first { $0.kind == .video && $0.id != single && abs($0.start - t) < 1e-6 }
+                try check(leftVideo?.linkID == nil, "Independent video split kept link to unsplit audio")
+                m.selection = [single]
+                m.deleteSelection()
+                let keptAlignment = rightVideo.flatMap { r in m.project.clip(r.id).map { abs($0.start - r.start) < 1e-6 } } ?? false
+                try check(m.project.clips.contains { $0.kind == .audio } && m.captionBlocks == blocks && keptAlignment,
+                          "Deleting independently split video shifted remaining video or removed audio/captions")
+                m.undo()
+            }
             m.undo()
             try check(m.project == original, "Undo media cut")
+        }
+        if let video = original.clips.first(where: { $0.kind == .video && $0.start < t && t < $0.end }),
+           let audio = original.clips.first(where: { $0.kind == .audio && $0.start < t && t < $0.end }) {
+            m.selection = [video.id]
+            m.seek(to: t)
+            try check(m.canToolbarTrim(head: true) && m.canToolbarTrim(head: false), "canToolbarTrim should enable on selected clip")
+            m.toolbarTrim(head: true)
+            let audioIntact = m.project.clip(audio.id).map {
+                $0.start == audio.start && $0.duration == audio.duration && $0.sourceStart == audio.sourceStart && $0.linkID == nil
+            } ?? false
+            try check(audioIntact && m.captionBlocks == blocks, "Toolbar trim modified unselected audio or captions")
+            m.undo()
+            m.cutSelection()
+            try check(m.project.clip(video.id) == nil && m.project.clip(audio.id)?.linkID == nil && m.captionBlocks == blocks,
+                      "Cut selection touched unselected audio or captions")
+            m.paste()
+            try check(m.project.clips.filter { $0.kind == .audio }.count == original.clips.filter { $0.kind == .audio }.count,
+                      "Cut+paste duplicated unselected audio")
+            m.undo(); m.undo()
+            try check(m.project == original, "Undo cut+paste check")
+        }
+        if let targetCue = blocks.last ?? blocks.first {
+            let newStart = targetCue.start + 0.1
+            m.mutate { $0.setCaptionRange(targetCue, startOffset: 0.1, length: targetCue.end - newStart) }
+            let adjusted = m.captionBlocks.first { $0.id == targetCue.id }
+            try check(adjusted.map { abs($0.start - newStart) < 0.0001 && abs($0.end - targetCue.end) < 0.0001 } == true,
+                      "Caption left-edge adjustment failed")
+            let encoded = try JSONEncoder().encode(SavedDocument(project: m.project))
+            let decoded = try JSONDecoder().decode(SavedDocument.self, from: encoded).project
+            try check(CaptionLayout.allRows(decoded) { _ in nil } == m.captionBlocks, "Caption start offset lost after reload")
+            m.undo()
+            try check(m.project == original, "Undo caption left-edge adjustment")
         }
         m.selection = []
         m.releaseCaptions()

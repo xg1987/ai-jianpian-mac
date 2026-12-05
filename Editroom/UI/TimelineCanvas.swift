@@ -91,7 +91,7 @@ final class TimelineCanvas: NSView {
         case fade(id: UUID, fadeIn: Bool)
         case gain(id: UUID, startY: CGFloat, startNorm: CGFloat, height: CGFloat)
         case marquee(origin: CGPoint, base: Set<UUID>, captionBase: Set<String>)
-        case captionEnd(block: CaptionBlock, limit: Double, grab: Double)
+        case captionEdge(block: CaptionBlock, left: Bool, minStart: Double, maxEnd: Double, baseOffset: Double, grab: Double)
         /// Dragging out a box on the caption track: picks the captions it touches.
         case captionMarquee(origin: CGPoint, base: Set<String>)
         /// A marker's flag: a click opens its panel, a drag moves it.
@@ -294,12 +294,16 @@ final class TimelineCanvas: NSView {
         return model.captionBlocks.last { captionRect($0)?.insetBy(dx: -2, dy: 0).contains(p) == true }
     }
 
-    private func captionEndHit(at p: CGPoint) -> CaptionBlock? {
+    private func captionEdgeHit(at p: CGPoint) -> (block: CaptionBlock, left: Bool)? {
         guard model.tool == .move, inCaptionRow(p) else { return nil }
-        return model.captionBlocks.last { block in
-            guard let rect = captionRect(block) else { return false }
-            return rect.minY...rect.maxY ~= p.y && p.x >= rect.maxX - min(6, rect.width / 2) && p.x <= rect.maxX + 2
+        for block in model.captionBlocks.reversed() {
+            guard let rect = captionRect(block) else { continue }
+            guard rect.minY...rect.maxY ~= p.y else { continue }
+            let edge = min(6, rect.width / 3)
+            if p.x >= rect.maxX - edge, p.x <= rect.maxX + 2 { return (block, false) }
+            if p.x >= rect.minX - 2, p.x <= rect.minX + edge { return (block, true) }
         }
+        return nil
     }
 
     private func lane(atY y: CGFloat) -> Lane {
@@ -526,7 +530,7 @@ final class TimelineCanvas: NSView {
                     newHover = (h.clip.id, .body)
                 }
             }
-        } else if captionEndHit(at: p) != nil {
+        } else if captionEdgeHit(at: p) != nil {
             newCursor = .resizeLeftRight
         } else if let h = hit(at: p) {
             newHover = (h.clip.id, h.zone)
@@ -591,10 +595,15 @@ final class TimelineCanvas: NSView {
         }
         if inCaptionRow(p) {
             drag = .none
-            if !extend, event.clickCount == 1, let b = captionEndHit(at: p) {
-                let next = model.captionBlocks.first { $0.row == b.row && $0.start > b.start }
+            if !extend, event.clickCount == 1, let hit = captionEdgeHit(at: p) {
+                let b = hit.block
+                let rowBlocks = model.captionBlocks.filter { $0.row == b.row }
+                let prev = rowBlocks.last { $0.end <= b.start + 1e-6 && $0.id != b.id }
+                let next = rowBlocks.first { $0.start >= b.end - 1e-6 && $0.id != b.id }
+                let track = b.passID.flatMap { id in model.project.savedCaptionTracks?.first { $0.id == id }?.track } ?? model.project.captions
+                let baseOffset = track?.displayStarts?[b.localKey] ?? 0
                 model.selectCaptions([b.id])
-                drag = .captionEnd(block: b, limit: next?.start ?? model.project.duration, grab: time(atX: p.x))
+                drag = .captionEdge(block: b, left: hit.left, minStart: prev?.end ?? 0, maxEnd: next?.start ?? model.project.duration, baseOffset: baseOffset, grab: time(atX: p.x))
                 NSCursor.resizeLeftRight.set()
                 return
             }
@@ -660,8 +669,7 @@ final class TimelineCanvas: NSView {
         case .body:
             drag = .pendingMove(grabbed: h.clip, point: p, time: time(atX: p.x))
         case .left, .right:
-            // Edge drags retain the editor's linked trimming behavior.
-            let trimmed = model.project.unlocked(model.project.linked(model.selection))
+            let trimmed = model.project.unlocked(model.selection)
             let originals = model.project.clips.filter { trimmed.contains($0.id) }
             drag = .trim(grabbed: h.clip, left: h.zone == .left, time: time(atX: p.x), originals: originals)
         case .fadeIn, .fadeOut:
@@ -682,7 +690,7 @@ final class TimelineCanvas: NSView {
         lastDragPoint = p
         handleDrag(at: p)
         switch drag {
-        case .scrub, .move, .trim, .marquee, .captionMarquee, .captionEnd: updateAutoscroll(p)
+        case .scrub, .move, .trim, .marquee, .captionMarquee, .captionEdge: updateAutoscroll(p)
         default: break
         }
     }
@@ -695,7 +703,7 @@ final class TimelineCanvas: NSView {
             scrub(to: p)
         case .pendingMove(let grabbed, let start, let t0):
             guard abs(p.x - start.x) > 3 || abs(p.y - start.y) > 3 else { return }
-            let ids = model.project.unlocked(model.project.linked(model.selection))
+            let ids = model.project.unlocked(model.selection)
             let originals = model.project.clips.filter { ids.contains($0.id) }
             moveTrackDelta = 0
             drag = .move(grabbed: grabbed, time: t0, originals: originals)
@@ -778,12 +786,20 @@ final class TimelineCanvas: NSView {
                 if ids != model.selection { model.selection = ids }
             }
             needsDisplay = true
-        case .captionEnd(let block, let limit, let grab):
-            let proposed = model.project.snapFrame(block.end + time(atX: p.x) - grab)
-            let end = min(limit, max(block.start + 1 / model.project.fps, proposed))
-            guard end > block.start else { return }
-            model.live(autoCommit: false) { $0.setCaptionLength(block, seconds: end - block.start) }
-            bubble = (Timecode.string(end, fps: model.project.fps), CGPoint(x: p.x, y: p.y - 22))
+        case .captionEdge(let block, let left, let minStart, let maxEnd, let baseOffset, let grab):
+            let delta = time(atX: p.x) - grab
+            let minGap = 1 / max(model.project.fps, 1)
+            if left {
+                let start = min(block.end - minGap, max(minStart, model.project.snapFrame(block.start + delta)))
+                let offset = baseOffset + (start - block.start)
+                model.live(autoCommit: false) { $0.setCaptionRange(block, startOffset: offset, length: block.end - start) }
+                bubble = (Timecode.string(start, fps: model.project.fps), CGPoint(x: p.x, y: p.y - 22))
+            } else {
+                let end = min(maxEnd, max(block.start + minGap, model.project.snapFrame(block.end + delta)))
+                guard end > block.start else { return }
+                model.live(autoCommit: false) { $0.setCaptionLength(block, seconds: end - block.start) }
+                bubble = (Timecode.string(end, fps: model.project.fps), CGPoint(x: p.x, y: p.y - 22))
+            }
             needsDisplay = true
         case .captionMarquee(let origin, let base):
             let current = CGPoint(x: p.x + view.scrollX, y: p.y + view.scrollY)
@@ -828,10 +844,18 @@ final class TimelineCanvas: NSView {
                 let original = model.project
                 model.mutate { proj in
                     for (id, c) in moved {
-                        if let i = proj.index(of: id) { proj.clips[i] = c }
+                        if let i = proj.index(of: id) {
+                            proj.clips[i] = c
+                            if let link = c.linkID, proj.clips.contains(where: { $0.linkID == link && moved[$0.id] == nil }) {
+                                proj.clips[i].linkID = nil
+                            }
+                        }
                     }
+                    proj.pruneOrphanLinks()
                     proj.materializeTokens()
-                    proj.arrangePrimary(after: original, edited: Set(moved.keys), magnetic: model.mainMagnet, follow: model.followMain, categories: model.followCategories)
+                    if model.mainMagnet {
+                        proj.arrangePrimary(after: original, edited: Set(moved.keys), magnetic: true, follow: model.followMain, categories: model.followCategories)
+                    }
                     proj.resolveOverlaps(keeping: Set(moved.keys))
                 }
             }
@@ -841,7 +865,7 @@ final class TimelineCanvas: NSView {
         case .rangeEdge:
             scrubReadout = nil
             model.commitLive()
-        case .fade, .gain, .captionEnd:
+        case .fade, .gain, .captionEdge:
             model.commitLive()
         case .transitionEdge:
             model.commitLive()
@@ -1311,6 +1335,9 @@ final class TimelineCanvas: NSView {
             menu.addItem(.separator())
             menu.addItem(ActionItem("Delete") { model.deleteSelection() })
             menu.addItem(ActionItem("Ripple Delete") { model.deleteSelection(ripple: true) })
+            if model.selectionIsLinked && model.project.linked(model.selection) != model.selection {
+                menu.addItem(ActionItem("同时删除关联片段") { model.deleteSelectionWithLinks() })
+            }
         } else {
             // Empty space on a track: offer to close the gap here, or every gap on the track.
             if case .track(let track, _) = lane(atY: p.y), !track.locked {
@@ -1559,6 +1586,27 @@ final class TimelineCanvas: NSView {
         for c in overrides.values {
             drawClip(c, ctx: ctx, alpha: 0.82, lockedTracks: lockedTracks, assetsByID: assetsByID, ghostIDs: ghostIDs)
         }
+        if case .move = drag {
+            for c in overrides.values {
+                guard let movingRect = rect(for: c) else { continue }
+                for existing in project.clips where !lifted.contains(existing.id) && existing.id != c.id && existing.trackID == c.trackID {
+                    let overlapStart = max(c.start, existing.start), overlapEnd = min(c.end, existing.end)
+                    guard overlapEnd - overlapStart > 1e-6 else { continue }
+                    let r = CGRect(x: x(overlapStart), y: movingRect.minY + 2,
+                                   width: max(2, CGFloat(overlapEnd - overlapStart) * pps), height: movingRect.height - 4)
+                    let path = CGPath(roundedRect: r, cornerWidth: 4, cornerHeight: 4, transform: nil)
+                    ctx.saveGState()
+                    ctx.addPath(path)
+                    ctx.setFillColor(Theme.NS.alert.withAlphaComponent(0.32).cgColor)
+                    ctx.fillPath()
+                    ctx.addPath(path)
+                    ctx.setStrokeColor(Theme.NS.alert.withAlphaComponent(0.95).cgColor)
+                    ctx.setLineWidth(1.5)
+                    ctx.strokePath()
+                    ctx.restoreGState()
+                }
+            }
+        }
         for c in ghosts {
             drawClip(c, ctx: ctx, alpha: 0.55, lockedTracks: lockedTracks, assetsByID: assetsByID, ghostIDs: ghostIDs)
         }
@@ -1632,14 +1680,10 @@ final class TimelineCanvas: NSView {
         }
 
         // Cut preview
-        if let cut = cutHover {
-            let group = project.linked([cut.id])
-            for c in project.clips where group.contains(c.id) && cut.time > c.start && cut.time < c.end {
-                guard let r = rect(for: c) else { continue }
-                let cx = x(cut.time)
-                ctx.setFillColor(NSColor.white.cgColor)
-                ctx.fill(CGRect(x: cx - 0.75, y: r.minY, width: 1.5, height: r.height))
-            }
+        if let cut = cutHover, let c = project.clip(cut.id), cut.time > c.start, cut.time < c.end, let r = rect(for: c) {
+            let cx = x(cut.time)
+            ctx.setFillColor(NSColor.white.cgColor)
+            ctx.fill(CGRect(x: cx - 0.75, y: r.minY, width: 1.5, height: r.height))
         }
 
         // Snap guide

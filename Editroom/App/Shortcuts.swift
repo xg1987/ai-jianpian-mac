@@ -247,7 +247,7 @@ enum ShortcutAction: String, CaseIterable, Identifiable, Codable {
         case .zoomOut: [.cmd("-"), KeyCombo("-")]
         case .zoomToFit: [.cmd("0"), KeyCombo("z", shift: true), KeyCombo("\\")]
         case .snapping: [KeyCombo("s")]
-        case .sticky: [KeyCombo("r")]
+        case .sticky: [KeyCombo("r", shift: true)]
         case .skimming: [KeyCombo("k")]
         case .audioScrubbing: [KeyCombo("s", shift: true)]
         }

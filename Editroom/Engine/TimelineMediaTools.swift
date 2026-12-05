@@ -138,22 +138,41 @@ extension EditorModel {
 }
 
 extension EditorModel {
+    private func toolbarTrimTargets(at cut: Double) -> Set<UUID> {
+        let epsilon = 0.5 / project.fps
+        let under = project.clips.filter { $0.start + epsilon < cut && cut < $0.end - epsilon && !project.isLocked($0.trackID) }
+        let selected = under.filter { selection.contains($0.id) }
+        return project.unlocked(Set((selected.isEmpty ? under : selected).map(\.id)))
+    }
+
+    func canToolbarTrim(head: Bool) -> Bool {
+        let cut = project.snapFrame(playhead)
+        let epsilon = 0.5 / project.fps
+        return toolbarTrimTargets(at: cut).contains { id in
+            guard let c = project.clip(id) else { return false }
+            return c.start + epsilon < cut && cut < c.end - epsilon
+        }
+    }
+
     func toolbarTrim(head: Bool) {
-        let original=project
-        let cut=original.snapFrame(playhead)
-        let epsilon=0.5/original.fps
-        let under=original.clips.filter { $0.start + epsilon < cut && cut < $0.end - epsilon && !original.isLocked($0.trackID) }
-        let selected=under.filter { selection.contains($0.id) }
-        let targets=original.unlocked(original.linked(Set((selected.isEmpty ? under:selected).map(\.id))))
+        let original = project
+        let cut = original.snapFrame(playhead)
+        let targets = toolbarTrimTargets(at: cut)
         guard !targets.isEmpty else { return }
         let main = original.videoTracks.first?.id
-        let mainClip=under.first { $0.trackID == main && targets.contains($0.id) }
+        let mainClip = original.clips.first { targets.contains($0.id) && $0.trackID == main && $0.start < cut && cut < $0.end }
         mutate { p in
             for i in p.clips.indices where targets.contains(p.clips[i].id) && p.clips[i].start < cut && cut < p.clips[i].end {
-                if head { p.clips[i].trimHead(to:cut) } else { p.clips[i].trimTail(to:cut) }
+                if head { p.clips[i].trimHead(to: cut) } else { p.clips[i].trimTail(to: cut) }
+                if let link = p.clips[i].linkID, p.clips.contains(where: { $0.linkID == link && !targets.contains($0.id) }) {
+                    p.clips[i].linkID = nil
+                }
             }
-            p.arrangePrimary(after:original,edited:targets,magnetic:mainMagnet,follow:followMain,categories:followCategories)
+            p.pruneOrphanLinks()
+            if mainMagnet {
+                p.arrangePrimary(after: original, edited: targets, magnetic: true, follow: followMain, categories: followCategories)
+            }
         }
-        if head,mainMagnet,let c=mainClip,let after=project.clip(c.id) { seek(to:after.start) }
+        if head, mainMagnet, let c = mainClip, let after = project.clip(c.id) { seek(to: after.start) }
     }
 }
