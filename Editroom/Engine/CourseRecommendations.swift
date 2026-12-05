@@ -16,7 +16,7 @@ struct CourseReviewSentence {
 
 /// Only the editorial copy comes from the model. Sentence indices resolve against the source transcript.
 struct CourseRecommendation: Codable, Equatable, Identifiable {
-    static let revision = 7
+    static let revision = 8
     let paragraph: Int
     let first: Int
     let last: Int
@@ -366,7 +366,7 @@ extension CourseTopics {
         let ids = Array(window)
         let instruction = """
         你是一位懂流量的中文短视频内容策划，正在从一堂中文长课中挑选最容易起量、完播率高的短视频片段。下面是这一节的全部连续原句，编号从1开始。
-        找出这一节最抓人眼球的问题、认知冲突、共鸣故事、金句结论或具体做法。可有1至3个不同选题，不能为凑数重复同一观点。
+        找出这一节最抓人眼球的问题、认知冲突、共鸣故事、金句结论或具体做法。优先选【主讲老师核心输出或老师对个案的犀利点评/反转结论】。可有1至3个不同选题，不能为凑数重复同一观点。
         取能独立听懂、节奏紧凑的连续原句，一般15至75秒。优先选开头第一句就能抛出冲突/痛点/疑问、结尾有金句或明确落点的段落，避免大段寒暄铺垫。每个选题的原句不能重叠。
         返回 JSON 对象 picks，内容是选题数组；每项有 first、last、evidence（首句、末句、最有传播力或最能支持标题的那一句的编号）。
         title 写8至18字的短视频爆款标题：必须把个案背后的“大众痛点/反常识冲突/悬念”提炼出来。严禁写成流水账或平铺直叙（例如禁止写“去黑龙江看极光她想调五行”“自己身体不好讲作息”，而要写成“身弱怕火太旺？去极寒之地补水绝了！”“总觉得累？可能是气血耗在这！”），有悬念和点击欲，但不能脱离原话捏造事实或作医疗/投资绝对承诺。

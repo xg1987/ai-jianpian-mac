@@ -207,7 +207,7 @@ final class CourseTopics: ObservableObject {
         }
     }
 
-    enum Provider { case apple, qwen(URL) }
+    enum Provider { case apple, qwen(URL), online(OnlineEditor, String, URL, String) }
     enum TopicError: LocalizedError {
         case noModel, badResponse
         var errorDescription: String? {
@@ -229,7 +229,21 @@ final class CourseTopics: ObservableObject {
         return false
     }
 
+    private func onlineProvider() -> Provider? {
+        let preferred = MagicAgent.shared.tab.kind.flatMap { MagicAgent.shared.onlineEditor(for: $0) }
+        let ordered = ([preferred].compactMap { $0 } + OnlineEditor.allCases)
+        for editor in ordered {
+            let modelID = editor.modelID.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard editor.hasKey, !modelID.isEmpty,
+                  let key = try? editor.key(),
+                  let url = try? editor.endpoint(for: editor.savedBase) else { continue }
+            return .online(editor, modelID, url, key)
+        }
+        return nil
+    }
+
     private func provider() async throws -> Provider {
+        if let cloud = onlineProvider() { return cloud }
         if usesApple { return .apple }
         return .qwen(try await runtime.endpoint())
     }
@@ -272,6 +286,53 @@ final class CourseTopics: ObservableObject {
                   let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let response = object["response"] as? String else { throw TopicError.badResponse }
             answer = response
+        case .online(let editor, let modelID, let endpoint, let key):
+            var request = URLRequest(url: endpoint)
+            request.httpMethod = "POST"
+            request.timeoutInterval = 90
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+            let body: [String: Any]
+            if editor == .openai {
+                body = [
+                    "model": modelID,
+                    "instructions": instruction + "\n严格只返回合法的 JSON 对象，不要输出任何额外文字或代码块。",
+                    "input": prompt,
+                    "text": ["format": ["type": "json_object"]]
+                ]
+            } else {
+                body = [
+                    "model": modelID,
+                    "temperature": temperature,
+                    "max_tokens": outputTokens,
+                    "response_format": ["type": "json_object"],
+                    "messages": [
+                        ["role": "system", "content": instruction + "\n严格只返回合法的 JSON 对象，不要输出任何额外文字或代码块。"],
+                        ["role": "user", "content": prompt]
+                    ]
+                ]
+            }
+            request.httpBody = try JSONSerialization.data(withJSONObject: body, options: [.sortedKeys])
+            let (data, http) = try await session.data(for: request)
+            guard let status = (http as? HTTPURLResponse)?.statusCode, (200..<300).contains(status),
+                  let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                throw TopicError.badResponse
+            }
+            if editor == .openai {
+                let output = object["output"] as? [[String: Any]] ?? []
+                let text = output.flatMap { ($0["content"] as? [[String: Any]]) ?? [] }
+                    .compactMap { $0["text"] as? String }
+                    .joined()
+                guard !text.isEmpty else { throw TopicError.badResponse }
+                answer = text
+            } else {
+                guard let choices = object["choices"] as? [[String: Any]],
+                      let message = choices.first?["message"] as? [String: Any],
+                      let text = message["content"] as? String, !text.isEmpty else {
+                    throw TopicError.badResponse
+                }
+                answer = text
+            }
         }
         guard let first = answer.firstIndex(of: "{"), let last = answer.lastIndex(of: "}"), first <= last else { throw TopicError.badResponse }
         return Data(answer[first...last].utf8)
