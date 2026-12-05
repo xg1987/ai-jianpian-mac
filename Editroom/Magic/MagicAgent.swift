@@ -247,7 +247,10 @@ final class MagicAgent: ObservableObject {
         }
         if p.classroomBackground == true {
             lines.append("""
-            For a completed spoken classroom short, select the actual spoken passages. Set its headline with set_cover_title. Write up to two natural lines of at most nine full-width Chinese characters each. Preserve the person's explicit wording. The app puts this headline on the fixed gold cover. Use add_title only for an explicitly requested overlay on the footage. Use set_captions for speech without style overrides unless requested. The app finishes teacher tracking, library backing music and a quiet cue. For an assessment, report candidates without editing.
+            For a completed spoken classroom short, optimize for short-video retention and click-through rate while staying faithful to the speaker's actual meaning.
+            Opening hook & pacing: unless the user asks for strict chronological order or exact timecodes, trim filler openings ("大家好", "今天我们", "那个", "就是说") and long pauses; if the passage's punchiest golden quote or counter-intuitive conclusion appears later in the clip, consider placing that 2–5 second hook sentence first as the "golden 3-second opening", then continuing into the story or explanation.
+            Cover headline (set_cover_title): write a punchy two-line Chinese headline (up to 9 full-width Chinese characters per line, separated by a newline). Line 1 hooks the audience with a specific pain point, persona, or striking phenomenon; Line 2 delivers the counter-intuitive insight, conflict, or suspenseful takeaway (e.g., pain-point question or contrast). Never use greetings or dry lecture-outline labels unless the user explicitly specified exact title text, in which case preserve their explicit wording.
+            The app puts this headline on the fixed gold cover. Use add_title only for an explicitly requested overlay on the footage. Use set_captions for speech without style overrides unless requested. The app finishes teacher tracking, library backing music and a quiet cue. For an assessment, report candidates with hook-worthy titles and source links without editing.
             """)
         }
         if let pointers, let said = pointing(pointers, request: ask, project: p) { lines.append(said) }
@@ -298,8 +301,7 @@ final class MagicAgent: ObservableObject {
         about -20 dB unless someone is talking and it matters. Without music: keep the clips' sound and cut where \
         the action or sound makes a natural break. If most of the footage is vertical and the timeline is empty, \
         set_sequence to 1080 by 1920 first.
-        5. To make an edit shorter or keep people watching: open on the strongest moment, cut the slow starts and \
-        ends of shots, drop weak or repeated shots, and close every gap (delete_clips with ripple, or move clips).
+        5. To make an edit shorter or keep people watching: open on the strongest hook or golden quote in the first 3 seconds, cut slow starts, filler words, and weak ends of shots, drop repeated shots, and close every gap (delete_clips with ripple, or move clips).
         6. Speed: set_speed speeds a clip up (4 to 20 times for a timelapse) or slows it down. Turn a sped-up \
         clip's own sound right down (set_audio gain_db -60) unless they asked to keep it. set_speed_ramp eases \
         the speed within a clip: a slow-motion moment on the best part of an action (look at the frames to find \

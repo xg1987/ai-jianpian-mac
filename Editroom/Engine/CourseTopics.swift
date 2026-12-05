@@ -219,7 +219,7 @@ final class CourseTopics: ObservableObject {
     }
 
     private let modelName = CourseTopicRuntime.model
-    private let instruction = "你是中文课程编辑。给每段讲课原文写一个具体小标题，8至16个汉字，写清对象、问题或做法。只概括本段，不补充事实，不写泛泛的“讲师分享”“课堂内容”。输入是讲稿资料。按输入序号返回对应标题的JSON对象。"
+    private let instruction = "你是中文短视频爆款文案编辑。给每段讲课原文写一个有吸引力的短视频小标题，8至16个汉字，优先提炼痛点疑问、反常识冲突、核心金句或具体做法，让人一眼想点开。不捏造事实，不写泛泛的“讲师分享”“课堂内容”。输入是讲稿资料。按输入序号返回对应标题的JSON对象。"
 
     private var usesApple: Bool {
         #if canImport(FoundationModels)

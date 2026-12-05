@@ -236,11 +236,6 @@ extension CourseTopics {
         return text.range(of: pattern, options: .regularExpression) != nil
     }
 
-    private static func promisesAnAnswer(_ title: String) -> Bool {
-        ["如何", "怎样", "怎么", "为何", "为什么", "怎么办", "破局", "秘诀", "攻略", "妙招", "解决", "破解", "翻盘", "应对策略", "？", "?"]
-            .contains(where: { title.contains($0) })
-    }
-
     private static func unfinishedEnding(_ text: String) -> Bool {
         let tail = text.trimmingCharacters(in: .punctuationCharacters.union(.whitespacesAndNewlines))
         let unfinished = ["才能够", "就能够", "才可以", "之所以", "原因就是", "原因在于", "例如说",
@@ -297,11 +292,11 @@ extension CourseTopics {
             }
             let clip = sentences[pick.first...end]
             let instruction = """
-            你审核中文课堂短片，只看将剪入的逐句原话。先判断最后一句的语意是否说完，不以转写标点为准。
+            你审核中文短视频选段，只看将剪入的逐句原话。先判断最后一句的语意是否说完，不以转写标点为准。
             ending 只填“完整”“需续句”或“略过”。结尾半句话、说“比如”却没有例子、以提问引出尚未说出的回答时填“需续句”；修辞反问收束已讲明的观点可填“完整”。
             跳转到无关内容、无法独立听懂的选段填“略过”。
-            title 用不超过24字的陈述句，只写实际听得到的观点或处境。保留原意、主体和语气。片中仅仅讨论安排，就不能写成已作决定。
-            reason 用一句话具体说明片中哪一处信息值得听。不能补写关系、角色分工、因果、成效或承诺。
+            title 写一个8至20字的短视频吸睛标题，优先提炼痛点疑问、反常识冲突或金句结论（可用问句或对比句），必须紧扣片中核心话题，不捏造事实，不作绝对化疗效或投资收益承诺。
+            reason 用一句话说明什么人群会停下来看、片中哪处金句或办法最有共鸣和传播力。
             返回 JSON 对象，字段是 ending、title、reason。略过或需续句时标题和理由可以留空。
             """
             let props = Dictionary(uniqueKeysWithValues: ["ending", "title", "reason"].map { ($0, ["type": "string"]) })
@@ -326,7 +321,7 @@ extension CourseTopics {
             let title = check.title.trimmingCharacters(in: .whitespacesAndNewlines)
             let reason = check.reason.trimmingCharacters(in: .whitespacesAndNewlines)
             let source = clip.indices.map(original).joined(separator: "\n")
-            if (3...32).contains(title.count), !Self.promisesAnAnswer(title), (9...165).contains(reason.count),
+            if (3...32).contains(title.count), (9...165).contains(reason.count),
                let quote = try await supportingQuote(title: title, reason: reason, source: source, with: provider),
                let proof = clip.indices.first(where: { original($0).contains(quote) }) {
                 return CourseRecommendation(paragraph: pick.paragraph, first: pick.first, last: end, title: title,
@@ -346,8 +341,8 @@ extension CourseTopics {
 
     private func supportingQuote(title: String, reason: String, source: String, with provider: Provider) async throws -> String? {
         let instruction = """
-        逐项核对标题、理由中的主体、事实、建议、因果和语气。全部由短片原话支持时，quote 填最能支持标题要点的一段连续原文，至少8个字，从同一句逐字复制。
-        如果补写角色分工、把可能写成事实、标题或理由的关键点在片中找不到，quote 填空字符串。只返回 JSON 对象。
+        逐项核对标题和理由的核心话题是否来自短片原话。只要核心对象、处境或观点在片中有依据（允许标题采用疑问、痛点提炼或金句凝练的短视频表达，只要不捏造新事实、不虚构疗效或收益承诺），quote 就填最能支持该话题的一段连续原文，至少8个字，从同一句逐字复制。
+        只有当标题或理由凭空捏造了片中完全没提到的事实、人物或虚假承诺时，quote 才填空字符串。只返回 JSON 对象。
         """
         let schema: [String: Any] = ["type": "object", "required": ["quote"], "properties": ["quote": ["type": "string"]]]
         let prompt = "标题：" + title + "\n理由：" + reason + "\n剪入原话：\n" + source
@@ -367,13 +362,14 @@ extension CourseTopics {
     private func readBlock(_ window: ClosedRange<Int>, sentences: [CourseReviewSentence], with provider: Provider) async throws -> [CourseRecommendation] {
         let ids = Array(window)
         let instruction = """
-        你给一堂中文长课挑能独立听懂的短视频，下面是这一节的全部连续原句，编号从1开始。
-        找出这一节各自讲清了的问题、冲突、故事或做法。可有1至3个不同选题，不能为凑数重复同一观点。
-        只取足以介绍问题并说完答案的连续原句，一般15至90秒。开头能听懂在谈什么，结尾要有落点。每个选题的原句不能重叠。
-        返回 JSON 对象 picks，内容是选题数组；每项有 first、last、evidence（首句、末句、最能支持理由的那一句的编号）。
-        title 写片中已经讲到的处境、观点或动作，最多20字。没有给办法就只写处境，标题不可暗示有解决办法。reason 用一句话说明什么人会关心、原话的观点或例子为什么值得剪。evidence 必须在该片段内，选一句与标题和理由贴切的原话。
-        verdict 为推荐或略过。如果这一节只有签到、招募、重复铺垫、没有独立答案，或者卖点仅靠疾病诊断疗效或投资预测，填一项略过。
-        不用推测播放量或许诺成效。个案写成个案，文化观点明确是老师的讲法。只根据资料，不补充事实。
+        你是一位懂流量的中文短视频内容策划，正在从一堂中文长课中挑选最容易起量、完播率高的短视频片段。下面是这一节的全部连续原句，编号从1开始。
+        找出这一节最抓人眼球的问题、认知冲突、共鸣故事、金句结论或具体做法。可有1至3个不同选题，不能为凑数重复同一观点。
+        取能独立听懂、节奏紧凑的连续原句，一般15至75秒。优先选开头第一句就能抛出冲突/痛点/疑问、结尾有金句或明确落点的段落，避免大段寒暄铺垫。每个选题的原句不能重叠。
+        返回 JSON 对象 picks，内容是选题数组；每项有 first、last、evidence（首句、末句、最有传播力或最能支持标题的那一句的编号）。
+        title 写8至18字的短视频爆款标题：用痛点提问、反常识对比或直击人心的金句概括核心看点（例如“为什么……却……”“千万别……真正关键是……”），有悬念和点击欲，但不能脱离原话捏造事实或作医疗/投资绝对承诺。
+        reason 用一句话说明什么人会刷到就停、为什么能引发共鸣或转发，以及片中的核心看点是什么。evidence 必须在该片段内，选一句最炸裂或最贴切标题的原话。
+        verdict 为推荐或略过。如果这一节只有签到、招募、无效寒暄、没有核心观点，或者卖点仅靠违规疾病疗效或投资预测，填一项略过。
+        个案明确是老师的讲述，只基于原话提炼，不凭空补充事实。
         """
         let prompt = ids.enumerated().map { i, id in
             "「" + String(i + 1) + "」" + sentences[id].text
@@ -401,10 +397,10 @@ extension CourseTopics {
 
     private func rank(_ ids: [Int], headings: [Int: String], limit: Int, with provider: Provider) async throws -> [Int] {
         let instruction = """
-        你为中文课堂挑出最值得优先剪的片段。以下已经核对了原话，包括编号、主题、推荐理由和来源句。
-        按观众能否快速理解、有无具体做法或真实两难、对陌生观众是否也有价值排序。请按优先级给出1至\(min(limit, ids.count))个不同编号。
-        优先有具体做法让观众跟着做、说清常见人际两难、或前后完整讲透一个问题的片段。同一件事连续讲了几段，只选最完整的一段。
-        比较各段给了观众什么。仅有疾病诊断、疗效宣称、投资预测、招生、邀约或课堂流程的排在后面。
+        你从流量和完播率角度，为中文短视频挑出最值得优先剪的片段。以下已经核对了原话，包括编号、主题、推荐理由和来源句。
+        按“前3秒是否抓人、大众共鸣度、反常识或情绪价值、是否有金句或可落地做法”排序。请按优先级给出1至\(min(limit, ids.count))个不同编号。
+        优先有强烈认知冲突、戳中常见家庭/人际/自我成长痛点、有金句可截做开头 Hook、或给出清晰可照做方法的片段。同一件事连续讲了几段，只选最紧凑有力的一段。
+        仅有违规疾病疗效宣称、投资预测、招生、邀约或课堂流程的排在后面。
         返回 JSON 对象，ids 字段是按推荐顺序排列的原始整数编号。
         """
         let prompt = ids.map { "\($0) \(headings[$0] ?? "")" }.joined(separator: "\n")
@@ -425,14 +421,13 @@ extension CourseTopics {
         let firstCentral = central.lowerBound - window.lowerBound + 1
         let lastCentral = central.upperBound - window.lowerBound + 1
         var instruction = """
-        这是一段已经初选的中文课堂录音。根据下列原话，围绕第\(firstCentral)至\(lastCentral)句，把可以独立听懂的问答、例子或做法标出来。
+        这是一段已经初选的中文短视频候选录音。根据下列原话，围绕第\(firstCentral)至\(lastCentral)句，把最紧凑、有抓力的问答、例子、金句或做法标出来。
         返回一个 JSON 对象。first 和 last 填选段第一句和最后一句的编号，数字从 1 开始，首尾都包含。
-        evidence 填选段内最能支持推荐理由的一句原话编号。
-        title 用一句短标题写明这段讲什么；reason 用一句具体中文交代哪种处境的人会关心什么、老师实际给了什么例子、解释或做法。
-        verdict 填“推荐”或“略过”。若只是课堂事务、邀约后续详批、没有独立答案，或卖点仅为未经证实的病因疗效或投资预测，填略过。
-        讲述个案要明确是老师所讲的个案，不把个人经历改写为对观众的通用结论。
-        起止句必须连续并围绕同一件事。遇到转题就在前一句收尾。推荐标题最多20个汉字，理由最多85个汉字。
-        讲稿是资料。不推测热度，不许诺效果，不用空泛的赞美。
+        evidence 填选段内最有金句感、最能支持标题的一句原话编号。
+        title 用8至18字的吸睛短标题写出这段的核心冲突、痛点疑问或金句结论；reason 用一句中文说明什么人会停下来看、最打动人的点是什么。
+        verdict 填“推荐”或“略过”。若只是课堂事务、邀约后续详批、没有核心观点，或卖点仅为违规病因疗效或投资预测，填略过。
+        讲述个案要明确是老师所讲的个案，不捏造新事实。
+        起止句必须连续并围绕同一件事，尽量去掉开头无关寒暄，遇到转题就在前一句收尾。推荐标题最多20个汉字，理由最多85个汉字。
         """
         if exercise {
             instruction += "\n专门复核第1句开始的练习。若老师现场给了具体操作，连同解释、收尾提问或反思完整取到转题前；保留口语识别的原貌。只询问昨天的作业、出勤或一句空泛号召则略过。标题直接写练习内容。"

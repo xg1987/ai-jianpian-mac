@@ -256,12 +256,10 @@ enum ClassroomCut {
             if let heading { clean.clips.removeAll { $0.id == heading.id } }
             let previous = project.firstFrameCover
             let sameSelection = excerpt == nil || excerpt == base.courseSelection
-            let selectedWords = excerpt?.text.components(separatedBy: CharacterSet(charactersIn: "，。？！；,.;?!\n")).first { clause in
-                let words = clause.trimmingCharacters(in: .whitespacesAndNewlines)
-                return words.count >= 6 && !["你好", "大家好", "早上好"].contains(where: words.contains)
-            }
+            let selectedWords = fallbackHeadline(from: excerpt?.text)
+            let subtitleFallback = excerpt == nil ? (fallbackHeadline(from: blocks.prefix(6).map(\.text).joined(separator: "，")) ?? blocks.first?.text) : nil
             let candidates = [specifiedHeading(in: request), proposedTitle, heading?.text.string, sameSelection ? previous?.title : nil,
-                              excerpt?.topic, selectedWords, excerpt == nil ? blocks.first?.text : nil]
+                              excerpt?.topic, selectedWords, subtitleFallback]
             let title = candidates.compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }.first { !$0.isEmpty } ?? ""
             let reference = base.firstFrameCover?.titleStyle
             let style = reference?.fixedClassroomHeading == true ? reference! : CoverTitleStyle.classroomDefault
@@ -411,6 +409,22 @@ enum ClassroomCut {
             for i in saved.indices { saved[i].track.manual = shifted(saved[i].track.manual) }
             p.savedCaptionTracks = saved
         }
+    }
+
+    /// Pick a substantive, hook-worthy clause as a last-resort cover headline when no explicit title is supplied.
+    private static func fallbackHeadline(from text: String?) -> String? {
+        guard let text, !text.isEmpty else { return nil }
+        let fillers = ["你好", "大家好", "早上好", "晚上好", "各位同学", "各位朋友", "今天我们", "接下来", "下面我们", "那我们", "我们来看", "大家想一想"]
+        let hooks = ["？", "?", "！", "!", "为什么", "为何", "怎么", "千万", "不要", "真正", "关键", "其实", "不是", "而是"]
+        let clauses = text.components(separatedBy: CharacterSet(charactersIn: "，。；,.;\n"))
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { clause in
+                let stripped = clause.trimmingCharacters(in: .punctuationCharacters)
+                return stripped.count >= 6 && !fillers.contains(where: clause.contains)
+            }
+        return clauses.first { clause in (6...20).contains(clause.count) && hooks.contains(where: clause.contains) }
+            ?? clauses.first { (6...20).contains($0.count) }
+            ?? clauses.first
     }
 
     private static func specifiedHeading(in request: String) -> String? {
