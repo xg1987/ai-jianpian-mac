@@ -191,16 +191,18 @@ enum CompositionBuilder {
                                                   fillsCanvas: fills))
                     case .video:
                         guard let id = clip.assetID, let rt = media.runtimes[id], let src = rt.videoTrack else { continue }
-                        let lane = index % 2
-                        if compTracks[lane] == nil {
-                            compTracks[lane] = comp.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid)
-                            if let ct = compTracks[lane] { requiredTracks.append(ct.trackID) }
-                        }
                         // The stretch of media actually shown, including any a transition borrows.
                         var shown = clip
                         shown.start -= plan.leadIn
                         if !clip.isFreeze { shown.sourceStart = clip.sourceTime(at: shown.start) }
                         shown.duration += plan.leadIn + plan.tailOut
+                        let startAt = time(shown.start)
+                        // Keep cut-only sequences on a single composition track to avoid AVPlayer decoder stalls at cuts.
+                        let lane = cursors[0] <= startAt ? 0 : (cursors[1] <= startAt ? 1 : index % 2)
+                        if compTracks[lane] == nil {
+                            compTracks[lane] = comp.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid)
+                            if let ct = compTracks[lane] { requiredTracks.append(ct.trackID) }
+                        }
                         guard let ct = compTracks[lane], insert(shown, source: src, range: rt.videoRange, into: ct, cursor: &cursors[lane]) else { continue }
                         hash(shown, media: media, into: &hasher)
                         let asset = project.asset(id)
@@ -358,8 +360,9 @@ enum CompositionBuilder {
                             continue
                         }
                         let start = time(clip.start), end = time(clip.end)
-                        let fi = min(time(clip.fadeIn), end - start)
-                        let fo = min(time(clip.fadeOut), end - start - fi)
+                        let microFade = time(min(0.015, clip.duration * 0.2))
+                        let fi = min(clip.fadeIn > 0 ? time(clip.fadeIn) : microFade, end - start)
+                        let fo = min(clip.fadeOut > 0 ? time(clip.fadeOut) : microFade, end - start - fi)
                         if fi > .zero {
                             ramp(p, from: start, duration: fi, gain: gain, curve: clip.inCurve, rising: true)
                         }

@@ -414,7 +414,7 @@ final class PlaybackEngine {
         let host = CMClockGetTime(CMClockGetHostTimeClock())
         guard let heard = audio.timelineTime(atHost: host), let timebase = player.currentItem?.timebase else { return }
         let seen = CMSyncConvertTime(host, from: CMClockGetHostTimeClock(), to: timebase).seconds
-        if seen.isFinite, abs(heard - seen) > 0.04 { syncPicture() }
+        if seen.isFinite, abs(heard - seen) > 0.09 { syncPicture() }
     }
 
     /// Coalescing seek: only one seek is in flight, the latest request always wins. `fast` (scrubbing,

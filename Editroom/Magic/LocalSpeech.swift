@@ -126,7 +126,7 @@ enum LocalSpeech {
     }
 
     /// Talking closer than this runs together; a gap must be at least this long to be cut.
-    static let join = 0.45, keepBefore = 0.12, keepAfter = 0.2, shortest = 0.3
+    static let join = 0.75, keepBefore = 0.16, keepAfter = 0.24, shortest = 0.45
 
     /// Sample just the source range in the edit; transcript segments often include trailing silence.
     nonisolated static func quietRanges(url: URL, from start: Double, duration: Double) async -> [Range<Double>]? {
@@ -143,8 +143,8 @@ enum LocalSpeech {
                 if first == nil { first = i }
             } else if let begin = first {
                 let lo = Double(begin) / wave.peaksPerSecond, hi = min(duration, Double(i) / wave.peaksPerSecond)
-                if hi - lo >= 0.48 {
-                    let a = start + lo + 0.08, b = start + hi - 0.12
+                if hi - lo >= 0.75 {
+                    let a = start + lo + 0.14, b = start + hi - 0.18
                     if b > a { quiet.append(a..<b) }
                 }
                 first = nil

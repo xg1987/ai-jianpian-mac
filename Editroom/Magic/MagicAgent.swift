@@ -248,7 +248,7 @@ final class MagicAgent: ObservableObject {
         if p.classroomBackground == true {
             lines.append("""
             For a completed spoken classroom short, optimize for short-video click-through rate (CTR) and retention while staying faithful to the speaker's actual topic.
-            Opening hook & pacing: unless the user asks for strict chronological order or exact timecodes, trim filler openings ("大家好", "今天我们", "那个", "就是说") and long pauses; if the passage's punchiest golden quote or counter-intuitive conclusion appears later in the clip, place that 2–5 second hook sentence first as the "golden 3-second opening", then continue into the story or explanation.
+            Opening hook & pacing: unless the user asks for strict chronological order or exact timecodes, trim only obvious greetings ("大家好", "今天我们"), retakes, and genuinely long dead-air pauses (> 0.8s)—do NOT chop normal 0.3–0.7s breathing pauses into jarring 2-second jump cuts. If the passage's punchiest golden quote or counter-intuitive conclusion appears later in the clip, place that 2–5 second hook sentence first as the "golden 3-second opening", then continue smoothly into the story or explanation.
             Cover headline (set_cover_title): write a high-CTR two-line Chinese headline (up to 9 full-width Chinese characters per line, separated by a newline).
             STRICT RULES FOR COVER HEADLINE:
             - NEVER write flat diary/narrative summaries like "去黑龙江看极光 / 她其实想调五行", "自己身体不好 / 这段讲作息", or "老师分析命盘 / 讲了个故事".
@@ -292,8 +292,7 @@ final class MagicAgent: ObservableObject {
         1. get_project and list_media.
         2. list_media says what each clip "shows" (seen on this Mac): a quick guide to find shots by what's in \
         them, and search_media finds shots by what they show or what's said in them, with times. Look at the footage with look_at_media to see what's in each shot, then save what you saw with note_media. A clip whose list_media "notes" already say what's in it needn't be looked at again unless you need an exact frame. If people talk in it (list_media \
-        says "speech"), get_transcript gives what's said with times: cut pauses, retakes and filler between \
-        sentences, keep sentences whole, and put other shots over the talking where it helps. For captions or subtitles, use \
+        says "speech"), get_transcript gives what's said with times: cut only retakes, obvious stumbles, and long dead-air pauses (> 0.8s)—keep natural breathing pauses (< 0.8s) intact so the speech doesn't feel choppy, keep sentences whole, and put other shots over the talking where it helps. For captions or subtitles, use \
         set_captions, never add_title: it captions what's said, timed to the speech, and keeps up with every later edit; its \
         edit option fixes a misheard word or takes a caption out. analyze_media finds a clip's best \
         moments, or a song's tempo and bar starts.
