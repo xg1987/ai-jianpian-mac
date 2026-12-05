@@ -16,7 +16,7 @@ struct CourseReviewSentence {
 
 /// Only the editorial copy comes from the model. Sentence indices resolve against the source transcript.
 struct CourseRecommendation: Codable, Equatable, Identifiable {
-    static let revision = 6
+    static let revision = 7
     let paragraph: Int
     let first: Int
     let last: Int
@@ -77,7 +77,7 @@ extension CourseTopics {
                    progress: (CourseAnalysisProgress, [CourseRecommendation]) throws -> Void) async throws -> [CourseRecommendation] {
         guard let first = sentences.first, let last = sentences.last else { return [] }
         let duration = max(0, last.end - first.start)
-        let target = max(duration >= 5400 ? 20 : 1, Int(ceil(duration / 360)))
+        let target = min(22, max(duration >= 5400 ? 15 : 1, Int(ceil(duration / 600))))
         let paragraphs = Dictionary(grouping: sentences.indices, by: { sentences[$0].paragraph })
         let available = titles.indices.filter { paragraphs[$0] != nil }
         var batches: [[Int]] = [], batch: [Int] = [], characters = 0
@@ -161,9 +161,10 @@ extension CourseTopics {
             return !result.contains { ($0.first...$0.last).overlaps(first...last) }
         }
         let toReview = Set(remaining)
+        let fillFloor = min(12, target)
         var reviewed = 0
-        for depth in 0..<maxDepth where result.count < target {
-            for block in batches where depth < block.count && result.count < target {
+        for depth in 0..<maxDepth where result.count < fillFloor {
+            for block in batches where depth < block.count && result.count < fillFloor {
                 let paragraph = block[depth]
                 guard toReview.contains(paragraph), let ids = paragraphs[paragraph], let first = ids.first, let last = ids.last else { continue }
                 try progress(.init("正在复核其余段落", reviewed, of: remaining.count, unit: "段"), result)
@@ -188,7 +189,8 @@ extension CourseTopics {
             ($0.first, $0.title + "｜" + $0.reason + "｜" + String($0.originalText(at: $0.evidence ?? $0.last, in: sentences).prefix(48)))
         })
         let eligible = result.filter { !$0.isSourceAlternative }.map(\.first)
-        let lead = (try? await prioritize(eligible, summaries: summaries, with: provider, progress: progress)) ?? []
+        let finalistsLimit = min(12, eligible.count)
+        let lead = (try? await prioritize(eligible, summaries: summaries, limit: finalistsLimit, with: provider, progress: progress)) ?? []
         let order = Dictionary(uniqueKeysWithValues: lead.enumerated().map { ($0.element, $0.offset) })
         for i in result.indices { result[i].priority = order[result[i].first] != nil }
         return CourseRecommendation.editorialOrder(result.sorted {
@@ -197,7 +199,7 @@ extension CourseTopics {
         })
     }
 
-    private func prioritize(_ ids: [Int], summaries: [Int: String], with provider: Provider,
+    private func prioritize(_ ids: [Int], summaries: [Int: String], limit: Int = 12, with provider: Provider,
                             progress: (CourseAnalysisProgress) throws -> Void) async throws -> [Int] {
         var finalists = ids
         var round = 1
@@ -206,15 +208,15 @@ extension CourseTopics {
             for start in stride(from: 0, to: finalists.count, by: 18) {
                 try progress(.init("正在给选题排序（第\(round)轮）", start, of: finalists.count, unit: "条"))
                 let group = Array(finalists[start..<min(start + 18, finalists.count)])
-                if group.count <= 5 { reduced += group }
-                else { reduced += try await rank(group, headings: summaries, limit: 5, with: provider) }
+                if group.count <= 6 { reduced += group }
+                else { reduced += try await rank(group, headings: summaries, limit: 6, with: provider) }
             }
             finalists = reduced
             round += 1
         }
         if finalists.count <= 1 { return finalists }
         try progress(.init("正在确定优先推荐", 0, of: finalists.count, unit: "条"))
-        return try await rank(finalists, headings: summaries, limit: 5, with: provider)
+        return try await rank(finalists, headings: summaries, limit: min(limit, finalists.count), with: provider)
     }
 
     private static func sameTopic(_ a: String, _ b: String) -> Bool {
@@ -229,6 +231,14 @@ extension CourseTopics {
     private struct Proposal: Decodable {
         let first, last, evidence: Int
         let title, reason, verdict: String
+    }
+
+    private static func isClassroomHousekeeping(_ text: String) -> Bool {
+        let cues = ["加个分", "加分", "麦送一下", "送一下麦", "有没有做", "谁画了", "第一天的作业", "来这边", "那边有", "几组", "鼓掌", "签到"]
+        let hits = cues.filter { text.contains($0) }.count
+        if hits >= 2 { return true }
+        let head = String(text.prefix(40))
+        return ["作业有没有做", "麦送一下", "加个分", "加分啊", "谁画了"].contains(where: head.contains)
     }
 
     private static func introducesExercise(_ text: String) -> Bool {
@@ -322,20 +332,13 @@ extension CourseTopics {
             let reason = check.reason.trimmingCharacters(in: .whitespacesAndNewlines)
             let source = clip.indices.map(original).joined(separator: "\n")
             if (3...32).contains(title.count), (9...165).contains(reason.count),
+               !Self.isClassroomHousekeeping(source),
                let quote = try await supportingQuote(title: title, reason: reason, source: source, with: provider),
                let proof = clip.indices.first(where: { original($0).contains(quote) }) {
                 return CourseRecommendation(paragraph: pick.paragraph, first: pick.first, last: end, title: title,
                                             reason: reason, evidence: proof, lastPrefix: endPrefix)
             }
-            // A complete cut with an unsupported rewrite can still be described by its own words.
-            let proof = pick.evidence ?? pick.last
-            let phrases = original(proof).components(separatedBy: .punctuationCharacters)
-                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            let phrase = phrases.first { (8...32).contains($0.count) } ?? original(proof)
-            let literal = phrase.count > 48 ? String(phrase.prefix(47)) + "…" : phrase
-            return CourseRecommendation(paragraph: pick.paragraph, first: pick.first, last: end, title: literal,
-                                        reason: CourseRecommendation.sourceNote(literal), evidence: proof,
-                                        lastPrefix: endPrefix, sourceOnly: true)
+            return nil
         }
     }
 
@@ -368,7 +371,10 @@ extension CourseTopics {
         返回 JSON 对象 picks，内容是选题数组；每项有 first、last、evidence（首句、末句、最有传播力或最能支持标题的那一句的编号）。
         title 写8至18字的短视频爆款标题：必须把个案背后的“大众痛点/反常识冲突/悬念”提炼出来。严禁写成流水账或平铺直叙（例如禁止写“去黑龙江看极光她想调五行”“自己身体不好讲作息”，而要写成“身弱怕火太旺？去极寒之地补水绝了！”“总觉得累？可能是气血耗在这！”），有悬念和点击欲，但不能脱离原话捏造事实或作医疗/投资绝对承诺。
         reason 用一句话说明什么人会刷到就停、为什么能引发共鸣或转发，以及片中的核心看点是什么。evidence 必须在该片段内，选一句最炸裂或最贴切标题的原话。
-        verdict 为推荐或略过。如果这一节只有签到、招募、无效寒暄、没有核心观点，或者卖点仅靠违规疾病疗效或投资预测，填一项略过。
+        verdict 为推荐或略过。以下内容必须填略过：
+        1. 查作业、课堂加分、传递麦克风、点名分组、签到或暖场闲聊；
+        2. 学员泛泛而谈的个人感受（没有老师犀利点评或反常识提炼）；
+        3. 只有“要珍惜时间/要努力”等空泛鸡汤废话，或卖点仅靠违规疾病疗效/投资预测。
         个案明确是老师的讲述，只基于原话提炼，不凭空补充事实。
         """
         let prompt = ids.enumerated().map { i, id in
@@ -389,7 +395,8 @@ extension CourseTopics {
               p.first <= p.evidence, p.evidence <= p.last else { return nil }
         let first = ids[p.first - 1], last = ids[p.last - 1], evidence = ids[p.evidence - 1]
         let duration = sentences[last].end - sentences[first].start
-        guard (6...125).contains(duration), sentences[first...last].map(\.text).joined().count >= 22 else { return nil }
+        let joined = sentences[first...last].map(\.text).joined()
+        guard (6...125).contains(duration), joined.count >= 22, !Self.isClassroomHousekeeping(joined) else { return nil }
         let title = p.title.trimmingCharacters(in: .whitespacesAndNewlines), reason = p.reason.trimmingCharacters(in: .whitespacesAndNewlines)
         guard (2...45).contains(title.count), (9...165).contains(reason.count) else { return nil }
         return CourseRecommendation(paragraph: sentences[first].paragraph, first: first, last: last, title: title, reason: reason, evidence: evidence)
@@ -397,10 +404,13 @@ extension CourseTopics {
 
     private func rank(_ ids: [Int], headings: [Int: String], limit: Int, with provider: Provider) async throws -> [Int] {
         let instruction = """
-        你从流量和完播率角度，为中文短视频挑出最值得优先剪的片段。以下已经核对了原话，包括编号、主题、推荐理由和来源句。
-        按“前3秒是否抓人、大众共鸣度、反常识或情绪价值、是否有金句或可落地做法”排序。请按优先级给出1至\(min(limit, ids.count))个不同编号。
-        优先有强烈认知冲突、戳中常见家庭/人际/自我成长痛点、有金句可截做开头 Hook、或给出清晰可照做方法的片段。同一件事连续讲了几段，只选最紧凑有力的一段。
-        仅有违规疾病疗效宣称、投资预测、招生、邀约或课堂流程的排在后面。
+        你是一位擅长做高流量知识口播的短视频总编，正在按“爆款短视频 5 要素”挑选最值得优先剪的片段：
+        1. 黄金前 3 秒钩子：开头第一句就能抓住陌生观众（反常识、强冲突、扎心痛点提问），无需背景铺垫；
+        2. 大众强共鸣：涉及婚恋夫妻、亲子家庭、情绪内耗、事业财富焦虑等泛人群痛点；
+        3. 认知反转/金句密度：有“原来不是A而是B”的颠覆观点或金句结论；
+        4. 高获得感：有清晰做法、判断标准或国学/命理深度拆解；
+        5. 内容纯净：主讲人高浓度输出，无查作业、加分、传麦等课堂杂音。
+        请按爆款潜力从高到低给出 1 至 \(min(limit, ids.count)) 个不同编号。同一件事连续讲了几段，只选最炸裂完整的一段；泛泛鸡汤、课堂事务、学员流水账或违规宣称排到最后。
         返回 JSON 对象，ids 字段是按推荐顺序排列的原始整数编号。
         """
         let prompt = ids.map { "\($0) \(headings[$0] ?? "")" }.joined(separator: "\n")
