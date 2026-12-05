@@ -110,6 +110,7 @@ private struct GeneralSettings: View {
     @AppStorage(MediaLayout.key) private var mediaLayout = MediaLayout.thumbnails
     @AppStorage(EditorModel.autosaveKey) private var autosave = true
     @AppStorage(FCPXMLExporter.enabledKey) private var fcpxmlExport = false
+    @AppStorage(CourseTopics.cloudEnabledKey) private var useCloudTopics = false
     @State private var cacheBytes: Int64 = CacheMaintenance.cacheSizeBytes()
 
     var body: some View {
@@ -149,6 +150,14 @@ private struct GeneralSettings: View {
             }
             SettingsSection("Transcription") {
                 SpeechLanguageRow()
+                Divider().overlay(Theme.stroke)
+                SettingsRow("整课讲稿云端精选", detail: "开启后优先使用已配置 API 密钥的云端大模型筛选爆款选题，否则默认使用本机模型（不弹出钥匙串请求）。") {
+                    Toggle("", isOn: $useCloudTopics)
+                        .toggleStyle(.switch)
+                        .labelsHidden()
+                        .controlSize(.small)
+                        .tint(Theme.accent)
+                }
             }
             SettingsSection("Export") {
                 SettingsRow("FCPXML timeline", detail: "Adds FCPXML (.fcpxml) to the Export format list for Final Cut Pro and DaVinci Resolve.") {

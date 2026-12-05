@@ -91,6 +91,8 @@ with tempfile.TemporaryDirectory(dir=folder) as work:
     if version == "0.1.36":
         ET.SubElement(item, "description").text = "智能剪辑沿用课堂人物调色、固定封面和已保存的字幕字体，自动铺配乐与提示音。片头保留发音前的自然间隙，播放器会预读原声再起播。"
 
+    if version == "1.4.24":
+        ET.SubElement(item, "description").text = "修复打开工程或讲稿时自动弹出系统钥匙串密码框的问题：整课讲稿默认使用本机模型不后台读取钥匙串（可在设置中手动开启云端精选），并为已解锁的密钥增加会话内存缓存避免重复询问。"
     if version == "1.4.23":
         ET.SubElement(item, "description").text = "修复深度复审发现的 3 个隐患：为 Gemini CLI 传入独立临时草稿会话（?draft=）避免操作偏差，云端讲稿选段失败时自动无缝回退至本机模型（并修正提示文案与千问推理截断），以及兼容 Gemini/Grok 无参工具调用空参数。"
     if version == "1.4.22":

@@ -58,6 +58,7 @@ struct CourseAnalysisProgress: Equatable, CustomStringConvertible {
 /// Topic labels are derived from the reading copy only. A finished batch is saved immediately.
 @MainActor
 final class CourseTopics: ObservableObject {
+    static let cloudEnabledKey = "courseTopics.useCloud"
     static let shared = CourseTopics()
     @Published private(set) var titles: [URL: [String]] = [:]
     @Published private(set) var recommendations: [URL: [CourseRecommendation]] = [:]
@@ -70,6 +71,7 @@ final class CourseTopics: ObservableObject {
     private let cacheDirectory: URL
     private let preferApple: Bool
     private let session: URLSession
+    private var cloudAccessBlocked = false
 
     init(runtime: CourseTopicRuntime? = nil,
          cacheDirectory: URL = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("AIJianpianMac/CourseTopics"),
@@ -233,14 +235,20 @@ final class CourseTopics: ObservableObject {
     }
 
     private func onlineProvider() -> Provider? {
+        guard UserDefaults.standard.bool(forKey: Self.cloudEnabledKey), !cloudAccessBlocked else { return nil }
         let preferred = MagicAgent.shared.tab.kind.flatMap { MagicAgent.shared.onlineEditor(for: $0) }
         let ordered = ([preferred].compactMap { $0 } + OnlineEditor.allCases)
         for editor in ordered {
             let modelID = editor.modelID.trimmingCharacters(in: .whitespacesAndNewlines)
             guard editor.hasKey, !modelID.isEmpty,
-                  let key = try? editor.key(),
                   let url = try? editor.endpoint(for: editor.savedBase) else { continue }
-            return .online(editor, modelID, url, key)
+            do {
+                let key = try editor.key()
+                return .online(editor, modelID, url, key)
+            } catch {
+                cloudAccessBlocked = true
+                return nil
+            }
         }
         return nil
     }

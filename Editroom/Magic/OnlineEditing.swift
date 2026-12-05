@@ -67,13 +67,25 @@ enum OnlineEditor: String, CaseIterable, Identifiable {
 
     var hasKey: Bool { SecItemCopyMatching(credential as CFDictionary, nil) == errSecSuccess }
 
+    private static let cacheLock = NSLock()
+    private static var keyCache: [String: String] = [:]
+
     func key() throws -> String {
+        Self.cacheLock.lock()
+        if let cached = Self.keyCache[rawValue], !cached.isEmpty {
+            Self.cacheLock.unlock()
+            return cached
+        }
+        Self.cacheLock.unlock()
         var query = credential
         query[kSecReturnData as String] = true
         var result: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &result)
         guard status == errSecSuccess, let data = result as? Data, let value = String(data: data, encoding: .utf8), !value.isEmpty
         else { throw OnlineEditError("无法读取密钥，请在助手配置中检查钥匙串授权或重新填写。") }
+        Self.cacheLock.lock()
+        Self.keyCache[rawValue] = value
+        Self.cacheLock.unlock()
         return value
     }
 
@@ -95,12 +107,18 @@ enum OnlineEditor: String, CaseIterable, Identifiable {
                 status = SecItemAdd(item as CFDictionary, nil)
             }
             guard status == errSecSuccess else { throw OnlineEditError("保存密钥失败，请检查本机钥匙串（\(status)）。") }
+            Self.cacheLock.lock()
+            Self.keyCache[rawValue] = value
+            Self.cacheLock.unlock()
         }
         UserDefaults.standard.set(model, forKey: "onlineEditor.model." + rawValue)
         UserDefaults.standard.set(base, forKey: "onlineEditor.base." + rawValue)
     }
 
     func disconnect() throws {
+        Self.cacheLock.lock()
+        Self.keyCache.removeValue(forKey: rawValue)
+        Self.cacheLock.unlock()
         let status = SecItemDelete(credential as CFDictionary)
         guard status == errSecSuccess || status == errSecItemNotFound else { throw OnlineEditError("移除密钥失败（\(status)）。") }
     }
