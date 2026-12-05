@@ -71,6 +71,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Symbols to the Edit menu. None of them help with editing video, so they come out once the menus
         // exist, and again whenever they're put back (SwiftUI rebuilds menus as commands change).
         DispatchQueue.main.async { MenuCleanup.removeExtras() }
+        DispatchQueue.global(qos: .utility).async { CacheMaintenance.pruneOldUpdateArchives() }
         if CommandLine.arguments.contains("--dump-menu") {
             DispatchQueue.main.asyncAfter(deadline: .now() + 4) {
                 for top in NSApp.mainMenu?.items ?? [] {

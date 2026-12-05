@@ -427,7 +427,8 @@ enum CompositionBuilder {
             mix?.inputParameters = mixParams
         }
 
-        return BuiltTimeline(composition: comp.copy() as! AVComposition, videoComposition: vc, scrubInstruction: fullInstruction,
+        let immutableComp = (comp.copy() as? AVComposition) ?? comp
+        return BuiltTimeline(composition: immutableComp, videoComposition: vc, scrubInstruction: fullInstruction,
                              audioMix: mix, duration: total, signature: hasher.finalize(), hasAudio: !mixParams.isEmpty, audioTracks: audioTracks)
     }
 

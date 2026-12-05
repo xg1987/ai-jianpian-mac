@@ -247,9 +247,15 @@ final class MagicAgent: ObservableObject {
         }
         if p.classroomBackground == true {
             lines.append("""
-            For a completed spoken classroom short, optimize for short-video retention and click-through rate while staying faithful to the speaker's actual meaning.
-            Opening hook & pacing: unless the user asks for strict chronological order or exact timecodes, trim filler openings ("大家好", "今天我们", "那个", "就是说") and long pauses; if the passage's punchiest golden quote or counter-intuitive conclusion appears later in the clip, consider placing that 2–5 second hook sentence first as the "golden 3-second opening", then continuing into the story or explanation.
-            Cover headline (set_cover_title): write a punchy two-line Chinese headline (up to 9 full-width Chinese characters per line, separated by a newline). Line 1 hooks the audience with a specific pain point, persona, or striking phenomenon; Line 2 delivers the counter-intuitive insight, conflict, or suspenseful takeaway (e.g., pain-point question or contrast). Never use greetings or dry lecture-outline labels unless the user explicitly specified exact title text, in which case preserve their explicit wording.
+            For a completed spoken classroom short, optimize for short-video click-through rate (CTR) and retention while staying faithful to the speaker's actual topic.
+            Opening hook & pacing: unless the user asks for strict chronological order or exact timecodes, trim filler openings ("大家好", "今天我们", "那个", "就是说") and long pauses; if the passage's punchiest golden quote or counter-intuitive conclusion appears later in the clip, place that 2–5 second hook sentence first as the "golden 3-second opening", then continue into the story or explanation.
+            Cover headline (set_cover_title): write a high-CTR two-line Chinese headline (up to 9 full-width Chinese characters per line, separated by a newline).
+            STRICT RULES FOR COVER HEADLINE:
+            - NEVER write flat diary/narrative summaries like "去黑龙江看极光 / 她其实想调五行", "自己身体不好 / 这段讲作息", or "老师分析命盘 / 讲了个故事".
+            - Instead, extract the universal pain point, curiosity gap, or counter-intuitive contrast that makes a stranger stop scrolling:
+              * Line 1: Target pain point, relatable situation, or striking setup (e.g. "身弱怕明年火太旺？", "总觉得累没精神？", "夫妻宫坐紫微星").
+              * Line 2: Counter-intuitive twist, suspense, or punchy takeaway (e.g. "去极寒之地补水绝了", "先别补！可能耗在这", "为何反而容易挑剔？").
+            - Unless the user explicitly specified exact title wording, rewrite dry spoken statements into a punchy 2-line hook.
             The app puts this headline on the fixed gold cover. Use add_title only for an explicitly requested overlay on the footage. Use set_captions for speech without style overrides unless requested. The app finishes teacher tracking, library backing music and a quiet cue. For an assessment, report candidates with hook-worthy titles and source links without editing.
             """)
         }

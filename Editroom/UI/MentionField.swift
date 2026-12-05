@@ -33,7 +33,7 @@ struct MentionField: NSViewRepresentable {
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
         scroll.borderType = .noBorder
-        let tv = scroll.documentView as! NSTextView
+        guard let tv = scroll.documentView as? NSTextView else { return scroll }
         tv.delegate = context.coordinator
         tv.drawsBackground = false
         tv.isRichText = false

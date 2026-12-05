@@ -16,6 +16,7 @@ struct Transcript: Codable, Hashable {
 
     var words: [Word]
     var language: String
+    var vocabularyTag: String?
 
     var isEmpty: Bool { words.isEmpty }
     var text: String { words.map(\.text).joined(separator: " ") }
@@ -213,9 +214,22 @@ final class Transcripts: ObservableObject {
 
     nonisolated static let defaultChineseVocabulary: [String] = [
         "一宸", "代一宸", "一宸老师", "国学", "传统文化", "易经", "周易", "八卦", "五行", "阴阳",
-        "太极", "八字", "命理", "紫微斗数", "风水", "道德经", "心经", "论语", "因果", "福报",
-        "业力", "磁场", "能量", "开悟", "修心", "内耗", "原生家庭", "情绪价值", "觉察", "第几组", "每堂课"
+        "太极", "八字", "命理", "紫微斗数", "紫微", "天同", "天机", "太阳", "武曲", "廉贞",
+        "天府", "太阴", "贪狼", "巨门", "天相", "天梁", "七杀", "破军", "夫妻宫", "子女宫",
+        "命宫", "财帛宫", "官禄宫", "身弱", "身强", "庚金", "甲木", "燥火", "地脉", "导引",
+        "风水", "道德经", "心经", "论语", "因果", "福报", "业力", "磁场", "能量", "开悟",
+        "修心", "内耗", "原生家庭", "情绪价值", "觉察", "第几组", "每堂课"
     ]
+
+    nonisolated static func vocabularyDigest(_ custom: [String], locale: Locale) -> String {
+        let joined = mergedVocabulary(custom, locale: locale).joined(separator: "\n")
+        var hash: UInt64 = 14695981039346656037
+        for byte in joined.utf8 {
+            hash ^= UInt64(byte)
+            hash &*= 1099511628211
+        }
+        return String(hash, radix: 16)
+    }
 
     private nonisolated static func mergedVocabulary(_ custom: [String], locale: Locale) -> [String] {
         guard locale.language.languageCode?.identifier == "zh" else { return custom }
@@ -230,14 +244,19 @@ final class Transcripts: ObservableObject {
     nonisolated static func read(_ url: URL, locale: Locale, vocabulary: [String] = [],
                                  report: (@Sendable (TranscriptionStep) -> Void)? = nil) async throws -> Transcript? {
         let words = mergedVocabulary(vocabulary, locale: locale)
+        let tag = vocabularyDigest(vocabulary, locale: locale)
+        var transcript: Transcript?
         #if canImport(Speech)
         if #available(macOS 26, *), !testingLegacyReader, let supported = await SpeechTranscriber.supportedLocale(equivalentTo: locale) {
-            return try await SpeechReader.read(url, locale: supported, vocabulary: words, report: report)
+            transcript = try await SpeechReader.read(url, locale: supported, vocabulary: words, report: report)
+        } else {
+            transcript = try await LegacyCourseSpeech.read(url, locale: locale, vocabulary: words, report: report)
         }
-        return try await LegacyCourseSpeech.read(url, locale: locale, vocabulary: words, report: report)
         #else
-        return nil
+        transcript = nil
         #endif
+        transcript?.vocabularyTag = tag
+        return transcript
     }
 
     func transcript(for url: URL) -> Transcript? { made[url.path] ?? load(url) }
@@ -362,6 +381,12 @@ final class Transcripts: ObservableObject {
         if !t.language.isEmpty, let now = currentLanguage, t.language != now { return nil }
         made[url.path] = t
         return t
+    }
+
+    func cache(_ transcript: Transcript, for url: URL) {
+        made[url.path] = transcript
+        states[url.path] = .ready
+        save(transcript, for: url)
     }
 
     private func save(_ t: Transcript, for url: URL) {

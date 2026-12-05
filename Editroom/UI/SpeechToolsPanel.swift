@@ -14,6 +14,8 @@ struct SpeechToolsPanel: View {
     @State private var removePauses = false
     @State private var expandedLanguage: String?
     @State private var refine = true
+    @State private var forceReread = false
+    @State private var aiProofread = false
     @State private var replace = false
     @State private var editingWords = false
     @State private var draft = ""
@@ -52,6 +54,8 @@ struct SpeechToolsPanel: View {
                     Divider()
                     Toggle("智能去水词", isOn: $clean)
                     Toggle("字幕纠错与断句", isOn: $refine)
+                    Toggle("AI 语义精修错别字", isOn: $aiProofread)
+                    Toggle("重新识别原声（忽略缓存）", isOn: $forceReread)
                     Toggle("自动剪停顿", isOn: $removePauses)
                     if targets.isEmpty { Text("请先将有声音的视频或音频加入时间线").foregroundStyle(Theme.textDim) }
                 }.padding(14).frame(maxWidth: .infinity, alignment: .leading)
@@ -149,10 +153,13 @@ struct SpeechToolsPanel: View {
                 guard let supported = await Transcripts.supportedLocale(locale) else {
                     throw PanelError("本机不支持所选识别语言，请选择其他源语言。")
                 }
-                if words.isEmpty, let cached = model.media.transcript(id), Locale(identifier: cached.language) == supported {
+                let expectedTag = Transcripts.vocabularyDigest(words, locale: supported)
+                if !forceReread, words.isEmpty, let cached = model.media.transcript(id),
+                   Locale(identifier: cached.language) == supported, cached.vocabularyTag == expectedTag {
                     scripts[id] = cached
                 } else if let result = try await Transcripts.read(url, locale: supported, vocabulary: words) {
                     scripts[id] = result
+                    Transcripts.shared.cache(result, for: url)
                 } else { throw PanelError("无法读取原声，请检查素材后重试。") }
             }
             var next = base
@@ -189,8 +196,16 @@ struct SpeechToolsPanel: View {
                 cutResult = outcome.said
                 if let plan = outcome.plan { for task in plan.tasks { task.edit.apply(&next, 1) } }
             }
-            let blocks = CaptionLayout.blocks(next) { model.media.transcript($0.id) }.filter { ids.contains($0.assetID) }
+            var blocks = CaptionLayout.blocks(next) { model.media.transcript($0.id) }.filter { ids.contains($0.assetID) }
             guard !blocks.isEmpty else { throw PanelError("这段原声没有识别出字幕，请核对源语言和声音。") }
+            if aiProofread {
+                message = "正在 AI 精修错别字…"
+                let fixes = await CaptionProofreader.proofread(blocks: blocks)
+                for (block, fixed) in fixes { next.setCaptionText(block, to: fixed) }
+                if !fixes.isEmpty {
+                    blocks = CaptionLayout.blocks(next) { model.media.transcript($0.id) }.filter { ids.contains($0.assetID) }
+                }
+            }
             var translated = next.captions?.translations ?? [:]
             for id in ids {
                 translated[id] = nil

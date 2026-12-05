@@ -414,7 +414,7 @@ enum ClassroomCut {
     /// Pick a substantive, hook-worthy clause as a last-resort cover headline when no explicit title is supplied.
     private static func fallbackHeadline(from text: String?) -> String? {
         guard let text, !text.isEmpty else { return nil }
-        let fillers = ["你好", "大家好", "早上好", "晚上好", "各位同学", "各位朋友", "今天我们", "接下来", "下面我们", "那我们", "我们来看", "大家想一想"]
+        let fillers = ["你好", "大家好", "早上好", "晚上好", "各位同学", "各位朋友", "今天我们", "接下来", "下面我们", "那我们", "我们来看", "大家想一想", "她其实", "他其实", "我也是", "我可能", "我觉得"]
         let hooks = ["？", "?", "！", "!", "为什么", "为何", "怎么", "千万", "不要", "真正", "关键", "其实", "不是", "而是"]
         let clauses = text.components(separatedBy: CharacterSet(charactersIn: "，。；,.;\n"))
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }

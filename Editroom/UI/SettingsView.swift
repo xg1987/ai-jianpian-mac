@@ -110,6 +110,7 @@ private struct GeneralSettings: View {
     @AppStorage(MediaLayout.key) private var mediaLayout = MediaLayout.thumbnails
     @AppStorage(EditorModel.autosaveKey) private var autosave = true
     @AppStorage(FCPXMLExporter.enabledKey) private var fcpxmlExport = false
+    @State private var cacheBytes: Int64 = CacheMaintenance.cacheSizeBytes()
 
     var body: some View {
         ScrollView {
@@ -156,6 +157,15 @@ private struct GeneralSettings: View {
                         .labelsHidden()
                         .controlSize(.small)
                         .tint(Theme.accent)
+                }
+            }
+            SettingsSection("缓存管理") {
+                SettingsRow("本地临时缓存", detail: "包含转写文本、音频波形、倒放片段和旧版安装包（\(ByteCountFormatter.string(fromByteCount: cacheBytes, countStyle: .file))）。") {
+                    Button("清理缓存") {
+                        CacheMaintenance.clearCaches()
+                        cacheBytes = CacheMaintenance.cacheSizeBytes()
+                    }
+                    .controlSize(.small)
                 }
             }
         }
