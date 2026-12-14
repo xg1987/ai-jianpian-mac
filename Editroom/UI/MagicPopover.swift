@@ -83,10 +83,11 @@ struct MagicRequestForm: View {
                 }
             } else if !ai.installed(kind) {
                 if kind == .gemini {
-                    Centered(logo: AppLogo(kind: kind, size: 36), title: "安装 Gemini CLI",
-                             text: "免 Key 登录需先安装官方 Gemini CLI 并登录 Google 账号。在终端运行：\nnpm install -g @google/gemini-cli && gemini") {
+                    Centered(logo: AppLogo(kind: kind, size: 36), title: "安装 Gemini CLI（或切用 API Key）",
+                             text: "注：Google 官方已停用个人账号免 Key 直连 Gemini CLI，个人用户建议直接改用右侧「API Key」模式；企业账号可先安装：\nnpm install -g @google/gemini-cli && gemini") {
                         HStack(spacing: 8) {
-                            PillButton(title: "复制安装命令", prominent: true) {
+                            PillButton(title: "改用 API Key 模式", prominent: true) { ai.geminiConnection = .apiKey }
+                            PillButton(title: "复制安装命令", prominent: false) {
                                 NSPasteboard.general.clearContents()
                                 NSPasteboard.general.setString("npm install -g @google/gemini-cli && gemini", forType: .string)
                             }
@@ -115,16 +116,23 @@ struct MagicRequestForm: View {
                 }
             } else if !ai.connected(kind) {
                 if kind == .gemini {
-                    Centered(logo: AppLogo(kind: kind, size: 36), title: "连接 Gemini",
-                             text: "使用你的 Google 账号（通过 Gemini CLI）免 API Key 剪辑视频。") {
+                    Centered(logo: AppLogo(kind: kind, size: 36), title: "连接 Gemini CLI",
+                             text: connections.geminiSignedIn
+                                ? "已检测到登录凭证，点击连接即可剪辑。"
+                                : "尚未检测到有效登录凭证（个人 Google 账号已被官方限制免 Key CLI，个人用户建议直接改用 API Key）。") {
                         VStack(spacing: 7) {
-                            PillButton(title: "连接 Gemini", prominent: true) {
-                                if !server.enabled { server.enabled = true }
-                                try? connections.connectGemini()
-                                connections.refresh()
-                                if ai.connected(.gemini) { justConnected = .gemini }
+                            HStack(spacing: 8) {
+                                PillButton(title: "连接 Gemini CLI", prominent: connections.geminiSignedIn) {
+                                    if !server.enabled { server.enabled = true }
+                                    try? connections.connectGemini()
+                                    connections.refresh()
+                                    if ai.connected(.gemini) { justConnected = .gemini }
+                                }
+                                if !connections.geminiSignedIn {
+                                    PillButton(title: "改用 API Key 模式", prominent: true) { ai.geminiConnection = .apiKey }
+                                }
                             }
-                            Text("无需接口密钥").font(EditorTypeface.ui(size: 10.5)).foregroundStyle(Theme.textFaint)
+                            Text(connections.geminiSignedIn ? "无需接口密钥" : "推荐使用 Google AI Studio 免费 API Key").font(EditorTypeface.ui(size: 10.5)).foregroundStyle(Theme.textFaint)
                         }
                     }
                 } else {

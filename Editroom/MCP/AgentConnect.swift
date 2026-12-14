@@ -463,8 +463,19 @@ final class AgentConnect: ObservableObject {
 
     var geminiSignedIn: Bool {
         let fm = FileManager.default
+        if let envKey = ProcessInfo.processInfo.environment["GEMINI_API_KEY"],
+           !envKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return true
+        }
+        let accountsFile = geminiHome.appendingPathComponent("google_accounts.json")
+        if let data = try? Data(contentsOf: accountsFile),
+           let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            if let active = json["active"] as? String, !active.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return true
+            }
+            return false
+        }
         return fm.fileExists(atPath: geminiHome.appendingPathComponent("oauth_creds.json").path)
-            || fm.fileExists(atPath: geminiHome.appendingPathComponent("google_accounts.json").path)
     }
 
     var geminiMcpConnected: Bool {

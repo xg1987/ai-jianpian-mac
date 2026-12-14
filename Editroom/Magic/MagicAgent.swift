@@ -39,7 +39,7 @@ final class MagicAgent: ObservableObject {
     }
 
     @Published var geminiConnection = GeminiConnection(rawValue: UserDefaults.standard.string(forKey: "magicGeminiConnection") ?? "")
-        ?? (OnlineEditor.gemini.hasKey ? .apiKey : .cli) {
+        ?? (AgentConnect.shared.geminiSignedIn ? .cli : .apiKey) {
         didSet { UserDefaults.standard.set(geminiConnection.rawValue, forKey: "magicGeminiConnection") }
     }
 
@@ -621,7 +621,8 @@ final class MagicAgent: ObservableObject {
     private func signIn(_ kind: Kind, _ cli: URL) async -> Bool {
         if await signedIn(kind, cli) { return true }
         if kind == .gemini {
-            alert("请先登录 Gemini", "请在终端运行一次 `gemini` 并选择 Login with Google 完成授权，然后回来继续剪辑。")
+            let msg = "未检测到有效的 Gemini CLI 登录账号。\nGoogle 官方已停用个人账号通过 Gemini CLI 免密钥调用，建议点击上方切换为「API Key」模式（可在 Google AI Studio 免费生成密钥）；企业账号请在终端完成授权并配置 GOOGLE_CLOUD_PROJECT。"
+            model?.magicNote = Note(agent: kind, text: msg, changed: false)
             return false
         }
         let ask = EditroomAlert()
@@ -679,6 +680,7 @@ final class MagicAgent: ObservableObject {
         var env = ProcessInfo.processInfo.environment
         env["PATH"] = "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin:" + (env["PATH"] ?? "")
         env["TERM"] = "xterm-256color"
+        env["COLORTERM"] = "truecolor"
         env["NO_COLOR"] = "1"
         return env
     }
@@ -731,7 +733,7 @@ final class MagicAgent: ObservableObject {
             if let data = try? JSONSerialization.data(withJSONObject: mcpConfig, options: [.prettyPrinted, .sortedKeys]) {
                 try? data.write(to: geminiDir.appendingPathComponent("settings.json"), options: .atomic)
             }
-            p.arguments = ["-p", "", "--output-format", "stream-json", "--yolo", "--allowed-mcp-server-names", "editroom"]
+            p.arguments = ["-p", brief, "--output-format", "stream-json", "--yolo", "--allowed-mcp-server-names", "editroom"]
             if !model(for: kind).isEmpty { p.arguments! += ["-m", model(for: kind)] }
         default: return
         }
@@ -769,7 +771,9 @@ final class MagicAgent: ObservableObject {
             alert("Couldn't start \(kind.name)", error.localizedDescription)
             return done()
         }
-        input.fileHandleForWriting.write(Data(brief.utf8))
+        if kind != .gemini {
+            input.fileHandleForWriting.write(Data(brief.utf8))
+        }
         try? input.fileHandleForWriting.close()
         process = p
     }
@@ -873,6 +877,7 @@ final class MagicAgent: ObservableObject {
     private static func cleanErrorText(_ text: String) -> String {
         let ignored = [
             "Warning: Basic terminal detected",
+            "Warning: True color",
             "Visual rendering will be limited",
             "Warning: 256-color support not detected",
             "recommended for a better visual experience",
@@ -880,6 +885,7 @@ final class MagicAgent: ObservableObject {
             "automatically approved.",
             "Loaded cached credentials",
             "Data collection is disabled",
+            "[STARTUP] Phase ",
         ]
         var kept: [String] = []
         for rawLine in text.components(separatedBy: .newlines) {
@@ -890,7 +896,7 @@ final class MagicAgent: ObservableObject {
         return kept.joined(separator: "\n")
     }
 
-    private static func readableFailure(kind: Kind, code: Int32, failure: String?, stderr: String) -> String {
+    static func readableFailure(kind: Kind, code: Int32, failure: String?, stderr: String) -> String {
         let cleaned = cleanErrorText([failure, stderr.isEmpty ? nil : stderr].compactMap { $0 }.joined(separator: "\n"))
         let lower = cleaned.lowercased()
         if kind == .gemini,

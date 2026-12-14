@@ -60,6 +60,51 @@ enum OnlineEditingSelfTest {
             try await wait { !OnlineEditingFixture.waiting.value }
             guard model.project == draft.openedProject else { throw OnlineEditError("取消改变了原工程") }
         }
+        try testGeminiDiagnostics()
+    }
+
+    private static func testGeminiDiagnostics() throws {
+        let fm = FileManager.default
+        let tempHome = fm.temporaryDirectory.appendingPathComponent("gemini-check-" + UUID().uuidString, isDirectory: true)
+        try fm.createDirectory(at: tempHome.appendingPathComponent(".gemini"), withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempHome) }
+        let savedHome = AgentConnect.shared.home
+        AgentConnect.shared.home = tempHome
+        defer { AgentConnect.shared.home = savedHome }
+
+        let accounts = tempHome.appendingPathComponent(".gemini/google_accounts.json")
+        try Data(#"{"active":null,"old":["user@gmail.com"]}"#.utf8).write(to: accounts)
+        guard !AgentConnect.shared.geminiSignedIn else {
+            throw OnlineEditError("geminiSignedIn 将 active:null 误判为已登录")
+        }
+        try Data(#"{"active":"user@company.com","old":[]}"#.utf8).write(to: accounts)
+        guard AgentConnect.shared.geminiSignedIn else {
+            throw OnlineEditError("geminiSignedIn 未识别有效 active 账号")
+        }
+
+        let blocked = MagicAgent.readableFailure(
+            kind: .gemini,
+            code: 1,
+            failure: nil,
+            stderr: "Warning: True color (24-bit) support not detected.\nYOLO mode is enabled. All tool calls will be automatically approved.\n[STARTUP] Phase 'cleanup_ops'\nAn unexpected critical error occurred: This client is no longer supported for Gemini Code Assist for individuals."
+        )
+        guard blocked.contains("API Key"), !blocked.contains("YOLO mode"), !blocked.contains("True color"), !blocked.contains("[STARTUP]") else {
+            throw OnlineEditError("Gemini 噪音过滤或中文报错异常：\(blocked)")
+        }
+
+        let notRateLimit = MagicAgent.readableFailure(kind: .gemini, code: 42, failure: nil, stderr: "Error code 4291 at line 42")
+        guard !notRateLimit.contains("额度") else {
+            throw OnlineEditError("4291 被误判为 429 限流")
+        }
+
+        let savedConn = MagicAgent.shared.geminiConnection
+        MagicAgent.shared.geminiConnection = .cli
+        defer { MagicAgent.shared.geminiConnection = savedConn }
+        let geminiModels = MagicAgent.shared.models(for: .gemini)
+        guard geminiModels.first?.id == "gemini-3.5-flash",
+              MagicAgent.shared.models(for: .claude).allSatisfy({ !$0.blurb.contains("Best") && !$0.blurb.contains("Fast") }) else {
+            throw OnlineEditError("Gemini 最新模型或中文标签校验失败")
+        }
     }
 
     private static func wait(_ condition: () -> Bool) async throws {
