@@ -188,7 +188,7 @@ final class MagicAgent: ObservableObject {
             ].map { ModelOption(id: $0.0, name: $0.1, blurb: $0.2, efforts: efforts) }
         case .chatgpt:
             // Just these, in this order. Names and efforts come from Codex's own list when it has them.
-            let picks = [("gpt-6.2-sol", "GPT-6.2-Sol"), ("gpt-6.2-astra", "GPT-6.2-Astra"),
+            let picks = [("gpt-6.3-astra", "GPT-6.3-Astra"), ("gpt-6.2-sol", "GPT-6.2-Sol"), ("gpt-6.2-astra", "GPT-6.2-Astra"),
                          ("gpt-6.1-terra", "GPT-6.1-Terra"), ("gpt-6-luna", "GPT-6-Luna")]
             let file = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex/models_cache.json")
             var known: [String: [String: Any]] = [:]
@@ -866,6 +866,22 @@ final class MagicAgent: ObservableObject {
         }
     }
 
+    private static func readableFailure(kind: Kind, code: Int32, failure: String?, stderr: String) -> String {
+        let raw = [failure, stderr.isEmpty ? nil : stderr].compactMap { $0 }.joined(separator: "\n")
+        let lower = raw.lowercased()
+        if lower.contains("usage limit") || lower.contains("rate limit") || lower.contains("quota") || lower.contains("too many requests") || lower.contains("429") {
+            let detail = (failure ?? stderr).trimmingCharacters(in: .whitespacesAndNewlines)
+            return "\(kind.name) 已达到当前使用额度或请求频率上限，请稍后再试，或切换其他助手继续剪辑。\n" + String(detail.prefix(300))
+        }
+        if let failure, !failure.isEmpty {
+            return "\(kind.name) 剪辑失败：\(String(failure.prefix(400)))"
+        }
+        if !stderr.isEmpty {
+            return "\(kind.name) 执行异常（退出码 \(code)）：\(String(stderr.suffix(400)))"
+        }
+        return "\(kind.name) 中断退出（退出码 \(code)），请重试或切换其他助手。"
+    }
+
     private func finish(code: Int32) {
         guard running, let kind = agent else { return }
         let draft = self.draft
@@ -874,10 +890,24 @@ final class MagicAgent: ObservableObject {
         let seconds = Date().timeIntervalSince(started)
         lastSeconds = seconds
         let said = lastMessage.trimmingCharacters(in: .whitespacesAndNewlines)
+        let stderr = String(data: errorText, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !stopped, code != 0 || failure != nil {
+            MagicThinking.current?.end()
+            done()
+            if Self.signInExpired(failure ?? "") || Self.signInExpired(stderr) {
+                log("MAGIC AI failure: signed out \(failure ?? "") \(stderr.suffix(400))")
+                model?.magicNote = Note(agent: kind, text: "\(kind.name) 登录状态已失效，请在浏览器重新登录后重试。", changed: false, detail: noteDetail)
+                return signInAgain(kind)
+            }
+            let message = Self.readableFailure(kind: kind, code: code, failure: failure, stderr: stderr)
+            log("MAGIC AI failure: \(message)")
+            model?.magicNote = Note(agent: kind, text: message, changed: false, detail: noteDetail)
+            return
+        }
         if !stopped, let draft, draft.onlyCoverTitle || (draft.changedOnlySavedCover && !ClassroomCut.assessmentOnly(request)) {
             MagicThinking.current?.end()
             defer { done() }
-            guard code == 0, failure == nil, let model, Workspace.shared.active === model,
+            guard let model, Workspace.shared.active === model,
                   model.project == draft.openedProject, model.fileURL == draft.openedFile,
                   let heading = draft.proposedCoverTitle, let cover = draft.project.firstFrameCover, cover.title == heading else {
                 model?.magicNote = Note(agent: kind, text: "这次没有更新封面标题。", changed: false, detail: noteDetail)
@@ -889,13 +919,19 @@ final class MagicAgent: ObservableObject {
             return
         }
         if !stopped, let draft, let excerpt = draft.courseExcerpt {
-            let valid = ClassroomCut.assessmentOnly(request) || excerpt.containsSpeech(in: draft.project)
-            guard code == 0, failure == nil, valid, let model, model.editingExcerpt == excerpt,
+            guard let model, Workspace.shared.active === model,
                   model.project == draft.openedProject, model.fileURL == draft.openedFile,
-                  Workspace.shared.active === model, model.project.courseSourceID == excerpt.assetID else {
+                  model.editingExcerpt == excerpt, model.project.courseSourceID == excerpt.assetID else {
                 MagicThinking.current?.end()
                 done()
-                model?.magicNote = Note(agent: kind, text: "本次选段剪辑未应用，请核对选段后重试。", changed: false, detail: noteDetail)
+                self.model?.magicNote = Note(agent: kind, text: "剪辑期间工程、标签页或选段已切换，本次草稿未应用，请回到原选段后重试。", changed: false, detail: noteDetail)
+                return
+            }
+            let valid = ClassroomCut.assessmentOnly(request) || excerpt.containsSpeech(in: draft.project)
+            guard valid else {
+                MagicThinking.current?.end()
+                done()
+                model.magicNote = Note(agent: kind, text: "生成的片段超出了已选原课时间范围或缺少原声，本次选段剪辑未应用，请核对后重试。", changed: false, detail: noteDetail)
                 return
             }
         }
@@ -943,22 +979,9 @@ final class MagicAgent: ObservableObject {
         }
         done()
         if stopped { return log("MAGIC AI stopped") }
-        let stderr = String(data: errorText, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         log(String(format: "MAGIC AI finished code %d in %.0fs, %d tool calls, %d edits; said: %@", code, seconds,
                    draft?.calls ?? 0, edits.count, lastMessage))
         if edits.isEmpty { MagicThinking.current?.end() }
-        if edits.isEmpty, failure != nil || code != 0, Self.signInExpired(failure ?? "") || Self.signInExpired(stderr) {
-            log("MAGIC AI failure: signed out \(failure ?? "") \(stderr.suffix(400))")
-            return signInAgain(kind)
-        }
-        if let failure, edits.isEmpty {
-            log("MAGIC AI failure: \(failure) \(stderr.suffix(400))")
-            return alert("\(kind.name) couldn't make the edit", String(failure.prefix(600)))
-        }
-        if edits.isEmpty, code != 0 {
-            log("MAGIC AI failure: exit \(code) \(stderr.suffix(400))")
-            return alert("\(kind.name) couldn't make the edit", String((stderr.isEmpty ? "It stopped (code \(code))." : stderr).suffix(600)))
-        }
         // Played now, even from another app: it doesn't wait to be watched (the Dock icon bounces to say so).
         if !NSApp.isActive { NSApp.requestUserAttention(.informationalRequest) }
         reveal(kind, edits, said)

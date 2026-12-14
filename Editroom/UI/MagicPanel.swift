@@ -91,31 +91,38 @@ struct MagicPanel: View {
                 VStack(spacing: 0) {
                     ScrollViewReader { scroll in
                         ScrollView {
-                            if let excerpt = model.courseExcerpt {
-                                VStack(alignment: .leading, spacing: 7) {
-                                    HStack {
-                                        Text("已选原课片段").font(EditorTypeface.ui(size: 13, weight: .semibold))
-                                        Spacer()
-                                        Button("重新选段") { model.openReadingPanel() }.disabled(working)
+                            VStack(alignment: .leading, spacing: 0) {
+                                if let excerpt = model.courseExcerpt {
+                                    VStack(alignment: .leading, spacing: 7) {
+                                        HStack {
+                                            Text("已选原课片段").font(EditorTypeface.ui(size: 13, weight: .semibold))
+                                            Spacer()
+                                            Button("重新选段") { model.openReadingPanel() }.disabled(working)
+                                        }
+                                        Text(excerpt.timeLabel).font(.system(size: 11, design: .monospaced)).foregroundStyle(Theme.accent)
+                                        Text(excerpt.text).font(EditorTypeface.ui(size: 14)).textSelection(.enabled)
+                                            .fixedSize(horizontal: false, vertical: true)
                                     }
-                                    Text(excerpt.timeLabel).font(.system(size: 11, design: .monospaced)).foregroundStyle(Theme.accent)
-                                    Text(excerpt.text).font(EditorTypeface.ui(size: 14)).textSelection(.enabled)
+                                    .frame(maxWidth: .infinity, alignment: .leading).padding(14)
                                 }
-                                .frame(maxWidth: .infinity, alignment: .leading).padding(14)
-                            }
-                            if !voice.reply.isEmpty {
-                                VStack(alignment: .leading, spacing: 6) {
-                                    Label("语音回复", systemImage: "waveform")
-                                        .font(EditorTypeface.ui(size: 11)).foregroundStyle(Theme.textDim)
-                                    Text(voice.reply).font(EditorTypeface.ui(size: 12.5))
-                                        .foregroundStyle(Theme.text).textSelection(.enabled)
+                                if !voice.reply.isEmpty {
+                                    Hairline()
+                                    VStack(alignment: .leading, spacing: 6) {
+                                        Label("语音回复", systemImage: "waveform")
+                                            .font(EditorTypeface.ui(size: 11)).foregroundStyle(Theme.textDim)
+                                        Text(voice.reply).font(EditorTypeface.ui(size: 12.5))
+                                            .foregroundStyle(Theme.text).textSelection(.enabled)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                    }
+                                    .frame(maxWidth: .infinity, alignment: .leading).padding(14)
                                 }
-                                .frame(maxWidth: .infinity, alignment: .leading).padding(14)
+                                if let note = model.magicNote {
+                                    Hairline()
+                                    MagicNoteView(note: note, model: model) { model.magicNote = nil }
+                                        .id(note.id)
+                                }
                             }
-                            if let note = model.magicNote {
-                                MagicNoteView(note: note, model: model) { model.magicNote = nil }
-                                    .id(note.id)
-                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
                         }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .onChange(of: model.magicNote?.id) { _, id in
