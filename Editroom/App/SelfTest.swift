@@ -9,6 +9,28 @@ import VideoToolbox
 enum SelfTest {
     nonisolated static func runIfRequested() {
         let args = CommandLine.arguments
+        if args.contains("--selftest"), let i = args.firstIndex(of: "--repeat-export"), args.count > i + 2 {
+            Task { @MainActor in
+                do {
+                    let file = URL(fileURLWithPath: args[i + 1])
+                    let folder = URL(fileURLWithPath: args[i + 2])
+                    let project = try JSONDecoder().decode(SavedDocument.self, from: Data(contentsOf: file)).project
+                    await BaseVideo.load()
+                    let media = MediaStore()
+                    _ = await media.restore(project.assets)
+                    for n in 1...3 {
+                        let start = Date()
+                        let url = folder.appendingPathComponent("repeat-\(n).mp4")
+                        guard !FileManager.default.fileExists(atPath: url.path),
+                              await export(project, media, ExportSettings(), to: url),
+                              !PlaybackGate.isPlaying else { exit(1) }
+                        log("repeat \(n) elapsed \(Date().timeIntervalSince(start))")
+                    }
+                    exit(0)
+                } catch { log(error.localizedDescription); exit(1) }
+            }
+            return
+        }
         if args.contains("--selftest"), let i = args.firstIndex(of: "--smart-cut-undo"), args.count > i + 3 {
             MainActor.assumeIsolated {
                 do {

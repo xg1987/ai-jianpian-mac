@@ -66,21 +66,33 @@ final class ScrubCache {
         if working == id { stale.insert(id) }
     }
 
+    // Tabs have independent media stores, but share the same on-disk preview.
+    private static var builds: [String: Task<Store?, Never>] = [:]
+
+    private static func sharedBuild(_ url: URL, duration: Double) async -> Store? {
+        let key = ReverseAudio.cacheName(for: url)
+        if let task = builds[key] { return await task.value }
+        let task = Task.detached(priority: .background) {
+            await PlaybackGate.waitUntilIdle()
+            return await Self.build(url, duration: duration)
+        }
+        builds[key] = task
+        defer { builds[key] = nil }
+        return await task.value
+    }
+
     private func next() {
         guard working == nil, !queue.isEmpty else { return }
         let (id, url, duration) = queue.removeFirst()
         working = id
-        Task.detached(priority: .background) { [weak self] in
-            await PlaybackGate.waitUntilIdle()
-            let made = await Self.build(url, duration: duration)
-            await MainActor.run {
-                guard let self else { return }
-                self.working = nil
-                if self.stale.remove(id) != nil {
-                    if let (url, d) = self.again.removeValue(forKey: id) { self.queue.append((id, url, d)) }
-                } else if let made { self.frames[id] = made }
-                self.next()
-            }
+        Task { [weak self] in
+            let made = await Self.sharedBuild(url, duration: duration)
+            guard let self else { return }
+            self.working = nil
+            if self.stale.remove(id) != nil {
+                if let (url, d) = self.again.removeValue(forKey: id) { self.queue.append((id, url, d)) }
+            } else if let made { self.frames[id] = made }
+            self.next()
         }
     }
 
@@ -116,7 +128,8 @@ final class ScrubCache {
         let count = Int((duration * rate).rounded(.up)) + 1
         // Written to disk as they're made (an eleven-minute file is thousands of frames): first room for
         // how many and where each ends, then the frames; the ends go in once they're all known.
-        let partial = file.appendingPathExtension("part")
+        let partial = file.appendingPathExtension("\(ProcessInfo.processInfo.processIdentifier).part")
+        defer { try? FileManager.default.removeItem(at: partial) }
         FileManager.default.createFile(atPath: partial.path, contents: nil)
         guard let handle = try? FileHandle(forWritingTo: partial) else { return nil }
         defer { try? handle.close() }

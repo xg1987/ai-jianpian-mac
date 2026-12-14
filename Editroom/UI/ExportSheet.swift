@@ -19,6 +19,7 @@ struct ExportSheet: View {
     @State private var failure: String?
     @State private var settings = ExportSettings()
     @State private var name = ""
+    @AppStorage("lastExportDirectory") private var lastDirectory = ""
     @State private var folder = URL(fileURLWithPath: NSHomeDirectory())
     @StateObject private var player = PreviewPlayer()
     @FocusState private var nameFocused: Bool
@@ -351,7 +352,12 @@ struct ExportSheet: View {
 
     private func setUp() {
         name = model.project.suggestedExportName(fallback: model.title)
-        if let dir = model.project.exportDir, FileManager.default.fileExists(atPath: dir) {
+        let fm = FileManager.default
+        if let dir = [lastDirectory, model.project.exportDir].compactMap({ $0 }).first(where: { path in
+            var directory: ObjCBool = false
+            return !path.isEmpty && fm.fileExists(atPath: path, isDirectory: &directory)
+                && directory.boolValue && fm.isWritableFile(atPath: path)
+        }) {
             folder = URL(fileURLWithPath: dir)
         } else {
             // Next to the project file, or the Desktop for a project that hasn't been saved.
@@ -375,7 +381,10 @@ struct ExportSheet: View {
         panel.canCreateDirectories = true
         panel.directoryURL = folder
         panel.prompt = "Choose"
-        if panel.runModal() == .OK, let url = panel.url { folder = url }
+        if panel.runModal() == .OK, let url = panel.url {
+            folder = url
+            lastDirectory = url.path
+        }
     }
 
     private func escape() {
@@ -407,6 +416,7 @@ struct ExportSheet: View {
             failure = "There's nothing on the timeline."
             return
         }
+        lastDirectory = folder.path
         model.setExportTarget(name: clean, directory: folder.path)
         // It runs in the background; the toolbar shows how it's going.
         model.exports.add(project: model.project, media: model.media, settings: settings, url: url)

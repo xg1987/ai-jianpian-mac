@@ -240,7 +240,15 @@ private struct CourseSourceReader: View {
     @State private var exportFailure: String?
     @State private var offline = false
 
-    private var picks: [CourseRecommendation] { topics.recommendations[asset.url] ?? topics.provisional[asset.url] ?? [] }
+    @State private var sourceKey = ""
+    private var allPicks: [CourseRecommendation]? { topics.recommendations[asset.url] ?? topics.provisional[asset.url] }
+    private var picks: [CourseRecommendation] {
+        guard let document, let completed = topics.completed[sourceKey], !completed.isEmpty else { return allPicks ?? [] }
+        return (allPicks ?? []).filter { pick in
+            guard let time = pick.time(in: document.reviewSentences) else { return true }
+            return !completed.contains(CourseTopics.rangeKey(time))
+        }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -285,7 +293,7 @@ private struct CourseSourceReader: View {
             if let document, !document.words.isEmpty {
                 HStack(spacing: 6) {
                     filterButton("全文", active: !recommendedOnly) { recommendedOnly = false; selected = nil }
-                    filterButton("只看推荐", count: (topics.recommendations[asset.url] ?? topics.provisional[asset.url])?.count, active: recommendedOnly) {
+                    filterButton("只看推荐", count: allPicks == nil ? nil : picks.count, active: recommendedOnly) {
                         recommendedOnly = true; selected = nil
                     }
                     Spacer(minLength: 2)
@@ -353,6 +361,11 @@ private struct CourseSourceReader: View {
         }
         .onChange(of: transcripts.state(for: asset.url)) { _, state in
             if state == .ready { loadTranscript() }
+        }
+        .task(id: asset.url) {
+            sourceKey = CourseTopics.sourceKey(URL(fileURLWithPath: asset.path))
+            if model.project.courseSelection != nil { topics.recordCut(model.project) }
+            await topics.loadCompleted(for: asset, file: model.fileURL)
         }
         .onChange(of: topics.titles[asset.url]) { _, titles in
             if let titles, let original = courseReading?.transcript {
@@ -429,7 +442,7 @@ private struct CourseSourceReader: View {
                         analysisProgress(state).frame(maxWidth: 320).padding(.horizontal, 20)
                     }
                 } else if topics.recommendations[asset.url] != nil {
-                    Text("这份讲稿暂未找到适合独立剪出的段落")
+                    Text(allPicks?.isEmpty == false ? "这堂课的推荐片段已全部剪完" : "这份讲稿暂未找到适合独立剪出的段落")
                 } else {
                     Text("推荐尚未生成")
                 }

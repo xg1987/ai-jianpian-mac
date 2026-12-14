@@ -1045,6 +1045,7 @@ final class EditorModel: ObservableObject {
         body(&p)
         p.sanitize()
         guard p != project else { return }
+        if origin == .smartEdit { CourseTopics.shared.recordCut(p) }
         undoStack.append(HistoryStep(project: project, origin: origin))
         if undoStack.count > 200 { undoStack.removeFirst() }
         redoStack.removeAll()
@@ -1108,6 +1109,7 @@ final class EditorModel: ObservableObject {
         guard let snapshot = liveSnapshot else { return }
         liveSnapshot = nil
         if snapshot != project {
+            if origin == .smartEdit { CourseTopics.shared.recordCut(project) }
             undoStack.append(HistoryStep(project: snapshot, origin: origin))
             redoStack.removeAll()
             redoKnown.removeAll()

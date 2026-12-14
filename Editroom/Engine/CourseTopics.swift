@@ -60,6 +60,56 @@ struct CourseAnalysisProgress: Equatable, CustomStringConvertible {
 final class CourseTopics: ObservableObject {
     static let cloudEnabledKey = "courseTopics.useCloud"
     static let shared = CourseTopics()
+    @Published private(set) var completed: [String: Set<String>] = [:]
+    private var scanned = Set<String>()
+
+    nonisolated static func sourceKey(_ url: URL) -> String {
+        let source = url.standardizedFileURL.resolvingSymlinksInPath()
+        return String(ReverseAudio.cacheName(for: source).split(separator: "-").last!)
+    }
+
+    nonisolated static func rangeKey(_ time: ClosedRange<Double>) -> String {
+        "\(Int((time.lowerBound * 1000).rounded()))-\(Int((time.upperBound * 1000).rounded()))"
+    }
+
+    func recordCut(_ project: Project) {
+        guard let excerpt = project.courseSelection, excerpt.containsSpeech(in: project),
+              let source = project.asset(excerpt.assetID) else { return }
+        let key = Self.sourceKey(URL(fileURLWithPath: source.path))
+        mergeCompleted([Self.rangeKey(excerpt.time)], key: key)
+    }
+
+    private func mergeCompleted(_ ranges: Set<String>, key: String) {
+        let preference = "courseCuts." + key
+        let previous = completed[key] ?? Set(UserDefaults.standard.stringArray(forKey: preference) ?? [])
+        let merged = previous.union(ranges)
+        if completed[key] != merged { completed[key] = merged }
+        if previous != merged { UserDefaults.standard.set(Array(merged), forKey: preference) }
+    }
+
+    func loadCompleted(for asset: MediaAsset, file: URL?) async {
+        let key = Self.sourceKey(URL(fileURLWithPath: asset.path))
+        mergeCompleted([], key: key)
+        guard let folder = file?.deletingLastPathComponent().deletingLastPathComponent(),
+              folder.lastPathComponent == key, folder.deletingLastPathComponent().lastPathComponent == "讲稿工程",
+              scanned.insert(key).inserted else { return }
+        let ranges = await Task.detached(priority: .utility) {
+            var found = Set<String>()
+            let fm = FileManager.default
+            for directory in (try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? [] {
+                let files = (try? fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
+                for url in files where url.pathExtension == "room" {
+                    guard let data = try? Data(contentsOf: url),
+                          let project = try? JSONDecoder().decode(SavedDocument.self, from: data).project,
+                          let excerpt = project.courseSelection, excerpt.containsSpeech(in: project),
+                          let source = project.asset(excerpt.assetID), Self.sourceKey(URL(fileURLWithPath: source.path)) == key else { continue }
+                    found.insert(Self.rangeKey(excerpt.time))
+                }
+            }
+            return found
+        }.value
+        mergeCompleted(ranges, key: key)
+    }
     @Published private(set) var titles: [URL: [String]] = [:]
     @Published private(set) var recommendations: [URL: [CourseRecommendation]] = [:]
     @Published private(set) var provisional: [URL: [CourseRecommendation]] = [:]

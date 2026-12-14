@@ -94,7 +94,21 @@ final class Exporter: ObservableObject {
         case failed(String)
     }
 
-    @Published private(set) var state = State.idle
+    // Share playback's indexing gate across all tabs, including overlapping exports.
+    private final class IndexingPause {
+        init() { PlaybackGate.beginPlayback() }
+        deinit { PlaybackGate.endPlayback() }
+    }
+    private var indexingPause: IndexingPause?
+    @Published private(set) var state = State.idle {
+        didSet {
+            if state == .running {
+                if indexingPause == nil { indexingPause = IndexingPause() }
+            } else {
+                indexingPause = nil
+            }
+        }
+    }
     @Published private(set) var progress = 0.0
     /// The finished file's loudness, when the export had a loudness target.
     private(set) var reached: LoudnessMeter.Result?

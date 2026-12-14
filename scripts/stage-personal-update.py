@@ -91,6 +91,8 @@ with tempfile.TemporaryDirectory(dir=folder) as work:
     if version == "0.1.36":
         ET.SubElement(item, "description").text = "智能剪辑沿用课堂人物调色、固定封面和已保存的字幕字体，自动铺配乐与提示音。片头保留发音前的自然间隙，播放器会预读原声再起播。"
 
+    if version == "1.4.25":
+        ET.SubElement(item, "description").text = "记住上次选择的导出目录，导出时暂停后台预览缓存，推荐列表自动扣除已剪选段。"
     if version == "1.4.24":
         ET.SubElement(item, "description").text = "修复打开工程或讲稿时自动弹出系统钥匙串密码框的问题：整课讲稿默认使用本机模型不后台读取钥匙串（可在设置中手动开启云端精选），并为已解锁的密钥增加会话内存缓存避免重复询问。"
     if version == "1.4.23":
