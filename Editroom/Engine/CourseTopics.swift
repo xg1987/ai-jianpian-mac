@@ -407,6 +407,10 @@ final class CourseTopics: ObservableObject {
                                        with: fallback, temperature: temperature, outputTokens: outputTokens)
             }
         }
+        if schema["type"] as? String == "array" {
+            guard let start = answer.firstIndex(of:"["), let end = answer.lastIndex(of:"]"), start < end else { throw TopicError.badResponse }
+            return Data(answer[start...end].utf8)
+        }
         guard let first = answer.firstIndex(of: "{"), let last = answer.lastIndex(of: "}"), first <= last else { throw TopicError.badResponse }
         return Data(answer[first...last].utf8)
     }

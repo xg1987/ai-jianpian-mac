@@ -258,7 +258,21 @@ enum ClassroomCut {
             let sameSelection = excerpt == nil || excerpt == base.courseSelection
             let selectedWords = fallbackHeadline(from: excerpt?.text)
             let subtitleFallback = excerpt == nil ? (fallbackHeadline(from: blocks.prefix(6).map(\.text).joined(separator: "，")) ?? blocks.first?.text) : nil
-            let candidates = [specifiedHeading(in: request), proposedTitle, heading?.text.string, sameSelection ? previous?.title : nil,
+            let explicit = specifiedHeading(in: request)
+            var plan: HeadlinePlan?
+            let keepTitle = ["保留标题","保留原题","不改标题","不要改标题","标题不变","标题别改"].contains(where:request.contains)
+            if explicit == nil && !keepTitle && (base.firstFrameCover == nil || !sameSelection || base.clips.isEmpty) && !blocks.isEmpty {
+                do {
+                    plan = try await HeadlinePlan.generate(HeadlinePlan.transcript(blocks),seed:proposedTitle ?? excerpt?.topic,progress:status)
+                } catch {
+                    try Task.checkCancellation()
+                    warnings.append("标题策划未完成，使用备用标题")
+                }
+            }
+            try Task.checkCancellation()
+            let winner = plan?.picks.first
+            let selected = winner.flatMap { $0.total >= 75 ? $0.title : nil }
+            let candidates = [explicit, keepTitle ? base.firstFrameCover?.title : nil, selected, proposedTitle, heading?.text.string, sameSelection ? previous?.title : nil,
                               excerpt?.topic, selectedWords, subtitleFallback]
             let title = candidates.compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }.first { !$0.isEmpty } ?? ""
             let reference = base.firstFrameCover?.titleStyle
@@ -269,6 +283,7 @@ enum ClassroomCut {
                     if let heading { project.clips.removeAll { $0.id == heading.id } }
                 } else { warnings.append("课堂封面未生成") }
             } else if let heading { project.clips.removeAll { $0.id == heading.id } }
+            if let plan { project.firstFrameCover?.headlinePlan = plan }
         }
         status("正在铺配乐和提示音")
         let library = PersonalLibrary.shared

@@ -4,6 +4,7 @@ import ImageIO
 import AVFoundation
 
 struct FirstFrameCover: Codable, Equatable {
+    var headlinePlan: HeadlinePlan?
     var id = UUID()
     var sourceTime: Double?
     var excludesCaptions: Bool?

@@ -9,6 +9,42 @@ import VideoToolbox
 enum SelfTest {
     nonisolated static func runIfRequested() {
         let args = CommandLine.arguments
+        if args.contains("--selftest"), let i = args.firstIndex(of:"--headline-plan"), args.count > i+1 {
+            Task { @MainActor in
+                do {
+                    let p = try PortableProject.read(URL(fileURLWithPath:args[i+1]))
+                    let model = EditorModel(slot:"headline-"+UUID().uuidString,background:true)
+                    _ = await model.media.restore(p.assets)
+                    model.mutate { $0 = p }
+                    let before = model.project
+                    let words = HeadlinePlan.transcript(CaptionLayout.blocks(before) { model.media.transcript($0.id) })
+                    let plan = try await HeadlinePlan.generate(words,seed:nil) { log($0) }
+                    guard let pick = plan.picks.first, plan.picks.allSatisfy({ HeadlinePlan.valid($0,source:words) }),
+                          let cover = before.firstFrameCover?.replacingClassroomTitle(pick.title) else { exit(2) }
+                    let sample = "大家都觉得这个餐饮属火，不对属水。因为火运嘛。"
+                    let contrasts = HeadlinePlan.contrast(sample)
+                    let accepted = contrasts.first.map { HeadlinePlan.valid(.init(title:$0,quote:sample,reason:"反差",scores:HeadlinePlan.limits),source:sample) }
+                    guard accepted == true else { exit(6) }
+                    for wrong in ["餐饮属火还是属水？\n老板靠翻台率收割","以为餐饮属火，其实是水\n水运当道，为何生意难做","若餐饮真属火，生意就好\n现实难做，只因属水"] {
+                        guard !HeadlinePlan.valid(.init(title:wrong,quote:sample,reason:"测试",scores:HeadlinePlan.limits),source:sample) else { exit(7) }
+                    }
+                    let misleading = HeadlinePlan.Pick(title:"做生意靠什么？\n销量才是真正收获",quote:"要靠销量获得收入",reason:"示例",scores:HeadlinePlan.limits)
+                    guard !HeadlinePlan.valid(misleading,source:"要靠销量获得收入") else { exit(5) }
+                    for entry in plan.picks.prefix(3) { log(entry.title + " / " + entry.quote) }
+                    log("verified candidates: \(plan.picks.count), best \(pick.total) / \(pick.title)")
+                    model.mutate { $0.firstFrameCover = cover; $0.firstFrameCover?.headlinePlan = plan }
+                    let reopened = try JSONDecoder().decode(Project.self,from:JSONEncoder().encode(model.project))
+                    guard reopened.firstFrameCover?.headlinePlan == plan, reopened.clips == before.clips,
+                          reopened.captions == before.captions, reopened.firstFrameCover?.base == before.firstFrameCover?.base,
+                          reopened.defaultExportName(fallback:"test") == pick.title.replacingOccurrences(of:"\n",with:" ") else { exit(3) }
+                    model.undo()
+                    guard model.project == before else { exit(4) }
+                    log("Headline re-open, default filename, tracks and undo passed")
+                    exit(0)
+                } catch { log(error.localizedDescription); exit(1) }
+            }
+            return
+        }
         if args.contains("--selftest"), let i = args.firstIndex(of:"--cut-review"), args.count > i+1 {
             Task { @MainActor in
                 do {

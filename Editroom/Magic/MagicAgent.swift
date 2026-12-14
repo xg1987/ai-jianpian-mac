@@ -294,7 +294,7 @@ final class MagicAgent: ObservableObject {
             lines.append("""
             For a completed spoken classroom short, optimize for short-video click-through rate (CTR) and retention while staying faithful to the speaker's actual topic.
             Opening hook & pacing: unless the user asks for strict chronological order or exact timecodes, trim only obvious greetings ("大家好", "今天我们"), retakes, and genuinely long dead-air pauses (> 0.8s)—do NOT chop normal 0.3–0.7s breathing pauses into jarring 2-second jump cuts. If the passage's punchiest golden quote or counter-intuitive conclusion appears later in the clip, place that 2–5 second hook sentence first as the "golden 3-second opening", then continue smoothly into the story or explanation.
-            Cover headline (set_cover_title): write a high-CTR two-line Chinese headline (up to 9 full-width Chinese characters per line, separated by a newline).
+            Cover headline (set_cover_title): write a high-CTR two-line Chinese headline (6 to 11 characters including punctuation per line, separated by a newline).
             STRICT RULES FOR COVER HEADLINE:
             - NEVER write flat diary/narrative summaries like "去黑龙江看极光 / 她其实想调五行", "自己身体不好 / 这段讲作息", or "老师分析命盘 / 讲了个故事".
             - Instead, extract the universal pain point, curiosity gap, or counter-intuitive contrast that makes a stranger stop scrolling:
