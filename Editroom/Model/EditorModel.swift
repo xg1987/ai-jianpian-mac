@@ -48,8 +48,10 @@ struct SavedDocument: Codable {
 
 @MainActor
 final class EditorModel: ObservableObject {
+    let cutReview = CutReview()
     @Published private(set) var project = Project() {
         didSet {
+            if cutReview.active, project != oldValue { cutReview.invalidate() }
             lastEdit = Date()
             occupiedTracks = Set(project.clips.map(\.trackID))
         }
@@ -1052,11 +1054,13 @@ final class EditorModel: ObservableObject {
         redoKnown.removeAll()
         project = p
         didChange()
+        if origin == .smartEdit { cutReview.start(self) }
     }
 
     /// A change that belongs to the last undo step (Magic's captions on the cut it just made): one Undo takes
     /// back both. With nothing to undo, it's a step of its own.
     func amendLastStep(_ body: (inout Project) -> Void) {
+        let reviewing = cutReview.active
         commitLive()
         guard !undoStack.isEmpty else { return mutate(body) }
         var p = project
@@ -1067,6 +1071,7 @@ final class EditorModel: ObservableObject {
         redoKnown.removeAll()
         project = p
         didChange()
+        if reviewing { cutReview.start(self) }
     }
 
     /// Continuous change (drag, slider). Coalesces into a single undo step.
@@ -1109,7 +1114,7 @@ final class EditorModel: ObservableObject {
         guard let snapshot = liveSnapshot else { return }
         liveSnapshot = nil
         if snapshot != project {
-            if origin == .smartEdit { CourseTopics.shared.recordCut(project) }
+            if origin == .smartEdit { CourseTopics.shared.recordCut(project); cutReview.start(self) }
             undoStack.append(HistoryStep(project: snapshot, origin: origin))
             redoStack.removeAll()
             redoKnown.removeAll()

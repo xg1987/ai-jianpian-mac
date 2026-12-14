@@ -160,6 +160,7 @@ final class Workspace: ObservableObject {
         guard model.confirmDiscard() else { return }
         let wasActive = model === active
         model.suspend()
+        model.cutReview.invalidate()
         model.forgetSlot()
         tabs.remove(at: i)
         if wasActive {

@@ -9,6 +9,56 @@ import VideoToolbox
 enum SelfTest {
     nonisolated static func runIfRequested() {
         let args = CommandLine.arguments
+        if args.contains("--selftest"), let i = args.firstIndex(of:"--cut-review"), args.count > i+1 {
+            Task { @MainActor in
+                do {
+                    let p = try PortableProject.read(URL(fileURLWithPath: args[i+1]))
+                    await BaseVideo.load()
+                    let model = EditorModel(slot:"review-test-"+UUID().uuidString,background:true)
+                    _ = await model.media.restore(p.assets)
+                    var loud = p
+                    guard let bed = loud.clips.firstIndex(where: { $0.kind == .audio && loud.asset($0.assetID)?.kind == .audio && $0.duration > 10 }) else { exit(2) }
+                    loud.clips[bed].gainDB = 10
+                    model.mutate(origin:.smartEdit) { $0 = loud }
+                    let before = model.project
+                    let review = model.cutReview
+                    @MainActor func waitForReport() async throws {
+                        var previous = ""
+                        for _ in 0..<900 {
+                            if previous != review.stage { previous = review.stage; log(previous) }
+                            if review.ready { break }
+                            try await Task.sleep(for:.milliseconds(200))
+                        }
+                        for r in CutReview.Role.allCases { log(r.rawValue + " " + (review.coverage[r] ?? "missing")) }
+                        guard review.ready, review.coverage.count == 6,
+                              review.coverage[.qa]?.contains("预览抽检") == true,
+                              review.coverage[.qa]?.contains("读取失败 0 帧") == true else { exit(3) }
+                    }
+                    try await waitForReport()
+                    guard model.project == before, !review.reductions.isEmpty else { exit(4) }
+                    review.repair(model)
+                    try await waitForReport()
+                    guard review.reductions.isEmpty else { log("Music still too loud"); exit(10) }
+                    var expected = before
+                    for j in expected.clips.indices where expected.clips[j].id == loud.clips[bed].id {
+                        guard model.project.clips[j].gainDB < expected.clips[j].gainDB else { exit(5) }
+                        expected.clips[j].gainDB = model.project.clips[j].gainDB
+                    }
+                    guard model.project == expected else { exit(6) }
+                    model.undo()
+                    guard model.project == before, !review.active, review.notes.isEmpty else { exit(7) }
+                    model.live(autoCommit: false) { $0.clips[0].gainDB -= 1 }
+                    model.commitLive(origin: .smartEdit)
+                    guard review.active else { exit(9) }
+                    review.invalidate()
+                    try await Task.sleep(for:.seconds(1))
+                    guard !review.active, review.notes.isEmpty else { exit(8) }
+                    log("Cut review / repair / recheck / undo / cancel passed")
+                    exit(0)
+                } catch { log(error.localizedDescription); exit(1) }
+            }
+            return
+        }
         if args.contains("--selftest"), let i = args.firstIndex(of: "--repeat-export"), args.count > i + 2 {
             Task { @MainActor in
                 do {

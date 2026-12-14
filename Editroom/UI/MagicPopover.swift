@@ -26,6 +26,7 @@ struct MagicRequestForm: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
+            if hasEdit { CutReviewBar(model: model, review: model.cutReview) }
             content
             if let kind = ai.tab.kind, !ai.runnable(kind) || !ai.connected(kind) {
                 HStack {
