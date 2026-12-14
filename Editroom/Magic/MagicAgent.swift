@@ -183,8 +183,8 @@ final class MagicAgent: ObservableObject {
         case .claude:
             let efforts = ["low", "medium", "high", "xhigh", "max"]
             return [
-                ("claude-opus-5-5", "Opus 5.5", "Best edits"), ("claude-sonnet-5-5", "Sonnet 5.5", "Fast"),
-                ("claude-haiku-5-5", "Haiku 5.5", "Fastest"), ("claude-fable-5-2", "Fable 5.2", "Most capable"),
+                ("claude-opus-5-5", "Opus 5.5", "剪辑最佳"), ("claude-sonnet-5-5", "Sonnet 5.5", "较快"),
+                ("claude-haiku-5-5", "Haiku 5.5", "极速"), ("claude-fable-5-2", "Fable 5.2", "高阶能力"),
             ].map { ModelOption(id: $0.0, name: $0.1, blurb: $0.2, efforts: efforts) }
         case .chatgpt:
             // Just these, in this order. Names and efforts come from Codex's own list when it has them.
@@ -207,8 +207,10 @@ final class MagicAgent: ObservableObject {
             }
         case .gemini:
             return [
-                ("gemini-2.5-pro", "Gemini 2.5 Pro", "Best edits"),
-                ("gemini-2.5-flash", "Gemini 2.5 Flash", "Fast"),
+                ("gemini-3.5-flash", "Gemini 3.5 Flash", "推荐"),
+                ("gemini-3.1-flash-lite", "Gemini 3.1 Flash Lite", "极速"),
+                ("gemini-2.5-pro", "Gemini 2.5 Pro", "深度"),
+                ("auto", "Auto (自动选择)", "智能"),
             ].map { ModelOption(id: $0.0, name: $0.1, blurb: $0.2, efforts: [], defaultEffort: "") }
         default: return []
         }
@@ -513,7 +515,7 @@ final class MagicAgent: ObservableObject {
             if online == nil {
                 guard let cli, await serverReady(), runID == id else {
                     guard runID == id else { return }
-                    alert("Couldn't start Magic", "Editroom couldn't open its connection for \(kind.name).")
+                    alert("无法启动智能剪辑", "未能打开与 \(kind.name) 的本地连接。")
                     return done()
                 }
                 let signedIn = await signIn(kind, cli)
@@ -623,18 +625,18 @@ final class MagicAgent: ObservableObject {
             return false
         }
         let ask = EditroomAlert()
-        ask.messageText = "Sign in to \(kind.name)"
+        ask.messageText = "登录 \(kind.name)"
         ask.informativeText = kind == .claude
-            ? "Magic uses Claude through Claude Code on this Mac, with your Claude plan. It needs signing in once, in your browser."
-            : "Magic uses ChatGPT through Codex, which comes with the ChatGPT app, with your ChatGPT plan. It needs signing in once, in your browser."
-        ask.addButton(withTitle: "Sign In")
-        ask.addButton(withTitle: "Cancel")
+            ? "智能剪辑将通过本机 Claude Code 使用你的 Claude 订阅。首次使用需要在浏览器中登录一次。"
+            : "智能剪辑将通过本机 Codex 使用你的 ChatGPT 订阅。首次使用需要在浏览器中登录一次。"
+        ask.addButton(withTitle: "去登录")
+        ask.addButton(withTitle: "取消")
         guard ask.runModal() == .alertFirstButtonReturn else { return false }
         status = "正在登录 \(kind.name)"
         let out = await run(cli, kind == .claude ? ["auth", "login", "--claudeai"] : ["login"])
         guard !stopped else { return false }
         if await signedIn(kind, cli) { return true }
-        alert("\(kind.name) isn't signed in", out.isEmpty ? "Signing in didn't finish." : String(out.prefix(600)))
+        alert("\(kind.name) 尚未完成登录", out.isEmpty ? "登录流程未完成。" : String(out.prefix(600)))
         return false
     }
 
@@ -676,6 +678,8 @@ final class MagicAgent: ObservableObject {
     private static var environment: [String: String] {
         var env = ProcessInfo.processInfo.environment
         env["PATH"] = "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin:" + (env["PATH"] ?? "")
+        env["TERM"] = "xterm-256color"
+        env["NO_COLOR"] = "1"
         return env
     }
 
@@ -866,18 +870,45 @@ final class MagicAgent: ObservableObject {
         }
     }
 
+    private static func cleanErrorText(_ text: String) -> String {
+        let ignored = [
+            "Warning: Basic terminal detected",
+            "Visual rendering will be limited",
+            "Warning: 256-color support not detected",
+            "recommended for a better visual experience",
+            "YOLO mode is enabled",
+            "automatically approved.",
+            "Loaded cached credentials",
+            "Data collection is disabled",
+        ]
+        var kept: [String] = []
+        for rawLine in text.components(separatedBy: .newlines) {
+            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !line.isEmpty, !ignored.contains(where: { line.contains($0) }) else { continue }
+            kept.append(line.replacingOccurrences(of: "An unexpected critical error occurred: ", with: ""))
+        }
+        return kept.joined(separator: "\n")
+    }
+
     private static func readableFailure(kind: Kind, code: Int32, failure: String?, stderr: String) -> String {
-        let raw = [failure, stderr.isEmpty ? nil : stderr].compactMap { $0 }.joined(separator: "\n")
-        let lower = raw.lowercased()
-        if lower.contains("usage limit") || lower.contains("rate limit") || lower.contains("quota") || lower.contains("too many requests") || lower.contains("429") {
-            let detail = (failure ?? stderr).trimmingCharacters(in: .whitespacesAndNewlines)
-            return "\(kind.name) 已达到当前使用额度或请求频率上限，请稍后再试，或切换其他助手继续剪辑。\n" + String(detail.prefix(300))
+        let cleaned = cleanErrorText([failure, stderr.isEmpty ? nil : stderr].compactMap { $0 }.joined(separator: "\n"))
+        let lower = cleaned.lowercased()
+        if kind == .gemini,
+           lower.contains("no longer supported for gemini code assist") || lower.contains("migrate to the antigravity") || lower.contains("google_cloud_project") {
+            return "Google 官方已停用个人账号通过 Gemini CLI 免密钥直连。\n请点击上方切换为「API Key」模式（到 Google AI Studio 免费生成密钥填入即可使用），或为企业账号配置 GOOGLE_CLOUD_PROJECT。"
         }
-        if let failure, !failure.isEmpty {
-            return "\(kind.name) 剪辑失败：\(String(failure.prefix(400)))"
+        if lower.contains("usage limit") || lower.contains("rate limit") || lower.contains("quota exceeded")
+            || lower.contains("resource_exhausted") || lower.contains("too many requests")
+            || lower.range(of: #"\b429\b"#, options: .regularExpression) != nil {
+            let tail = String(cleaned.suffix(260))
+            return "\(kind.name) 已达到当前使用额度或请求频率上限，请稍后再试，或切换其他助手继续剪辑。" + (tail.isEmpty ? "" : "\n" + tail)
         }
-        if !stderr.isEmpty {
-            return "\(kind.name) 执行异常（退出码 \(code)）：\(String(stderr.suffix(400)))"
+        let cleanedFailure = cleanErrorText(failure ?? "")
+        if !cleanedFailure.isEmpty {
+            return "\(kind.name) 剪辑失败：\(String(cleanedFailure.suffix(360)))"
+        }
+        if !cleaned.isEmpty {
+            return "\(kind.name) 执行异常（退出码 \(code)）：\(String(cleaned.suffix(360)))"
         }
         return "\(kind.name) 中断退出（退出码 \(code)），请重试或切换其他助手。"
     }
@@ -998,12 +1029,12 @@ final class MagicAgent: ObservableObject {
     /// Signs in again, in the browser, with the same program Magic runs, and asks again.
     private func signInAgain(_ kind: Kind) {
         let ask = EditroomAlert()
-        ask.messageText = "Sign in to \(kind.name) again"
+        ask.messageText = "请重新登录 \(kind.name)"
         ask.informativeText = kind == .claude
-            ? "Claude Code's sign-in on this Mac has expired. Sign in again in your browser, and Magic will try your request again."
-            : "Codex's sign-in on this Mac has expired. Sign in again in your browser, and Magic will try your request again."
-        ask.addButton(withTitle: "Sign In")
-        ask.addButton(withTitle: "Cancel")
+            ? "本机 Claude Code 的登录状态已过期，请在浏览器重新登录后继续剪辑。"
+            : "本机 Codex 的登录状态已过期，请在浏览器重新登录后继续剪辑。"
+        ask.addButton(withTitle: "去登录")
+        ask.addButton(withTitle: "取消")
         guard ask.runModal() == .alertFirstButtonReturn else { return }
         let cli: URL?
         switch kind {
@@ -1022,7 +1053,7 @@ final class MagicAgent: ObservableObject {
             status = nil
             guard !stopped else { return }
             guard await signedIn(kind, cli) else {
-                return alert("\(kind.name) isn't signed in", out.isEmpty ? "Signing in didn't finish." : String(out.prefix(600)))
+                return alert("\(kind.name) 尚未完成登录", out.isEmpty ? "登录流程未完成。" : String(out.prefix(600)))
             }
             log("MAGIC AI signed in again; asking again")
             if let retry, retry.kind == kind, let model {

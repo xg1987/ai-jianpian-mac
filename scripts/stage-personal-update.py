@@ -91,6 +91,8 @@ with tempfile.TemporaryDirectory(dir=folder) as work:
     if version == "0.1.36":
         ET.SubElement(item, "description").text = "智能剪辑沿用课堂人物调色、固定封面和已保存的字幕字体，自动铺配乐与提示音。片头保留发音前的自然间隙，播放器会预读原声再起播。"
 
+    if version == "1.4.28":
+        ET.SubElement(item, "description").text = "更新 Gemini 模型列表为最新（Gemini 3.5 Flash / 3.1 Flash Lite / 2.5 Pro / Auto），在 API Key 弹窗增加一键选模型与 Google AI Studio 获取入口；过滤 CLI 终端英文噪音、精准汉化 Gemini Code Assist 停用与登录弹窗提示。"
     if version == "1.4.27":
         ET.SubElement(item, "description").text = "优化自动更新弹出体验：将自动检测间隔从 24 小时缩短为 30 分钟，并在启动 3 秒后静默检查一次更新；检测到新版本时自动弹出更新提示窗，无需手动点击检查。"
     if version == "1.4.26":
