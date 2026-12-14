@@ -91,6 +91,8 @@ with tempfile.TemporaryDirectory(dir=folder) as work:
     if version == "0.1.36":
         ET.SubElement(item, "description").text = "智能剪辑沿用课堂人物调色、固定封面和已保存的字幕字体，自动铺配乐与提示音。片头保留发音前的自然间隙，播放器会预读原声再起播。"
 
+    if version == "1.4.31":
+        ET.SubElement(item, "description").text = "新增六角色审片，支持按时间回看、调低配乐和复核。课堂封面新增 AI 标题策划，按原话核验候选并以百分制排序。语义分析和标题生成需要本机主题模型。"
     if version == "1.4.30":
         ET.SubElement(item, "description").text = "智能剪辑在 Codex 登录模式下自动同步本机可见的模型及思考强度，保留上次选择。"
     if version == "1.4.29":
