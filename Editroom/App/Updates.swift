@@ -95,6 +95,7 @@ final class Updates: ObservableObject {
     private let delegate = PersonalFeedDelegate()
     private lazy var controller = SPUStandardUpdaterController(startingUpdater: false, updaterDelegate: delegate, userDriverDelegate: nil)
     private var started = false
+    private var checkedAtLaunch = false
     func start() {
         guard !started, !CommandLine.arguments.dropFirst().contains(where: { $0.hasPrefix("--") }) else { return }
         started = true
@@ -108,12 +109,26 @@ final class Updates: ObservableObject {
                     case .success(let url):
                         self.delegate.url = url
                         self.controller.startUpdater()
+                        if self.controller.updater.updateCheckInterval > 1800 {
+                            self.controller.updater.updateCheckInterval = 1800
+                        }
                         self.controller.updater.publisher(for: \.canCheckForUpdates).receive(on: RunLoop.main).assign(to: &self.$canCheck)
+                        self.scheduleLaunchCheck()
                     case .failure(let error): self.problem = error.localizedDescription
                     }
                 }
             }
         } catch { problem = error.localizedDescription }
+    }
+
+    private func scheduleLaunchCheck() {
+        guard !checkedAtLaunch else { return }
+        checkedAtLaunch = true
+        Task {
+            try? await Task.sleep(for: .seconds(3))
+            guard self.canCheck, self.controller.updater.automaticallyChecksForUpdates, !self.contacting else { return }
+            self.controller.updater.checkForUpdatesInBackground()
+        }
     }
     var automatic: Bool {
         get { controller.updater.automaticallyChecksForUpdates }

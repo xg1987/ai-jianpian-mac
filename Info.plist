@@ -44,6 +44,8 @@
 	<string>在本机将课程原声转为讲稿和字幕，或将口述的剪辑要求转为文字。</string>
 	<key>SUEnableAutomaticChecks</key>
 	<true/>
+	<key>SUScheduledCheckInterval</key>
+	<integer>1800</integer>
 	<key>SUFeedURL</key>
 	<string>http://127.0.0.1/appcast.xml</string>
 	<key>SUPublicEDKey</key>

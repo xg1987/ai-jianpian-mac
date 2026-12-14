@@ -91,6 +91,8 @@ with tempfile.TemporaryDirectory(dir=folder) as work:
     if version == "0.1.36":
         ET.SubElement(item, "description").text = "智能剪辑沿用课堂人物调色、固定封面和已保存的字幕字体，自动铺配乐与提示音。片头保留发音前的自然间隙，播放器会预读原声再起播。"
 
+    if version == "1.4.27":
+        ET.SubElement(item, "description").text = "优化自动更新弹出体验：将自动检测间隔从 24 小时缩短为 30 分钟，并在启动 3 秒后静默检查一次更新；检测到新版本时自动弹出更新提示窗，无需手动点击检查。"
     if version == "1.4.26":
         ET.SubElement(item, "description").text = "修复讲稿选段模式下智能剪辑失败时被笼统提示“未应用”而掩盖真实报错（如额度上限、登录失效）的问题；修复右侧智能剪辑面板选段文本与结果提示上下重叠遮挡的排版问题；并在 ChatGPT 列表加入 GPT-6.3-Astra。"
     if version == "1.4.25":
