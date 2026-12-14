@@ -162,6 +162,8 @@ final class MagicAgent: ObservableObject {
         case "high": "高"
         case "max": "最高"
         case "xhigh": "很高"
+        case "ultra": "超高"
+        case "persistent": "持续推理"
         default: e.prefix(1).uppercased() + e.dropFirst()
         }
     }
@@ -170,7 +172,43 @@ final class MagicAgent: ObservableObject {
         switch e {
         case "low": "最快"
         case "max": "最慢"
+        case "ultra": "自动委派，用量较高"
+        case "persistent": "持续处理至完成"
         default: ""
+        }
+    }
+
+    private static let codexCatalog = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent(".codex/models_cache.json")
+    private var catalogDate: Date?
+    private lazy var codexOptions = Self.readCodexOptions() ?? []
+
+    private static func readCodexOptions() -> [ModelOption]? {
+        guard let data = try? Data(contentsOf: codexCatalog),
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let entries = root["models"] as? [[String: Any]] else { return nil }
+        var seen = Set<String>()
+        return entries.compactMap { entry in
+            guard entry["visibility"] as? String == "list",
+                  let id = entry["slug"] as? String, !id.isEmpty, seen.insert(id).inserted else { return nil }
+            let name = entry["display_name"] as? String ?? id
+            let levels = entry["supported_reasoning_levels"] as? [[String: Any]] ?? []
+            var unique = Set<String>()
+            let efforts = levels.compactMap { $0["effort"] as? String }
+                .filter { !$0.isEmpty && unique.insert($0).inserted }
+            let preferred = entry["default_reasoning_level"] as? String ?? ""
+            return ModelOption(id: id, name: name.isEmpty ? id : name, efforts: efforts,
+                               defaultEffort: efforts.contains(preferred) ? preferred : efforts.first ?? "")
+        }
+    }
+
+    func refreshCodexCatalog() {
+        let date = try? Self.codexCatalog.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+        guard let date, date != catalogDate, let options = Self.readCodexOptions() else { return }
+        catalogDate = date
+        if options != codexOptions {
+            objectWillChange.send()
+            codexOptions = options
         }
     }
 
@@ -187,24 +225,7 @@ final class MagicAgent: ObservableObject {
                 ("claude-haiku-5-5", "Haiku 5.5", "极速"), ("claude-fable-5-2", "Fable 5.2", "高阶能力"),
             ].map { ModelOption(id: $0.0, name: $0.1, blurb: $0.2, efforts: efforts) }
         case .chatgpt:
-            // Just these, in this order. Names and efforts come from Codex's own list when it has them.
-            let picks = [("gpt-6.3-astra", "GPT-6.3-Astra"), ("gpt-6.2-sol", "GPT-6.2-Sol"), ("gpt-6.2-astra", "GPT-6.2-Astra"),
-                         ("gpt-6.1-terra", "GPT-6.1-Terra"), ("gpt-6-luna", "GPT-6-Luna")]
-            let file = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex/models_cache.json")
-            var known: [String: [String: Any]] = [:]
-            if let data = try? Data(contentsOf: file),
-               let models = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["models"] as? [[String: Any]] {
-                for m in models { if let slug = m["slug"] as? String { known[slug] = m } }
-            }
-            return picks.compactMap { slug, name in
-                let m = known[slug]
-                // Not listed by Codex on this Mac: this plan doesn't offer it.
-                if !known.isEmpty, m == nil { return nil }
-                // Not "ultra": it hands parts of the job to more agents, which costs much more.
-                let efforts = (m?["supported_reasoning_levels"] as? [[String: Any]])?.compactMap { $0["effort"] as? String }.filter { $0 != "ultra" }
-                return ModelOption(id: slug, name: name, efforts: efforts ?? ["low", "medium", "high", "xhigh"],
-                                   defaultEffort: m?["default_reasoning_level"] as? String ?? "medium")
-            }
+            return codexOptions
         case .gemini:
             return [
                 ("gemini-3.5-flash", "Gemini 3.5 Flash", "推荐"),

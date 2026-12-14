@@ -91,6 +91,8 @@ with tempfile.TemporaryDirectory(dir=folder) as work:
     if version == "0.1.36":
         ET.SubElement(item, "description").text = "智能剪辑沿用课堂人物调色、固定封面和已保存的字幕字体，自动铺配乐与提示音。片头保留发音前的自然间隙，播放器会预读原声再起播。"
 
+    if version == "1.4.30":
+        ET.SubElement(item, "description").text = "智能剪辑在 Codex 登录模式下自动同步本机可见的模型及思考强度，保留上次选择。"
     if version == "1.4.29":
         ET.SubElement(item, "description").text = "彻底修复 Gemini CLI 退出码 42（stdin 吞输入与空 -p 参数）及 True color/STARTUP 英文噪音警告；准确校检 google_accounts.json active 登录状态并默认引导个人用户使用可用性稳定的 Gemini API Key 模式，经真实运行与 SelfTest 验证通过。"
     if version == "1.4.28":

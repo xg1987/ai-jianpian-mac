@@ -1074,6 +1074,13 @@ private struct ModelChip: View {
         .buttonStyle(.plain)
         .menuIndicator(.hidden)
         .fixedSize()
+        .task(id: kind) {
+            guard kind == .chatgpt else { return }
+            while !Task.isCancelled {
+                ai.refreshCodexCatalog()
+                do { try await Task.sleep(for: .seconds(5)) } catch { return }
+            }
+        }
         .help("选择用于剪辑的 \(kind.name) 模型")
     }
 }
