@@ -271,7 +271,7 @@ enum ClassroomCut {
             }
             try Task.checkCancellation()
             let winner = plan?.picks.first
-            let selected = winner.flatMap { $0.total >= 75 ? $0.title : nil }
+            let selected = winner.flatMap { $0.total >= 80 ? $0.title : nil }
             let candidates = [explicit, keepTitle ? base.firstFrameCover?.title : nil, selected, proposedTitle, heading?.text.string, sameSelection ? previous?.title : nil,
                               excerpt?.topic, selectedWords, subtitleFallback]
             let title = candidates.compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }.first { !$0.isEmpty } ?? ""

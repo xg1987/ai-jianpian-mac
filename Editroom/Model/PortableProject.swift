@@ -40,6 +40,12 @@ enum PortableProject {
                       to destination: URL) throws -> URL {
         let fm = FileManager.default
         guard !fm.fileExists(atPath: destination.path) else { throw ProjectFileIssue("目标位置已有同名项目，请换一个名称。") }
+        let paths = snapshot.assets.flatMap { [$0.path, $0.playablePath].compactMap { $0 } }
+            + snapshot.clips.compactMap { clip in clip.grade?.look }.filter { BuiltInLook.named($0) == nil }
+        let missing = Set(paths.filter { !fm.isReadableFile(atPath: $0) }).sorted()
+        guard missing.isEmpty else {
+            throw ProjectFileIssue("请先重新关联以下文件，再打包工程。\n" + missing.joined(separator: "\n"))
+        }
         let stage = destination.deletingLastPathComponent().appendingPathComponent(".打包-" + UUID().uuidString)
         try fm.createDirectory(at: stage, withIntermediateDirectories: false)
         defer { try? fm.removeItem(at: stage) }
@@ -126,7 +132,15 @@ extension EditorModel {
         panel.title = "打包工程"
         panel.prompt = "打包"
         panel.directoryURL = fileURL?.deletingLastPathComponent()
-        panel.message = "将可编辑工程、原片、配乐及已有讲稿复制到一个文件夹。"
+        var fonts = project.clips.filter { $0.kind == .text }.map { $0.text.fontName }
+        fonts.append(contentsOf: [project.captions?.style.fontName, project.firstFrameCover?.titleStyle?.fontName].compactMap { $0 })
+        fonts.append(contentsOf: (project.savedCaptionTracks ?? []).compactMap { $0.track.style.fontName })
+        let requiredFonts = Set(fonts.filter { !$0.isEmpty && $0 != EditorTypeface.font(ofSize: 32).fontName }).sorted()
+        var message = "将可编辑工程、原片、配乐及已有讲稿复制到一个文件夹。"
+        if !requiredFonts.isEmpty {
+            message += "\n接手的 Mac 需要安装工程使用的字体 " + requiredFonts.joined(separator: "、")
+        }
+        panel.message = message
         panel.nameFieldStringValue = String(Project.exportFileStem(tabDisplayTitle).prefix(60)) + "-工程包"
         guard panel.runModal() == .OK, let destination = panel.url else { return }
         commitLive()

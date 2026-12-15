@@ -71,9 +71,7 @@ enum SelfTest {
                               review.coverage[.qa]?.contains("读取失败 0 帧") == true else { exit(3) }
                     }
                     try await waitForReport()
-                    guard model.project == before, !review.reductions.isEmpty else { exit(4) }
-                    review.repair(model)
-                    try await waitForReport()
+                    guard review.canRestoreInitial, !review.applied.isEmpty else { exit(4) }
                     guard review.reductions.isEmpty else { log("Music still too loud"); exit(10) }
                     var expected = before
                     for j in expected.clips.indices where expected.clips[j].id == loud.clips[bed].id {

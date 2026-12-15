@@ -91,6 +91,8 @@ with tempfile.TemporaryDirectory(dir=folder) as work:
     if version == "0.1.36":
         ET.SubElement(item, "description").text = "智能剪辑沿用课堂人物调色、固定封面和已保存的字幕字体，自动铺配乐与提示音。片头保留发音前的自然间隙，播放器会预读原声再起播。"
 
+    if version == "1.4.32":
+        ET.SubElement(item, "description").text = "课件推荐支持回听前后句和查找已剪作品；标题候选上限五个；审片自动调整可核验的配乐和空档，复核后可恢复初剪；新增成片播放检查、课堂剪辑偏好和跨 Mac 工程素材检查。"
     if version == "1.4.31":
         ET.SubElement(item, "description").text = "新增六角色审片，支持按时间回看、调低配乐和复核。课堂封面新增 AI 标题策划，按原话核验候选并以百分制排序。语义分析和标题生成需要本机主题模型。"
     if version == "1.4.30":

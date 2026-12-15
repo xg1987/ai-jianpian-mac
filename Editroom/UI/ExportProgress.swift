@@ -1,4 +1,5 @@
 import SwiftUI
+import AVKit
 
 /// Toolbar pill for exports running in the background: progress and time left, or the result.
 /// Click it for the list, to cancel one or show a finished file.
@@ -57,6 +58,7 @@ struct ExportProgressPill: View {
 
 private struct ExportList: View {
     @ObservedObject var queue: ExportQueue
+    @State private var preview: ExportQueue.Item?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -74,6 +76,9 @@ private struct ExportList: View {
                     case .running, .waiting:
                         IconButton(symbol: "xmark", size: 22, help: "Cancel") { queue.cancel(item.id) }
                     case .done:
+                        if item.settings.format == .mp4 {
+                            Button("检查成片") { preview = item }.controlSize(.small)
+                        }
                         IconButton(symbol: "magnifyingglass", size: 22, help: "Show in Finder") {
                             NSWorkspace.shared.activateFileViewerSelecting([item.url])
                         }
@@ -93,8 +98,11 @@ private struct ExportList: View {
                     .padding(12)
             }
         }
-        .frame(width: 300)
+        .frame(width: 350)
         .background(Theme.panel)
+        .sheet(item: $preview) { item in
+            ExportPlayback(item: item)
+        }
     }
 
     @ViewBuilder private func icon(_ status: ExportQueue.Status) -> some View {
@@ -121,5 +129,41 @@ private struct ExportList: View {
         case .failed(let m): return m
         case .cancelled: return kind + " · cancelled"
         }
+    }
+}
+
+private struct ExportPlayback: View {
+    let item: ExportQueue.Item
+    @Environment(\.dismiss) private var dismiss
+    @State private var player = AVPlayer()
+
+    var body: some View {
+        let output = item.settings.output(item.project)
+        let cuts = Array(Set(output.clips.filter { $0.kind == .video && $0.start > 0.15 }.map { $0.start })).sorted()
+        VStack(alignment: .leading, spacing: 12) {
+            Text(item.name).font(.headline)
+            VideoPlayer(player: player).frame(width: 560, height: 390)
+            HStack {
+                Button("首帧") { seek(0, play: false) }
+                Button("试听开头") { seek(0, play: true) }
+                Menu("回听切点") {
+                    ForEach(cuts, id: \.self) { time in
+                        Button(Timecode.short(time)) { seek(max(0, time - 1), play: true) }
+                    }
+                }.disabled(cuts.isEmpty)
+                Button("试听结尾") { seek(max(0, output.duration - 4), play: true) }
+                Spacer()
+                Button("关闭") { dismiss() }
+            }
+        }
+        .padding()
+        .onAppear { player.replaceCurrentItem(with: AVPlayerItem(url: item.url)) }
+        .onDisappear { player.pause(); player.replaceCurrentItem(with: nil) }
+    }
+
+    private func seek(_ time: Double, play: Bool) {
+        player.pause()
+        player.seek(to: CMTime(seconds: time, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+        if play { player.play() }
     }
 }

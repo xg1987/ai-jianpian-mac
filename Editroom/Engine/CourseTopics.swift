@@ -72,11 +72,41 @@ final class CourseTopics: ObservableObject {
         "\(Int((time.lowerBound * 1000).rounded()))-\(Int((time.upperBound * 1000).rounded()))"
     }
 
-    func recordCut(_ project: Project) {
+    struct CutFiles: Codable, Equatable {
+        var project: URL?
+        var export: URL?
+    }
+    @Published private(set) var cutFiles: [String: [String: CutFiles]] = [:]
+
+    func recordCut(_ project: Project, file: URL? = nil, export: URL? = nil) {
         guard let excerpt = project.courseSelection, excerpt.containsSpeech(in: project),
               let source = project.asset(excerpt.assetID) else { return }
         let key = Self.sourceKey(URL(fileURLWithPath: source.path))
-        mergeCompleted([Self.rangeKey(excerpt.time)], key: key)
+        let range = Self.rangeKey(excerpt.time)
+        mergeCompleted([range], key: key)
+        guard file != nil || export != nil else { return }
+        var files = cutFiles[key] ?? readCutFiles(key)
+        var entry = files[range] ?? CutFiles()
+        if let file, entry.project != file { entry.project = file; entry.export = nil }
+        if let export { entry.export = export }
+        files[range] = entry
+        if cutFiles[key] != files {
+            cutFiles[key] = files
+            UserDefaults.standard.set(try? JSONEncoder().encode(files), forKey: "courseCutFiles." + key)
+        }
+    }
+
+    private func readCutFiles(_ key: String) -> [String: CutFiles] {
+        guard let data = UserDefaults.standard.data(forKey: "courseCutFiles." + key) else { return [:] }
+        return (try? JSONDecoder().decode([String: CutFiles].self, from: data)) ?? [:]
+    }
+
+    static func overlapsCut(_ time: ClosedRange<Double>, ranges: Set<String>) -> Bool {
+        ranges.contains { key in
+            let endpoints = key.split(separator: "-").compactMap { Double($0) }.map { $0 / 1000 }
+            guard endpoints.count == 2 else { return false }
+            return min(time.upperBound, endpoints[1]) - max(time.lowerBound, endpoints[0]) >= 0.5
+        }
     }
 
     private func mergeCompleted(_ ranges: Set<String>, key: String) {
@@ -90,11 +120,12 @@ final class CourseTopics: ObservableObject {
     func loadCompleted(for asset: MediaAsset, file: URL?) async {
         let key = Self.sourceKey(URL(fileURLWithPath: asset.path))
         mergeCompleted([], key: key)
+        if cutFiles[key] == nil { cutFiles[key] = readCutFiles(key) }
         guard let folder = file?.deletingLastPathComponent().deletingLastPathComponent(),
               folder.lastPathComponent == key, folder.deletingLastPathComponent().lastPathComponent == "讲稿工程",
               scanned.insert(key).inserted else { return }
         let ranges = await Task.detached(priority: .utility) {
-            var found = Set<String>()
+            var found: [String: URL] = [:]
             let fm = FileManager.default
             for directory in (try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? [] {
                 let files = (try? fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
@@ -103,12 +134,17 @@ final class CourseTopics: ObservableObject {
                           let project = try? JSONDecoder().decode(SavedDocument.self, from: data).project,
                           let excerpt = project.courseSelection, excerpt.containsSpeech(in: project),
                           let source = project.asset(excerpt.assetID), Self.sourceKey(URL(fileURLWithPath: source.path)) == key else { continue }
-                    found.insert(Self.rangeKey(excerpt.time))
+                    found[Self.rangeKey(excerpt.time)] = url
                 }
             }
             return found
         }.value
-        mergeCompleted(ranges, key: key)
+        mergeCompleted(Set(ranges.keys), key: key)
+        var files = cutFiles[key] ?? readCutFiles(key)
+        for (range, url) in ranges where files[range]?.project == nil {
+            files[range, default: CutFiles()].project = url
+        }
+        cutFiles[key] = files
     }
     @Published private(set) var titles: [URL: [String]] = [:]
     @Published private(set) var recommendations: [URL: [CourseRecommendation]] = [:]

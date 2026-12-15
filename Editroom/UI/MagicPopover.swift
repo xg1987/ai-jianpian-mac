@@ -24,6 +24,17 @@ struct MagicRequestForm: View {
 
     private var hasEdit: Bool { model.project.clips.contains { $0.kind != .audio } }
 
+    @AppStorage("classroomEditingPreference") private var editingPreference = ""
+    @State private var usePreference = true
+    @State private var editingPreferences = false
+
+    private func preferredRequest(_ request: String) -> String {
+        let preference = editingPreference.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard usePreference, !preference.isEmpty, model.courseExcerpt != nil else { return request }
+        // Explicit instructions are last and take precedence over the saved style.
+        return "课堂剪辑偏好（本次要求优先）：\(preference)\n" + request
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             if hasEdit {
@@ -32,6 +43,22 @@ struct MagicRequestForm: View {
                     if model.project.firstFrameCover?.classroomPlate != nil {
                         HeadlineButton(model:model).id(ObjectIdentifier(model)).fixedSize()
                     }
+                }
+            }
+            if model.courseExcerpt != nil {
+                HStack {
+                    Button("课堂剪辑偏好") { editingPreferences.toggle() }
+                    if !editingPreference.isEmpty {
+                        Toggle("本次采用", isOn: $usePreference)
+                    }
+                }
+                .popover(isPresented: $editingPreferences) {
+                    VStack(alignment: .leading) {
+                        Text("我的课堂剪辑偏好").font(.headline)
+                        Text("填写常用剪法。当前剪辑要求优先。").font(.caption)
+                        TextEditor(text: $editingPreference).frame(width: 300, height: 90)
+                        Button("完成") { editingPreferences = false }
+                    }.padding()
                 }
             }
             content
@@ -256,13 +283,13 @@ struct MagicRequestForm: View {
         guard voice.phase == .idle else { return }
         let text = request.trimmingCharacters(in: .whitespacesAndNewlines)
         model.addMagicPrompt(text, tab: .local)
-        LocalMagic.run(text, model: model)
+        LocalMagic.run(preferredRequest(text), model: model)
     }
 
     private func go(_ kind: MagicAgent.Kind) {
         guard voice.phase == .idle else { return }
         model.addMagicPrompt(request, tab: ai.tab)
-        ai.start(request: request, with: kind, model: model)
+        ai.start(request: preferredRequest(request), with: kind, model: model)
     }
 }
 

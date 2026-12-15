@@ -344,6 +344,10 @@ final class ExportQueue: ObservableObject {
         case .done:
             items[i].reached = exporter.reached
             items[i].status = .done
+            let item = items[i]
+            if item.settings.format == .mp4, !item.settings.rangeOnly {
+                CourseTopics.shared.recordCut(item.project, export: item.url)
+            }
         case .failed(let message): items[i].status = .failed(message)
         case .idle: items[i].status = .cancelled
         }

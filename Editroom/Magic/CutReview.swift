@@ -19,6 +19,16 @@ final class CutReview: ObservableObject {
     @Published var reductions: [UUID:Double] = [:]
     private var job: Task<Void,Never>?
     private var checked: Project?
+    private var initialCut: Project?
+    @Published private(set) var applied: [String] = []
+
+    var canRestoreInitial: Bool { ready && initialCut != nil }
+
+    func restoreInitial(_ model: EditorModel) {
+        guard checked == model.project, let initialCut else { return }
+        model.mutate { $0 = initialCut }
+        start(model)
+    }
     var active: Bool { job != nil || checked != nil }
     var ready: Bool { checked != nil }
     func invalidate() {
@@ -30,15 +40,20 @@ final class CutReview: ObservableObject {
         notes = []
         coverage = [:]
         reductions = [:]
+        applied = []
+        initialCut = nil
     }
-    func start(_ model: EditorModel) {
+    func start(_ model: EditorModel, automatic: Bool = false, round: Int = 1,
+               initial: Project? = nil, changes: [String] = []) {
         invalidate()
         let p = model.project
         guard p.duration > 0, p.clips.contains(where: { $0.kind == .video }) else {
             stage = "需要视频片段"
             return
         }
-        stage = "准备审片"
+        initialCut = initial
+        applied = changes
+        stage = round == 1 ? "准备审片" : "复核第 \(round) 轮"
         job = Task { [weak model] in
             try? await Task.sleep(for: .milliseconds(650))
             guard !Task.isCancelled, let model, model.project == p else { return }
@@ -50,24 +65,56 @@ final class CutReview: ObservableObject {
             guard !Task.isCancelled else { return }
             await semantics(lines)
             guard !Task.isCancelled, p == model.project else { return }
+            if automatic, round < 3, applyVerifiedFixes(p, lines: lines, model: model, round: round) { return }
             checked = p
             job = nil
-            stage = "审片报告 · \(notes.count) 处提醒"
+            stage = "审片报告 · 已修复 \(applied.count) 项 · \(notes.count) 处提醒"
         }
     }
     func repair(_ model: EditorModel) {
         guard let checked, checked == model.project, !reductions.isEmpty else { return }
-        let delta = reductions
-        model.mutate { p in
-            for i in p.clips.indices {
-                let c = p.clips[i]
-                if let d = delta[c.id], p.track(c.trackID)?.locked == false {
-                    p.clips[i].gainDB = min(c.gainDB, max(-48, c.gainDB - d))
+        _ = applyVerifiedFixes(checked, lines: [], model: model, round: 3)
+    }
+
+    private func applyVerifiedFixes(_ project: Project, lines: [CaptionBlock], model: EditorModel, round: Int) -> Bool {
+        var revised = project
+        var edits = applied
+        let original = initialCut ?? project
+        for index in revised.clips.indices {
+            let clip = revised.clips[index]
+            if let db = reductions[clip.id], revised.track(clip.trackID)?.locked == false {
+                let gain = max(-48, clip.gainDB - db)
+                if gain < clip.gainDB {
+                    revised.clips[index].gainDB = gain
+                    edits.append("配乐降低 \(Int((clip.gainDB - gain).rounded())) dB")
                 }
             }
         }
-        start(model)
+        // Close only a short interval where every track is empty and no subtitle crosses the gap.
+        // Keep covers, manual captions, saved caption tracks and range markers intact.
+        if !lines.isEmpty, revised.firstFrameCover?.sourceTime == nil,
+           revised.captions?.manual?.isEmpty != false, revised.savedCaptionTracks?.isEmpty != false,
+           revised.inPoint == nil, revised.outPoint == nil, revised.markerList.isEmpty,
+           !revised.clips.contains(where: { revised.isLocked($0.trackID) }) {
+            let clips = revised.clips.sorted { $0.start < $1.start }
+            var end = 0.0
+            for clip in clips {
+                let gap = clip.start - end
+                if gap >= 0.25, gap <= 1.0,
+                   !lines.contains(where: { $0.start < clip.start && $0.end > end }) {
+                    revised.rippleRemove(from: end, to: clip.start, tracks: Set(clips.map(\.trackID)))
+                    edits.append(String(format: "移除 %.2f 秒空时间线", gap))
+                    break
+                }
+                end = max(end, clip.end)
+            }
+        }
+        guard revised != project else { return false }
+        model.mutate { $0 = revised }
+        start(model, automatic: round < 3, round: min(3, round + 1), initial: original, changes: edits)
+        return true
     }
+
     func flag(_ role: Role, _ t: Double, _ msg: String) {
         notes.append(Note(role: role, time: max(0,t), message: msg))
     }
@@ -277,6 +324,12 @@ struct CutReviewBar: View {
                 VStack(alignment:.leading,spacing:12) {
                     Text("六角色审片").font(.headline)
                     Text(review.stage).foregroundStyle(.secondary)
+                    if !review.applied.isEmpty {
+                        Text(review.applied.joined(separator: " · ")).font(.caption)
+                        if review.canRestoreInitial {
+                            Button("恢复初剪") { review.restoreInitial(model) }
+                        }
+                    }
                     ScrollView {
                         VStack(alignment:.leading,spacing:12) {
                             ForEach(CutReview.Role.allCases,id:\.self) { role in

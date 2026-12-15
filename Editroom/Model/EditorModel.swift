@@ -1054,7 +1054,7 @@ final class EditorModel: ObservableObject {
         redoKnown.removeAll()
         project = p
         didChange()
-        if origin == .smartEdit { cutReview.start(self) }
+        if origin == .smartEdit { cutReview.start(self, automatic: true) }
     }
 
     /// A change that belongs to the last undo step (Magic's captions on the cut it just made): one Undo takes
@@ -1071,7 +1071,7 @@ final class EditorModel: ObservableObject {
         redoKnown.removeAll()
         project = p
         didChange()
-        if reviewing { cutReview.start(self) }
+        if reviewing { cutReview.start(self, automatic: true) }
     }
 
     /// Continuous change (drag, slider). Coalesces into a single undo step.
@@ -1114,7 +1114,7 @@ final class EditorModel: ObservableObject {
         guard let snapshot = liveSnapshot else { return }
         liveSnapshot = nil
         if snapshot != project {
-            if origin == .smartEdit { CourseTopics.shared.recordCut(project); cutReview.start(self) }
+            if origin == .smartEdit { CourseTopics.shared.recordCut(project); cutReview.start(self, automatic: true) }
             undoStack.append(HistoryStep(project: snapshot, origin: origin))
             redoStack.removeAll()
             redoKnown.removeAll()
@@ -3419,6 +3419,7 @@ final class EditorModel: ObservableObject {
             fileURL = url
             isDirty = false
             lastSession = url.path
+            CourseTopics.shared.recordCut(project, file: url)
         } catch {
             importError = "Couldn't save to \(url.lastPathComponent)."
         }
@@ -3593,6 +3594,25 @@ final class EditorModel: ObservableObject {
         }
     }
 
+    private func locateMissingInDirectory() {
+        let panel = NSOpenPanel()
+        panel.title = "选取素材目录"
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        guard panel.runModal() == .OK, let folder = panel.url else { return }
+        Task {
+            for asset in missingAssets {
+                guard missingAssets.contains(where: { $0.id == asset.id }) else { continue }
+                let candidate = folder.appendingPathComponent(URL(fileURLWithPath: asset.path).lastPathComponent)
+                if FileManager.default.isReadableFile(atPath: candidate.path) {
+                    _ = await relink(asset.id, to: candidate)
+                }
+            }
+            let remaining = missingAssets.map { URL(fileURLWithPath: $0.path).lastPathComponent }
+            if !remaining.isEmpty { importError = "仍有素材未找到。\n" + remaining.joined(separator: "\n") }
+        }
+    }
+
     private func offerToLocateMissing() {
         let missing = missingAssets
         guard let first = missing.first else { return }
@@ -3612,8 +3632,13 @@ final class EditorModel: ObservableObject {
         alert.messageText = missing.count == 1 ? "1 media file is missing" : "\(missing.count) media files are missing"
         alert.informativeText = names.joined(separator: "\n") + (missing.count > names.count ? "\n…" : "")
             + "\n\nLocate one and any others in the same folder are found too."
-        alert.addButton(withTitle: "Locate…")
-        alert.addButton(withTitle: "Not Now")
-        if alert.runModal() == .alertFirstButtonReturn { locate(first.id, thenOthers: true) }
+        alert.addButton(withTitle: "选择素材目录")
+        alert.addButton(withTitle: "逐个关联")
+        alert.addButton(withTitle: "稍后")
+        switch alert.runModal() {
+        case .alertFirstButtonReturn: locateMissingInDirectory()
+        case .alertSecondButtonReturn: locate(first.id, thenOthers: true)
+        default: break
+        }
     }
 }

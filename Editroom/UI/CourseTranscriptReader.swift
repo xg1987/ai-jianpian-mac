@@ -236,6 +236,7 @@ private struct CourseSourceReader: View {
     @State private var courseReading: CourseReadingArchive?
     @State private var selected: CourseExcerpt?
     @State private var recommendedOnly = false
+    @State private var includeCompleted = false
     @AppStorage("magicEnabled") private var magicEnabled = true
     @State private var exportFailure: String?
     @State private var offline = false
@@ -296,6 +297,12 @@ private struct CourseSourceReader: View {
                     filterButton("只看推荐", count: allPicks == nil ? nil : picks.count, active: recommendedOnly) {
                         recommendedOnly = true; selected = nil
                     }
+                    if recommendedOnly, (topics.completed[sourceKey]?.isEmpty == false) {
+                        filterButton(includeCompleted ? "含已剪" : "显示已剪", active: includeCompleted) {
+                            includeCompleted.toggle()
+                            selected = nil
+                        }
+                    }
                     Spacer(minLength: 2)
                     if topics.recommendations[asset.url] != nil {
                         Text(topics.isGenerating(asset.url) ? "已通读 \(document.headings.count) 段" : "已通读 \(document.headings.count) 段 · 100%")
@@ -330,6 +337,18 @@ private struct CourseSourceReader: View {
                             model.audition(asset, from: selected.time.lowerBound, to: selected.time.upperBound)
                         } label: {
                             Label("试听选段", systemImage: "play.fill")
+                        }
+                        .buttonStyle(CourseSelectionButtonStyle(primary: false))
+                        Button {
+                            guard let selected else { return }
+                            let sentences = document.reviewSentences
+                            let before = sentences.last { $0.end <= selected.time.lowerBound }
+                            let after = sentences.first { $0.start >= selected.time.upperBound }
+                            let start = max(0, selected.time.lowerBound - 12, before?.start ?? selected.time.lowerBound)
+                            let end = min(asset.duration, selected.time.upperBound + 12, after?.end ?? selected.time.upperBound)
+                            model.audition(asset, from: start, to: end)
+                        } label: {
+                            Label("听前后句", systemImage: "waveform")
                         }
                         .buttonStyle(CourseSelectionButtonStyle(primary: false))
                         if magicEnabled {
@@ -434,7 +453,8 @@ private struct CourseSourceReader: View {
     }
 
     @ViewBuilder private func recommendationList(_ doc: CourseReadingDocument) -> some View {
-        if picks.isEmpty {
+        let visible = includeCompleted ? (allPicks ?? []) : picks
+        if visible.isEmpty {
             VStack(spacing: 9) {
                 if topics.isGenerating(asset.url) {
                     Text("正在分析整课讲稿").font(.headline).foregroundStyle(Theme.text)
@@ -452,9 +472,12 @@ private struct CourseSourceReader: View {
         } else {
             ScrollView {
                 VStack(alignment: .leading, spacing: 8) {
-                    ForEach(picks) { pick in
+                    ForEach(visible) { pick in
                         if let time = pick.time(in: doc.reviewSentences) {
                             let chosen = selected?.time == time
+                            let key = CourseTopics.rangeKey(time)
+                            let completed = topics.completed[sourceKey] ?? []
+                            let files = topics.cutFiles[sourceKey]?[key]
                             Button {
                                 selected = doc.excerpt(for: pick, asset: asset.id)
                             } label: {
@@ -462,7 +485,11 @@ private struct CourseSourceReader: View {
                                     HStack(spacing: 7) {
                                         Text(CourseReadingDocument.clock(time.lowerBound) + " – " + CourseReadingDocument.clock(time.upperBound))
                                             .monospacedDigit()
-                                        Text(pick.badge).foregroundStyle(Theme.accent)
+                                        Text(completed.contains(key) ? (files?.export == nil ? "已成片" : "已导出") : "待剪")
+                                            .foregroundStyle(Theme.accent)
+                                        if !completed.contains(key), CourseTopics.overlapsCut(time, ranges: completed) {
+                                            Text("与已剪片段重叠")
+                                        }
                                         Spacer(minLength: 1)
                                         if chosen { Image(systemName: "checkmark.circle.fill").foregroundStyle(Theme.accent) }
                                     }.font(.system(size: 11, weight: .semibold)).foregroundStyle(Theme.textDim)
@@ -480,6 +507,16 @@ private struct CourseSourceReader: View {
                             }
                             .buttonStyle(.plain).accessibilityLabel(pick.title)
                             .accessibilityValue(pick.reason).accessibilityAddTraits(chosen ? .isSelected : [])
+                            if let files {
+                                HStack {
+                                    if let url = files.project, FileManager.default.fileExists(atPath: url.path) {
+                                        Button("打开成片工程") { Workspace.shared.open(url) }
+                                    }
+                                    if let url = files.export, FileManager.default.fileExists(atPath: url.path) {
+                                        Button("查看导出文件") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+                                    }
+                                }
+                            }
                         }
                     }
                 }.padding(.horizontal, 12).padding(.vertical, 10)
