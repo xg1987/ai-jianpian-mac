@@ -132,7 +132,7 @@ final class CourseReadingDocument {
 
     func excerpt(for pick: CourseRecommendation, asset: UUID) -> CourseExcerpt? {
         guard let range = range(for: pick), let (time, quote, _) = selection(range) else { return nil }
-        return CourseExcerpt(assetID: asset, time: time, text: quote, topic: pick.title)
+        return CourseExcerpt(assetID: asset, time: time, text: quote, topic: pick.title, selectionAngle: CourseSelectionScore.evaluate(pick,in:reviewSentences)?.angle)
     }
 
     func selection(_ range: NSRange) -> (ClosedRange<Double>, String, String?)? {
@@ -239,24 +239,62 @@ private struct CourseSourceReader: View {
     @State private var selected: CourseExcerpt?
     @State private var recommendedOnly = false
     @State private var includeCompleted = false
-    @State private var scoreOrder = 0
+    @AppStorage("course.order.v2") private var scoreOrder = 2
+    @State private var expressions = [String:CourseExpression]()
+    @State private var expressionStatus = ""
+    @AppStorage(ClassroomDefaults.enabledKey) private var learning = false
+    @AppStorage(ClassroomDefaults.samplesKey) private var learnedData = Data()
+    @State private var reportsOpen = false
     @State private var viewerScores = [String:ViewerReport]()
     @AppStorage("courseSelectionFeedbackV1") private var feedback = Data()
     private var history:[String:SelectionFeedback] {
         (try? JSONDecoder().decode([String:SelectionFeedback].self,from:feedback)) ?? [:]
     }
+    private struct ExpressionRequest: Equatable {
+        let source:String
+        let picks:[CourseRecommendation]?
+        let offline:Bool
+    }
+
+    private func analyzeExpressions(_ doc:CourseReadingDocument) async {
+        expressionStatus = ""
+        guard !offline, !sourceKey.isEmpty,let list = topics.recommendations[asset.url],!list.isEmpty else { return }
+        let sentences = doc.reviewSentences
+        let url = asset.url
+        let source = sourceKey
+        var results = [String:CourseExpression]()
+        for (i,pick) in list.enumerated() {
+            guard !Task.isCancelled else { return }
+            guard !pick.isSourceAlternative,let t = pick.time(in:sentences) else { continue }
+            let key = source + ":" + CourseTopics.rangeKey(t)
+            if let cached = expressions[key] { results[key] = cached; continue }
+            expressionStatus = "情绪线索分析 " + String(i+1) + "/" + String(list.count)
+            let text = (pick.first...pick.last).map { pick.originalText(at:$0,in:sentences) }.joined()
+            let pauses = (pick.first..<pick.last).filter { sentences[$0+1].start-sentences[$0].end > 0.8 }.count
+            results[key] = await CourseExpression.analyze(url,time:t,text:text,pauses:pauses)
+        }
+        guard !Task.isCancelled, source == sourceKey, url == asset.url else { return }
+        expressions = CourseExpression.calibrated(results)
+        expressionStatus = results.isEmpty ? "" : "已分析 " + String(results.count) + " 条 · 悬停看依据"
+    }
     private func ordered(_ choices:[CourseRecommendation], doc:CourseReadingDocument) -> [CourseRecommendation] {
         if scoreOrder == 0 { return choices }
         if scoreOrder == 1 { return CourseSelectionScore.sorted(choices,in:doc.reviewSentences) }
         let saved = history
+        let profile = ClassroomDefaults.current
+        let recent = learning ? ((try? JSONDecoder().decode([ClassroomDefaults.Sample].self,from:learnedData)) ?? []) : []
+        let angles = recent.suffix(20).compactMap { $0.selection }
         let scores = choices.map { pick -> Int in
             guard let score = CourseSelectionScore.evaluate(pick,in:doc.reviewSentences),
                   let time = pick.time(in:doc.reviewSentences) else { return -100 }
             let vote = saved[sourceKey + ":" + CourseTopics.rangeKey(time)]?.vote ?? 0
             let prior = viewerScores[sourceKey + ":" + CourseTopics.rangeKey(time)]?.score ?? score.total
             let length = time.upperBound-time.lowerBound
-            let timing = ClassroomDefaults.current.map { abs($0.seconds-length) <= 10 ? 4 : 0 } ?? 0
-            return (prior + score.total)/2 + SelectionFeedback.adjustment(score.angle,history:saved) + vote*10 + timing
+            let timing = profile.map { abs($0.seconds-length) <= 10 ? 4 : 0 } ?? 0
+            let delivery = expressions[sourceKey + ":" + CourseTopics.rangeKey(time)]?.bonus ?? 0
+            let preference = min(5,angles.filter { $0 == score.angle }.count)
+            let base = (prior + score.total)/2 + SelectionFeedback.adjustment(score.angle,history:saved)
+            return base + vote*10 + timing + delivery + preference
         }
         return choices.indices.sorted { scores[$0] > scores[$1] }.map { choices[$0] }
     }
@@ -357,7 +395,16 @@ private struct CourseSourceReader: View {
                         Spacer()
                         Text("待剪 \(picks.filter { !$0.isSourceAlternative }.count) · 原话备选 \(picks.filter { $0.isSourceAlternative }.count)").font(.caption).foregroundStyle(Theme.textDim)
                     }.padding(.horizontal,16).padding(.vertical,6)
+                    HStack {
+                        Text(expressionStatus).font(.caption).lineLimit(1)
+                        Spacer()
+                        Button("视频号数据") { reportsOpen = true }.font(.caption)
+                    }.padding(.horizontal,16)
+                    .sheet(isPresented:$reportsOpen) { ChannelReportPanel() }
                     recommendationList(document)
+                        .task(id:ExpressionRequest(source:sourceKey,picks:topics.recommendations[asset.url],offline:offline)) {
+                            await analyzeExpressions(document)
+                        }
                 } else {
                     CourseReadingText(document: document, play: { if !offline { model.audition(asset, from: $0) } },
                                       selectPick: { selected = document.excerpt(for: $0, asset: asset.id) },
@@ -567,8 +614,14 @@ private struct CourseSourceReader: View {
                             .accessibilityValue(pick.reason).accessibilityAddTraits(chosen ? .isSelected : [])
                             if let score = CourseSelectionScore.evaluate(pick,in:doc.reviewSentences) {
                                 let token = sourceKey + ":" + key
+                                if let cue = expressions[token] {
+                                    Text(cue.description).font(.caption).foregroundStyle(Theme.textDim).help(cue.detail)
+                                }
+                                if completed.contains(key) {
+                                    ChannelLink(token:token,angle:score.angle)
+                                }
                                 CourseInsight(pick:pick,doc:doc,asset:asset,waveform:model.media.waveforms[asset.id],
-                                              angle:score.angle,record:records[token],report:$viewerScores[token],replay:{ t in if !offline { model.audition(asset,from:t) } }) { entry in
+                                              cue:expressions[token],angle:score.angle,record:records[token],report:$viewerScores[token],replay:{ t in if !offline { model.audition(asset,from:t) } }) { entry in
                                     var updated = history
                                     updated[token] = entry
                                     if let data = try? JSONEncoder().encode(updated) { feedback = data }
@@ -793,9 +846,9 @@ struct SelectionFeedback: Codable {
     var likes = 0
     var completion: Double?
     var signal: Double {
-        guard views > 0, let completion else { return Double(vote) }
+        guard views > 0 else { return Double(vote) }
         let weight = min(1,Double(views)/500)
-        return Double(vote) + weight * ((completion-50)/100 + min(0.5,Double(likes)/Double(views)*5))
+        return Double(vote) + weight * (((completion ?? 50)-50)/100 + min(0.5,Double(likes)/Double(views)*5))
     }
     static func adjustment(_ angle:String, history:[String:Self]) -> Int {
         let entries = history.values.filter { $0.angle == angle }
@@ -844,6 +897,7 @@ private struct CourseInsight: View {
     let doc: CourseReadingDocument
     let asset:MediaAsset
     let waveform:Waveform?
+    let cue:CourseExpression?
     let angle:String
     let record:SelectionFeedback?
     @Binding var report:ViewerReport?
@@ -906,8 +960,12 @@ private struct CourseInsight: View {
                     }
                 }
             }
-            let video = await CourseVisualSample.summary(asset.url,time:time)
-            if !video.isEmpty { notes.append(video) }
+            if let cue {
+                notes = [cue.description,cue.detail]
+            } else {
+                let video = await CourseVisualSample.summary(asset.url,time:time)
+                if !video.isEmpty { notes.append(video) }
+            }
             let signals = notes.joined(separator:" · ")
             status = signals + " · 复评中"
             do {

@@ -29,7 +29,9 @@ enum SelfTest {
                     guard related == [4],SelectionFeedback.adjustment("示例",history:["a":SelectionFeedback(angle:"示例",vote:1)]) > 0 else { exit(4) }
                     if args.contains("--viewer-test"), let pick = sorted.first {
                         let speech = (pick.first...pick.last).map { pick.originalText(at:$0,in:doc.reviewSentences) }
-                        let visual = await CourseVisualSample.summary(URL(fileURLWithPath:args[i+2]),time:pick.time(in:doc.reviewSentences)!)
+                        let cues = await CourseExpression.analyze(URL(fileURLWithPath:args[i+2]),time:pick.time(in:doc.reviewSentences)!,text:speech.joined(),pauses:0)
+                        let visual = cues.description + " · " + cues.detail
+                        guard visual.contains("音量跨度"), visual.contains("有人脸"), visual.contains("音高跨度") else { log(visual); exit(7) }
                         guard !visual.isEmpty else { exit(5) }
                         log(visual)
                         let report = try await CourseTopics.shared.viewerReport(lines:speech,signals:visual)

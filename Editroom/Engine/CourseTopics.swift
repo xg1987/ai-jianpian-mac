@@ -90,7 +90,9 @@ final class CourseTopics: ObservableObject {
         if let file, entry.project != file { entry.project = file; entry.export = nil }
         if let export {
             entry.export = export
-            ClassroomDefaults.remember(project)
+            let token = key + ":" + range
+            ClassroomDefaults.remember(project, token:token)
+            ChannelReports.shared.register(token, title:project.displayTitle(fallback:export.deletingPathExtension().lastPathComponent), angle:excerpt.selectionAngle)
         }
         files[range] = entry
         if cutFiles[key] != files {
@@ -518,12 +520,40 @@ struct ClassroomDefaults: Codable {
         guard UserDefaults.standard.bool(forKey:enabledKey),let data = UserDefaults.standard.data(forKey:storageKey) else { return nil }
         return try? JSONDecoder().decode(Self.self,from:data)
     }
-    static func remember(_ project:Project) {
+    static let samplesKey = "course.exportSamples.v2"
+    struct Sample: Codable {
+        let token:String
+        let settings:ClassroomDefaults
+        let selection:String?
+    }
+    static var samples:[Sample] {
+        (try? JSONDecoder().decode([Sample].self,from:UserDefaults.standard.data(forKey:samplesKey) ?? Data())) ?? []
+    }
+    static func aggregate(_ entries:[Sample]) -> Self? {
+        guard !entries.isEmpty else { return nil }
+        func frequent<T:Hashable>(_ values:[T?]) -> T? {
+            var counts = [T?:Double]()
+            for (i,v) in values.reversed().enumerated() { counts[v,default:0] += pow(0.95,Double(i)) }
+            return values.reversed().max { counts[$0,default:0] < counts[$1,default:0] } ?? nil
+        }
+        let rows = entries.map { $0.settings }
+        let lengths = rows.map { $0.seconds }.sorted()
+        let median = (lengths[(lengths.count-1)/2] + lengths[lengths.count/2])/2
+        return Self(style:frequent(rows.map { $0.style }),bed:frequent(rows.map { $0.bed }),
+                    angle:frequent(rows.map { $0.angle }),seconds:median)
+    }
+    static func remember(_ project:Project, token:String) {
         guard UserDefaults.standard.bool(forKey:enabledKey), project.duration > 0 else { return }
         let music = project.clips.filter { $0.kind == .audio && project.asset($0.assetID)?.kind == .audio && $0.duration >= 8 }.max { $0.duration < $1.duration }
         let cover = project.firstFrameCover
         let angle = cover?.headlinePlan?.picks.first { $0.title == cover?.title }?.angle
         let settings = Self(style:project.captions?.style,bed:music.flatMap { project.asset($0.assetID)?.name },angle:angle,seconds:project.duration)
-        if let data = try? JSONEncoder().encode(settings) { UserDefaults.standard.set(data,forKey:storageKey) }
+        var rows = samples.filter { $0.token != token }
+        rows.append(Sample(token:token,settings:settings,selection:project.courseSelection?.selectionAngle))
+        rows = Array(rows.suffix(60))
+        guard let learned = aggregate(rows),let data = try? JSONEncoder().encode(learned),
+              let history = try? JSONEncoder().encode(rows) else { return }
+        UserDefaults.standard.set(history,forKey:samplesKey)
+        UserDefaults.standard.set(data,forKey:storageKey)
     }
 }

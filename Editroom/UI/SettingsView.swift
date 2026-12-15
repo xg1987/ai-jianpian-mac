@@ -152,10 +152,13 @@ private struct GeneralSettings: View {
             SettingsSection("Transcription") {
                 SpeechLanguageRow()
                 Divider().overlay(Theme.stroke)
-                SettingsRow("沿用上次课堂导出偏好",detail:"在本机记住下次导出的字幕样式、配乐、时长和标题类型，供新片使用。关闭即清除。") {
+                SettingsRow("持续学习课堂剪辑偏好",detail:"按最近 60 个不同选段的导出记录学习字幕、配乐、时长、选题和标题类型。仅本机，关闭清除学习记录。") {
                     Toggle("",isOn:$learnExports).labelsHidden().toggleStyle(.switch)
                         .onChange(of:learnExports) { _,enabled in
-                            if !enabled { UserDefaults.standard.removeObject(forKey:ClassroomDefaults.storageKey) }
+                            if !enabled {
+                                UserDefaults.standard.removeObject(forKey:ClassroomDefaults.storageKey)
+                                UserDefaults.standard.removeObject(forKey:ClassroomDefaults.samplesKey)
+                            }
                         }
                 }
                 SettingsRow("整课讲稿云端精选", detail: "开启后优先使用已配置 API 密钥的云端大模型筛选爆款选题，否则默认使用本机模型（不弹出钥匙串请求）。") {
