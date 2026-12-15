@@ -253,6 +253,8 @@ private struct CourseSourceReader: View {
     @State private var document: CourseReadingDocument?
     @State private var courseReading: CourseReadingArchive?
     @State private var selected: CourseExcerpt?
+    @State private var priorSelection: CourseExcerpt?
+    @State private var trial: CourseStoryPlan?
     @State private var mode = CourseReaderMode.fullText
     @AppStorage("course.order.v2") private var scoreOrder = 2
     @State private var expressions = [String:CourseExpression]()
@@ -378,6 +380,8 @@ private struct CourseSourceReader: View {
                     CourseReaderFilters(mode: mode, count: allPicks == nil ? nil : list.visible.count,
                                         hasCompleted: list.completedCount > 0) { next in
                         mode = next
+                        priorSelection = nil
+                        trial = nil
                         selected = nil
                     }
                     Spacer(minLength: 2)
@@ -417,10 +421,18 @@ private struct CourseSourceReader: View {
                         Button("视频号数据") { reportsOpen = true }.font(.caption)
                     }.padding(.horizontal,16)
                     .sheet(isPresented:$reportsOpen) { ChannelReportPanel() }
-                    recommendationList(document, picks: list.visible)
+                    if let priorSelection, let selected {
+                        CourseStoryPreview(model:model,asset:asset,original:priorSelection,expanded:selected,story:trial) {
+                            self.selected = priorSelection
+                            self.priorSelection = nil
+                            trial = nil
+                        }
+                    } else {
+                        recommendationList(document, picks: list.visible)
                         .task(id:ExpressionRequest(source:sourceKey,picks:topics.recommendations[asset.url],offline:offline)) {
                             await analyzeExpressions(document)
                         }
+                    }
                 } else {
                     CourseReadingText(document: document, play: { if !offline { model.audition(asset, from: $0) } },
                                       selectPick: { selected = document.excerpt(for: $0, asset: asset.id) },
@@ -435,10 +447,12 @@ private struct CourseSourceReader: View {
                     } else if let selected {
                         HStack {
                             Text(selected.timeLabel).monospacedDigit()
-                            if recommendedOnly, let expanded = document.includingPriorContext(selected) {
+                            if recommendedOnly, priorSelection == nil, let expanded = document.includingPriorContext(selected) {
                                 Button("补入上文 " + CourseReadingDocument.clock(expanded.time.lowerBound)) {
+                                    self.priorSelection = selected
                                     self.selected = expanded
-                                }.help("上文提到了同一问题的依据。点按扩大选段后可试听，重新点选推荐可还原。")
+                                    trial = courseReading.flatMap { CourseStoryPlan.propose(expanded,transcript:$0.transcript,fps:model.project.fps) }
+                                }.trialTarget("补入上文").help("上文提到了同一问题的依据。点按扩大选段后可试听，点还原选段可撤回。")
                             }
                         }
                     } else if recommendedOnly && !list.visible.isEmpty {
@@ -470,9 +484,9 @@ private struct CourseSourceReader: View {
                             Button {
                                 if let selected { model.prepareCourseEdit(selected) }
                             } label: {
-                                Label("交给智能剪辑", systemImage: "wand.and.stars")
+                                Label(priorSelection == nil ? "交给智能剪辑" : "整段交给助手", systemImage: "wand.and.stars")
                             }
-                            .buttonStyle(CourseSelectionButtonStyle(primary: true))
+                            .buttonStyle(CourseSelectionButtonStyle(primary: priorSelection == nil))
                         }
                     }
                     .disabled(selected == nil || offline)
@@ -621,7 +635,7 @@ private struct CourseSourceReader: View {
                                 .overlay(RoundedRectangle(cornerRadius: 8).stroke(chosen ? Theme.accent : Theme.stroke))
                                 .contentShape(Rectangle())
                             }
-                            .buttonStyle(.plain).accessibilityLabel(pick.title)
+                            .buttonStyle(.plain).trialTarget(pick.title).accessibilityLabel(pick.title)
                             .accessibilityValue(pick.reason).accessibilityAddTraits(chosen ? .isSelected : [])
                             if let score = CourseSelectionScore.evaluate(pick,in:doc.reviewSentences) {
                                 let token = sourceKey + ":" + key

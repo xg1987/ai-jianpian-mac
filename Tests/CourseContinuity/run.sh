@@ -24,6 +24,8 @@ codesign -f -s - "$app"
 codesign --verify --deep --strict "$app"
 cache="Library/Application Support/AIJianpianMac/Transcripts"
 mkdir -p "$d/home/$cache"
-if [[ " $* " == *" finish "* && -d "$HOME/$cache" ]]; then ditto "$HOME/$cache" "$d/home/$cache"; fi
+if [[ " $* " == *" finish "* || " $* " == *" ui "* ]]; then
+    if [[ -d "$HOME/$cache" ]]; then ditto "$HOME/$cache" "$d/home/$cache"; fi
+fi
 if [[ $# -eq 0 ]]; then set -- unit; fi
 HOME="$d/home" CFFIXED_USER_HOME="$d/home" "$bin" --selftest --continuity "$@"

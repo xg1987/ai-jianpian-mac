@@ -197,6 +197,11 @@ extension CourseContinuity {
                     add(.context,c.start,"时间问题没有说明计时起点或事件，请核对前面提问的对象。")
                 }
                 if jump, abs(gap) > 2 || previous?.assetID != id {
+                    if abs(gap) > 30 || previous?.assetID != id {
+                        let skipped = previous?.assetID != id ? "更换了原片" :
+                            String(format:gap > 0 ? "向前跳过 %.1f 秒" : "回到此前 %.1f 秒",abs(gap))
+                        add(.transition,c.start,skipped+"，请核对是否仍是同一人、同一问题，有没有跳过否定或修正。")
+                    }
                     let previousText = key(spoken.filter { $0.start < c.start && $0.end > c.start-6 }.map(\.text).joined())
                     let now = key(opening)
                     if ["所以","因此","但是","可是","第二","第三","比如说","那他","那她"].contains(where:now.hasPrefix)

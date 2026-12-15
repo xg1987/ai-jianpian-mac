@@ -404,6 +404,9 @@ final class CourseTopics: ObservableObject {
         guard !missing.isEmpty || (!sentences.isEmpty && (picks == nil || retained != nil)) else {
             status[source] = nil; jobs[source] = nil; companions[source] = nil; return
         }
+        #if CONTINUITY_TEST
+        if CommandLine.arguments.contains("--continuity") { jobs[source] = nil; return }
+        #endif
         let cloud = onlineProvider()
         let apple = cloud == nil && usesApple
         let titled = paragraphs.count - missing.count

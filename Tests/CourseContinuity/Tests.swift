@@ -1,3 +1,4 @@
+import SwiftUI
 import AppKit
 import Foundation
 
@@ -5,6 +6,53 @@ import Foundation
 enum ContinuityTests {
     static func check(_ ok: Bool, _ msg: String) throws {
         if !ok { throw ProjectFileIssue(msg) }
+    }
+
+    static func verifyStory(_ script:Transcript, original:CourseExcerpt, expanded:CourseExcerpt, fps:Double) throws {
+        func plan(_ s:Transcript) -> CourseStoryPlan? {
+            CourseStoryPlan.propose(expanded,transcript:s,fps:fps)
+        }
+        try check(CourseStoryPlan.propose(original,transcript:script,fps:fps) == nil,"unexpected out-of-scope reply")
+        guard let good = plan(script) else { throw ProjectFileIssue("missing question and response") }
+        try check(good.parts.count == 3 && good.reply == "弹吉他" && good.title == "高考还是专业特长？\n懂比爱更重要","wrong evidence")
+        try check(good.parts.first!.text.contains("因为") && good.parts.last!.text.contains("高考") &&
+                  good.parts.last!.text.hasSuffix("懂比爱更重要"),"cause, callback or ending lost")
+        for marker in ["反例","刚才说错","孩子不想学","换一位同学","另一个孩子","拒绝了","没有点头","她不同意","改口","别的孩子"] {
+            var copy = script
+            let time = marker == "改口" ? good.parts[2].end+1 : good.parts[1].end+1
+            let i = copy.words.firstIndex { $0.start >= time }!
+            copy.words[i].text += marker
+            try check(plan(copy) == nil,"unsafe proposal after "+marker)
+        }
+        for change in ["愿","吉","因","孩","音","懂"] {
+            var copy = script
+            for i in copy.words.indices where copy.words[i].text == change {
+                copy.words[i].text = "某"
+            }
+            try check(plan(copy) == nil,"unsafe missing evidence "+change)
+        }
+        var removed = script
+        removed.words.removeAll { $0.text == "懂" }
+        try check(plan(removed) == nil,"incomplete conclusion")
+        var delayed = script
+        for i in delayed.words.indices where delayed.words[i].start >= good.parts[0].start + 2 {
+            delayed.words[i].start += 4
+            delayed.words[i].end += 4
+        }
+        try check(plan(delayed) == nil,"options after ten seconds")
+        var mismatched = script
+        for i in mismatched.words.indices where mismatched.words[i].text == "音" { mismatched.words[i].text = "画" }
+        try check(plan(mismatched) == nil,"different interest")
+        var second = script
+        let substitutions = ["高":"中","吉":"钢","他":"琴","弹":"弹"]
+        for i in second.words.indices {
+            let word = second.words[i]
+            if word.text == "高" || good.parts[1].start...good.parts[1].end ~= word.start {
+                second.words[i].text = substitutions[word.text] ?? word.text
+            }
+        }
+        try check(plan(second)?.reply == "弹钢琴" && plan(second)?.title.hasPrefix("中考") == true,"second synthetic example")
+        print("PASS opt-in plan, 10 changed-context rejections, 6 missing-evidence rejections, deleted subject, delayed choice, topic drift and synthetic second question")
     }
 
     static func spliceTests() throws {
@@ -70,6 +118,10 @@ enum ContinuityTests {
         guard let transcript = p.captions?.recognition?[asset.id] ?? archive?.transcript ?? supplied else {
             throw ProjectFileIssue("Missing reference transcript")
         }
+        if args.contains("ui") {
+            try await ContinuityWindow.run(p,file,transcript,URL(fileURLWithPath:args.last!))
+            return
+        }
         func script(_ id:UUID) -> Transcript? { id == asset.id ? transcript : nil }
         let lines = CaptionLayout.allRows(p) { script($0.id) }
         let issues = C.inspect(p,lines:lines,transcript:script)
@@ -84,6 +136,10 @@ enum ContinuityTests {
         guard let excerpt = p.courseSelection else { print("Review only, no source selection"); return }
         let doc = CourseReadingDocument(transcript)
         let extended = doc.includingPriorContext(excerpt)
+        if args.contains("stable") || args.contains("reply") {
+            try check(CourseStoryPlan.propose(extended ?? excerpt,transcript:transcript,fps:p.fps) == nil,"unrelated dialogue matched")
+            print("PASS no unrelated trial")
+        }
         if let extended { print("Optional prior",extended.timeLabel) }
         // Replay the recorded source EDL as an incoming draft, without a cover or mix.
         var draft = p
@@ -92,7 +148,7 @@ enum ContinuityTests {
         draft.captions = nil
         let baseline = draft
         let changes = C.refine(&draft,excerpt:excerpt,script:transcript,request:"剪成短片")
-        print("Replay",baseline.duration,"->",draft.duration,changes)
+        print("Proposal",baseline.duration,"->",draft.duration,changes)
         try check(changes.isEmpty ? draft == baseline : excerpt.containsSpeech(in:draft),"range or audio")
         var fixed = baseline
         _ = C.refine(&fixed,excerpt:excerpt,script:transcript,request:"严格按时间码，不要改切点")
@@ -103,6 +159,7 @@ enum ContinuityTests {
         if args.contains("case") {
             try check(extended != nil && extended!.time.lowerBound < excerpt.time.lowerBound && extended!.time.upperBound == excerpt.time.upperBound,"opt-in context")
             try check(extended!.text.contains("弹吉他") && !excerpt.text.contains("弹吉他"),"real example")
+            try verifyStory(transcript,original:excerpt,expanded:extended!,fps:p.fps)
             for kind in [C.Issue.reference,.operation,.context,.contrast,.payoff] {
                 try check(issues.contains { $0.issue == kind },"missing \(kind)")
             }
@@ -146,8 +203,142 @@ enum ContinuityTests {
                 print("EDL",video.start,video.sourceStart,video.duration)
             }
             if args.contains("case") { try check(result.summary.contains("上文"),"missing context warning") }
-            try check(abs(result.project.duration-draft.duration)<0.04 && excerpt.containsSpeech(in:result.project),"finish on draft")
+            try check(abs(result.project.duration-baseline.duration)<0.04 && excerpt.containsSpeech(in:result.project),"finish silently changed draft")
+            if !changes.isEmpty { try check(result.summary.contains("首尾已保留"),"missing boundary reminder") }
+            for before in baseline.clips {
+                let after = result.project.clip(before.id)
+                try check(after?.duration == before.duration && after?.sourceStart == before.sourceStart && after?.start == before.start,"unapproved cut")
+            }
+            print("PASS default keeps all recorded boundaries")
             try check(!CaptionLayout.allRows(result.project) { script($0.id) }.isEmpty,"missing captions")
         }
+    }
+}
+
+@MainActor enum ContinuityWindow {
+    static func run(_ p:Project, _ file:URL, _ script:Transcript, _ dest:URL) async throws {
+        let doc = CourseReadingDocument(script)
+        guard let source = p.courseSelection, let asset = p.asset(source.assetID),
+              let archive = CourseReadingArchive.read(file,assetID:asset.id),
+              let pick = archive.currentRecommendations?.first(where:{ doc.reviewSentences[$0.first].start == source.time.lowerBound })
+        else { throw ProjectFileIssue("Need a selected project and cached recommendations") }
+        let fm = FileManager.default
+        guard !fm.fileExists(atPath:dest.path) else { throw ProjectFileIssue("Use a new empty output path") }
+        let copy = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathExtension("room")
+        var copyArchive = archive
+        copyArchive.recommendations = [pick]
+        try JSONEncoder().encode(copyArchive).write(to:CourseReadingArchive.companion(to:copy))
+        defer { try? fm.removeItem(at:copy); try? fm.removeItem(at:CourseReadingArchive.companion(to:copy)) }
+        var blank = Project()
+        blank.assets = [asset]
+        blank.courseSourceID = asset.id
+        blank.fps = p.fps
+        try JSONEncoder().encode(SavedDocument(project:blank)).write(to:copy)
+        try fm.createDirectory(at:dest,withIntermediateDirectories:true)
+        await BaseVideo.load()
+        let model = EditorModel(slot:"trial-"+UUID().uuidString,background:true)
+        model.load(blank,url:copy)
+        for _ in 0..<100 where model.media.soundURL(asset.id) == nil { try await Task.sleep(for:.milliseconds(100)) }
+        try ContinuityTests.check(model.media.transcript(asset.id) == script,"transcript cache mismatch")
+        let reader = CourseTranscriptReader(model:model,close:{})
+        let view = NSHostingView(rootView:reader.environment(\.colorScheme,.dark))
+        let window = NSWindow(contentRect:NSRect(x:0,y:0,width:580,height:1300),styleMask:[.borderless],backing:.buffered,defer:false)
+        window.isReleasedWhenClosed = false
+        window.contentView = view
+        window.setFrameOrigin(NSPoint(x:-12000,y:-12000))
+        window.orderFrontRegardless()
+        defer { window.orderOut(nil) }
+        func snapshot(_ name:String) throws {
+            view.layoutSubtreeIfNeeded()
+            if let rep = view.bitmapImageRepForCachingDisplay(in:view.bounds) {
+                view.cacheDisplay(in:view.bounds,to:rep)
+                try rep.representation(using:.png,properties:[:])?.write(to:dest.appendingPathComponent(name+".png"))
+            }
+        }
+        func press(_ label:String) throws {
+            let goal = ["涨粉","引流"].contains(label)
+            guard let r = MagicAnchors.rect(goal ? "方向" : label), !r.isEmpty else {
+                throw ProjectFileIssue("missing button " + label)
+            }
+            let x = goal ? (label == "涨粉" ? 0.51 : 0.84) : (label == "已核对原声" ? 0.04 : 0.5)
+            let point = NSPoint(x:r.minX + x*r.width,y:r.midY)
+            print("PRESS",label,point)
+            for type in [NSEvent.EventType.leftMouseDown,.leftMouseUp] {
+                let event = NSEvent.mouseEvent(with:type,location:point,modifierFlags:[],
+                    timestamp:ProcessInfo.processInfo.systemUptime,windowNumber:window.windowNumber,
+                    context:nil,eventNumber:1,clickCount:1,pressure:1)!
+                window.sendEvent(event)
+            }
+        }
+        func wait(_ ms:Int=280) async throws { try await Task.sleep(for:.milliseconds(ms)) }
+        try await wait(850)
+        try snapshot("01-reader")
+        try press("只看推荐")
+        try await wait(550)
+        if MagicAnchors.rect("显示已剪") != nil {try press("显示已剪");try await wait()}
+        try snapshot("02-list")
+        try press(pick.title)
+        try await wait()
+        try snapshot("03-selected")
+        try press("补入上文")
+        try await wait()
+        try snapshot("04-expanded")
+        try press("还原选段")
+        try await wait()
+        try ContinuityTests.check(MagicAnchors.rect("补入上文") != nil && MagicAnchors.rect("还原选段") == nil,"failed to restore")
+        try snapshot("05-restored")
+        try press("补入上文")
+        try await wait()
+        try press("引流")
+        try await wait()
+        try snapshot("06-intent")
+        try press("涨粉")
+        try await wait()
+        try press("本机试剪三段原声")
+        try await wait()
+        try ContinuityTests.check(model.project.clips.isEmpty,"unconfirmed edit")
+        guard let expanded = doc.includingPriorContext(source),
+              let trial = CourseStoryPlan.propose(expanded,transcript:script,fps:p.fps) else { throw ProjectFileIssue("missing trial") }
+        for (i,label) in ["试听问题","试听回答","试听结果"].enumerated() {
+            try press(label)
+            try await wait(450)
+            try ContinuityTests.check(model.engine.auditionEnd == trial.parts[i].end,"wrong audition")
+            print("AUDITION",label,model.engine.auditionEnd as Any)
+            model.pause()
+        }
+        try ContinuityTests.check(model.project.clips.isEmpty,"audition changed timeline")
+        try press("已核对原声")
+        try await wait()
+        try snapshot("07-confirm")
+        try press("本机试剪三段原声")
+        try await wait()
+        for _ in 0..<600 where MagicState.shared.busy { try await wait(200) }
+        model.cutReview.invalidate()
+        let result = model.project
+        print("NOTE",model.magicNote?.text ?? "none")
+        try ContinuityTests.check(result.clips.filter{$0.kind == .video}.count == 3 && result.courseSelection == doc.includingPriorContext(source),"trial not applied")
+        let lines = CaptionLayout.allRows(result) { _ in script }
+        for line in lines {print("SUB",line.start,line.end,line.text)}
+        for v in result.clips.filter({$0.kind == .video}).sorted(by:{$0.start<$1.start}) {
+            print("EDL",v.start,v.sourceStart,v.duration)
+        }
+        try ContinuityTests.check(result.courseSelection!.containsSpeech(in:result),"trial audio")
+        try ContinuityTests.check(result.firstFrameCover?.title == "高考还是专业特长？\n懂比爱更重要","wrong title")
+        try ContinuityTests.check(lines.last?.text == "懂比爱更重要" && !lines.contains(where:{$0.text.contains("懂懂")}),"missing sentence break")
+        let originalWords = CourseContinuity.key(trial.parts.map(\.text).joined()).replacingOccurrences(of:"剑走偏峰",with:"剑走偏锋")
+        try ContinuityTests.check(CourseContinuity.key(lines.map(\.text).joined()) == originalWords,"caption changed speech")
+        let url = dest.appendingPathComponent("本机问答试剪")
+        var saved = result
+        saved.captions?.recognition = [asset.id:script]
+        try JSONEncoder().encode(SavedDocument(project:saved)).write(to:url.appendingPathExtension("room"))
+        let exporter = Exporter()
+        var settings = ExportSettings()
+        settings.height = 1280
+        exporter.start(project:result,media:model.media,settings:settings,url:url.appendingPathExtension("mp4"))
+        while exporter.state == .running {try await wait(150)}
+        guard case .done = exporter.state else { throw ProjectFileIssue("export failed") }
+        model.undo()
+        try ContinuityTests.check(model.project.clips.isEmpty,"undo")
+        print("PASS UI restore, approval, local cut, bounds, export, undo")
     }
 }

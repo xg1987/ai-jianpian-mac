@@ -69,6 +69,9 @@ struct CourseReaderFilters: View {
             .contentShape(Capsule())
         }
         .buttonStyle(.plain).accessibilityLabel(title)
+        #if CONTINUITY_TEST
+        .trialTarget(title)
+        #endif
         .accessibilityValue(count.map { String($0) } ?? "").accessibilityAddTraits(active ? .isSelected : [])
     }
 }

@@ -13,10 +13,18 @@ enum ClassroomCut {
         MagicState.shared.stage = nil
     }
 
-    static func startExcerpt(_ excerpt: CourseExcerpt, request: String, model: EditorModel) {
+    static func startExcerpt(_ excerpt: CourseExcerpt, request: String, model: EditorModel, story: CourseStoryPlan? = nil) {
         let state = MagicState.shared
         guard excerptTask == nil, !state.busy, state.stage == nil, !MagicAgent.shared.running else { return }
-        let clips = model.clips(for: excerpt)
+        var clips = model.clips(for: excerpt)
+        if let story {
+            guard let script = model.media.transcript(excerpt.assetID),
+                  let ordered = story.clips(clips,for:excerpt,transcript:script,fps:model.project.fps) else {
+                model.magicNote = .init(agent:nil,text:"原声或选段已改变，未试剪。请重新核对讲稿。",changed:false)
+                return
+            }
+            clips = ordered
+        }
         guard !clips.isEmpty else {
             model.magicNote = .init(agent: nil, text: "请在原课讲稿里重新选择一段。", changed: false)
             return
@@ -54,7 +62,7 @@ enum ClassroomCut {
                     model.magicNote = .init(agent: nil, text: "原课声音未就绪，请检查原片后重试。", changed: false)
                     return
                 }
-                let result = try await finish(draft, base: base, request: "严格按选段剪成短片。\n" + request, model: model, excerpt: excerpt) { state.status = $0 }
+                let result = try await finish(draft, base: base, request: "严格按选段剪成短片。\n" + request, model: model, excerpt: excerpt, story: story) { state.status = $0 }
                 try Task.checkCancellation()
                 guard model.project == base, model.fileURL == file, model.courseExcerpt == excerpt, excerpt.containsSpeech(in: result.project) else {
                     model.magicNote = .init(agent: nil, text: "工程或选段有变化，请核对后重试。", changed: false)
@@ -185,7 +193,7 @@ enum ClassroomCut {
         return !final.isEmpty && original.isDisjoint(with: final)
     }
 
-    static func finish(_ input: Project, base: Project, request: String, model: EditorModel, excerpt: CourseExcerpt? = nil, proposedTitle: String? = nil, headlineEditor: OnlineEditor? = nil,
+    static func finish(_ input: Project, base: Project, request: String, model: EditorModel, excerpt: CourseExcerpt? = nil, proposedTitle: String? = nil, headlineEditor: OnlineEditor? = nil, story: CourseStoryPlan? = nil,
                        status: (String) -> Void) async throws -> Outcome {
         guard !assessmentOnly(request) else { throw MCPToolError("本次只分析，未修改时间线。") }
         var project = input
@@ -210,7 +218,7 @@ enum ClassroomCut {
         let customMix = ["音量", "分贝", "淡入", "淡出"].contains(where: request.contains)
         let customTransition = request.contains("加转场") || request.contains("加叠化")
         let customGrade = ["滤镜", "调色", "曝光", "黑白画面"].contains(where: request.contains)
-        var speech = project.defaultCaptionTargets
+        let speech = project.defaultCaptionTargets
         for index in project.clips.indices where base.clip(project.clips[index].id) == nil {
             let clip = project.clips[index]
             if clip.kind == .video {
@@ -242,9 +250,29 @@ enum ClassroomCut {
             }
         }
         var continuityEdits = [String]()
-        if let excerpt, base.clips.isEmpty, let script = model.media.transcript(excerpt.assetID) {
-            continuityEdits = CourseContinuity.refine(&project, excerpt: excerpt, script: script, request: request)
-            speech = project.defaultCaptionTargets
+        if let story {
+            guard let excerpt, base.clips.isEmpty, let script = model.media.transcript(excerpt.assetID),
+                  story == CourseStoryPlan.propose(excerpt, transcript:script, fps:base.fps) else {
+                throw MCPToolError("转写与方案不一致，请重新核对选段。")
+            }
+            warnings.append(story.warning)
+            var corrections = project.captionFixes ?? [:]
+            for mark in story.punctuation where corrections[story.source]?.contains(where: { $0.start == mark.start }) != true {
+                corrections[story.source,default:[]].append(mark)
+            }
+            project.captionFixes = corrections
+            if let fix = story.spellingFix, project.captionFixes?[story.source]?.contains(where:{ $0.start == fix.start }) != true {
+                var fixes = project.captionFixes ?? [:]
+                fixes[story.source,default:[]].append(fix)
+                project.captionFixes = fixes
+                continuityEdits.append("已按预览校正成语用字")
+            }
+        } else if let excerpt, base.clips.isEmpty, let script = model.media.transcript(excerpt.assetID) {
+            var proposal = project
+            let edits = CourseContinuity.refine(&proposal, excerpt:excerpt, script:script, request:request)
+            if !edits.isEmpty {
+                warnings.append("首尾已保留，建议回听后决定是否调整。" + edits.joined(separator:"、"))
+            }
         }
         if excerpt == nil, !["精确时间码", "严格按", "固定时长", "不要改切点"].contains(where: request.contains) {
             try await protectSpeechOpening(&project, model: model)
@@ -296,7 +324,7 @@ enum ClassroomCut {
             if let heading { clean.clips.removeAll { $0.id == heading.id } }
             let previous = project.firstFrameCover
             let sameSelection = excerpt == nil || (excerpt?.assetID == base.courseSelection?.assetID && excerpt?.time == base.courseSelection?.time)
-            let explicit = specifiedHeading(in: request)
+            let explicit = story?.title ?? specifiedHeading(in: request)
             var plan: HeadlinePlan?
             let keepTitle = protectsTitle(request)
             if explicit == nil && !keepTitle && (proposedTitle != nil || base.firstFrameCover == nil || !sameSelection || base.clips.isEmpty) && !blocks.isEmpty {
@@ -314,7 +342,7 @@ enum ClassroomCut {
             let reference = base.firstFrameCover?.titleStyle
             let style = reference?.fixedClassroomHeading == true ? reference! : CoverTitleStyle.classroomDefault
             if !sameSelection || previous == nil || previous?.title != title || previous?.classroomPlate == nil || previous?.titleStyle != style {
-                if !title.isEmpty, let cover = await FirstFrameCover.classroom(for: clean, title: title, at: first.start, model: model, style: style) {
+                if !title.isEmpty, let cover = await FirstFrameCover.classroom(for: clean, title: title, at: first.start + (story == nil ? 0 : min(1.5,first.duration/2)), model: model, style: style) {
                     project.firstFrameCover = cover
                     if let heading { project.clips.removeAll { $0.id == heading.id } }
                 } else { warnings.append("课堂封面未生成") }
