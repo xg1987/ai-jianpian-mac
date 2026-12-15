@@ -13,12 +13,12 @@ enum ClassroomCut {
         MagicState.shared.stage = nil
     }
 
-    static func startExcerpt(_ excerpt: CourseExcerpt, request: String, model: EditorModel, story: CourseStoryPlan? = nil) {
+    static func startExcerpt(_ excerpt: CourseExcerpt, request: String, model: EditorModel, story: CourseStoryPlan? = nil, repair: CourseStoryPlan.Repair = .init()) {
         let state = MagicState.shared
         guard excerptTask == nil, !state.busy, state.stage == nil, !MagicAgent.shared.running else { return }
         var clips = model.clips(for: excerpt)
         if let story {
-            guard let script = model.media.transcript(excerpt.assetID),
+            guard model.project.clips.isEmpty, let script = model.media.transcript(excerpt.assetID),
                   let ordered = story.clips(clips,for:excerpt,transcript:script,fps:model.project.fps) else {
                 model.magicNote = .init(agent:nil,text:"原声或选段已改变，未试剪。请重新核对讲稿。",changed:false)
                 return
@@ -62,7 +62,7 @@ enum ClassroomCut {
                     model.magicNote = .init(agent: nil, text: "原课声音未就绪，请检查原片后重试。", changed: false)
                     return
                 }
-                let result = try await finish(draft, base: base, request: "严格按选段剪成短片。\n" + request, model: model, excerpt: excerpt, story: story) { state.status = $0 }
+                let result = try await finish(draft, base: base, request: "严格按选段剪成短片。\n" + request, model: model, excerpt: excerpt, story: story, repair: repair) { state.status = $0 }
                 try Task.checkCancellation()
                 guard model.project == base, model.fileURL == file, model.courseExcerpt == excerpt, excerpt.containsSpeech(in: result.project) else {
                     model.magicNote = .init(agent: nil, text: "工程或选段有变化，请核对后重试。", changed: false)
@@ -193,7 +193,7 @@ enum ClassroomCut {
         return !final.isEmpty && original.isDisjoint(with: final)
     }
 
-    static func finish(_ input: Project, base: Project, request: String, model: EditorModel, excerpt: CourseExcerpt? = nil, proposedTitle: String? = nil, headlineEditor: OnlineEditor? = nil, story: CourseStoryPlan? = nil,
+    static func finish(_ input: Project, base: Project, request: String, model: EditorModel, excerpt: CourseExcerpt? = nil, proposedTitle: String? = nil, headlineEditor: OnlineEditor? = nil, story: CourseStoryPlan? = nil, repair: CourseStoryPlan.Repair = .init(),
                        status: (String) -> Void) async throws -> Outcome {
         guard !assessmentOnly(request) else { throw MCPToolError("本次只分析，未修改时间线。") }
         var project = input
@@ -249,11 +249,20 @@ enum ClassroomCut {
                 _ = await Transcripts.shared.ready(url)
             }
         }
+        var localCaptions: Transcript?
         var continuityEdits = [String]()
         if let story {
             guard let excerpt, base.clips.isEmpty, let script = model.media.transcript(excerpt.assetID),
                   story == CourseStoryPlan.propose(excerpt, transcript:script, fps:base.fps) else {
                 throw MCPToolError("转写与方案不一致，请重新核对选段。")
+            }
+            if !repair.empty {
+                guard !omitted(["字幕"]), project.captionFixes?[story.source]?.isEmpty != false,
+                      let corrected = story.repaired(repair,in:script) else {
+                    throw MCPToolError("回答时间或原字幕已经变化，请重新复听后修正。")
+                }
+                localCaptions = corrected
+                continuityEdits.append("仅试剪字幕已按复听修正回答，原声和原课讲稿不变")
             }
             warnings.append(story.warning)
             var corrections = project.captionFixes ?? [:]
@@ -282,6 +291,11 @@ enum ClassroomCut {
             var style = learnedStyle ?? PersonalLibrary.shared.defaultStyle ?? base.captions?.style ?? CaptionStyle.classroomDefault
             if style.fontName?.isEmpty != false { style.fontName = EditorTypeface.font(ofSize: style.size).fontName }
             project.addCaptions(speech, initialStyle: style)
+            if let localCaptions, let story {
+                var tracks = project.captions?.recognition ?? [:]
+                tracks[story.source] = localCaptions
+                project.captions?.recognition = tracks
+            }
             // Leave explicit style requests to the editing tools.
             let explicitStyle = ["字幕字号", "字幕位置改", "字幕改成", "字幕颜色改", "关闭逐词", "取消逐词"].contains(where: request.contains)
             if !explicitStyle { project.captions?.style = style }

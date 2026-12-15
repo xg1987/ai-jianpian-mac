@@ -276,6 +276,10 @@ final class EditorModel: ObservableObject {
             if let end = self.engine.auditionEnd {
                 self.isPlaying = false
                 self.viewerTime = end
+                if let token = self.auditionToken {
+                    self.auditionToken = nil
+                    self.completedAudition = token
+                }
                 self.engine.auditionEnd = nil
                 self.viewerClock.update(time: end, fps: self.viewerProject.fps)
                 return
@@ -1449,14 +1453,20 @@ final class EditorModel: ObservableObject {
         originalTime = 0
         originalClock.update(time: 0, fps: source.fps)
         originalPreview = source
+        auditionToken = nil
         engine.auditionEnd = nil
         engine.rebuild(project: source, media: media, at: 0)
     }
 
-    func audition(_ asset: MediaAsset, from start: Double, to end: Double? = nil) {
+    // A new audition, seek or pause invalidates an interrupted review.
+    private var auditionToken: UUID?
+    @Published private(set) var completedAudition: UUID?
+
+    func audition(_ asset: MediaAsset, from start: Double, to end: Double? = nil, review: UUID? = nil) {
         previewOriginal(asset)
         guard originalPreview?.assets.first?.id == asset.id else { return }
         seekViewer(to: start)
+        auditionToken = review
         engine.auditionEnd = end.map { min(asset.duration, max(viewerTime, $0)) }
         play()
     }
@@ -1464,6 +1474,7 @@ final class EditorModel: ObservableObject {
     func returnToEditedPreview() {
         guard originalPreview != nil else { return }
         pause()
+        auditionToken = nil
         engine.auditionEnd = nil
         sourcePreview.clear()
         originalPreview = nil
@@ -1543,6 +1554,7 @@ final class EditorModel: ObservableObject {
         let raw = engine.currentTime
         let current = viewerProject
         viewerTime = current.snapFrame(raw)
+        auditionToken = nil
         engine.auditionEnd = nil
         // Skip a redundant exact seek when the viewer is already showing the paused frame — avoids flushing
         // the hardware decoder and re-decoding from the previous keyframe on large 4K long-GOP files.
@@ -1560,6 +1572,7 @@ final class EditorModel: ObservableObject {
     }
 
     func seekViewer(to time: Double) {
+        auditionToken = nil
         engine.auditionEnd = nil
         skimTime = nil
         settleWork?.cancel()

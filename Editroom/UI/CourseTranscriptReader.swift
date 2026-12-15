@@ -427,6 +427,7 @@ private struct CourseSourceReader: View {
                             self.priorSelection = nil
                             trial = nil
                         }
+                        .id(selected.time)
                     } else {
                         recommendationList(document, picks: list.visible)
                         .task(id:ExpressionRequest(source:sourceKey,picks:topics.recommendations[asset.url],offline:offline)) {
@@ -447,6 +448,12 @@ private struct CourseSourceReader: View {
                     } else if let selected {
                         HStack {
                             Text(selected.timeLabel).monospacedDigit()
+                            if recommendedOnly, priorSelection == nil, selected.time.upperBound-selected.time.lowerBound <= 300 {
+                                Button("复核问答") {
+                                    self.priorSelection = selected
+                                    trial = courseReading.flatMap { CourseStoryPlan.propose(selected,transcript:$0.transcript,fps:model.project.fps) }
+                                }.trialTarget("复核问答")
+                            }
                             if recommendedOnly, priorSelection == nil, let expanded = document.includingPriorContext(selected) {
                                 Button("补入上文 " + CourseReadingDocument.clock(expanded.time.lowerBound)) {
                                     self.priorSelection = selected

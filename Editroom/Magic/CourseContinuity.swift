@@ -2,7 +2,7 @@ import Foundation
 
 /// Source times belong to the recording. Findings always use the edited timeline.
 enum CourseContinuity {
-    enum Issue: String { case context, reference, operation, fragment, contrast, payoff, transition }
+    enum Issue: String { case context, reference, operation, fragment, contrast, payoff, transition, response }
     struct Finding {
         let issue: Issue
         let time: Double
@@ -175,6 +175,21 @@ extension CourseContinuity {
             let gap = previous.map { start - ($0.sourceStart + $0.sourceLength) } ?? 0
             let jump = previous.map { $0.assetID != id || abs(gap) > 0.12 } ?? false
             let words = courseWords(script,from:start,to:end)
+            // A long first character can mask a quiet response or a pause. This is
+            // only a listening cue, never evidence for inserting a particular word.
+            for i in words.indices where words[i].end-words[i].start >= 0.9 &&
+                    words[i].text.count == 1 && words[i].text.contains(where:ChineseCaptions.isHan) {
+                let before = key(words[..<i].suffix(26).map(\.text).joined())
+                let time = c.start + c.timelineSpan(from:start,to:max(start,words[i].start))
+                if ["有没有","愿意吗","喜欢什么","想学什么","第几组","同意吗","是不是"].contains(where:before.hasSuffix) {
+                    add(.response,time,String(format:"提问后“%@”占 %.2f 秒。请复听轻声回答和首字起点，未自动补字。",words[i].text,words[i].end-words[i].start))
+                } else if before.contains("大家有没有") || before.contains("同学们有没有") {
+                    let next = key(words[i...].prefix(18).map(\.text).joined())
+                    if ["真有吗","谁分享","请举手","第几组"].contains(where:next.contains) {
+                        add(.response,time,"可能有多人应答或换人。请复听现场原声，集体回应不能当作个人回答。")
+                    }
+                }
+            }
             let opening = String(words.prefix(50).map(\.text).joined().prefix(44))
             let ending = String(words.suffix(85).map(\.text).joined().suffix(75))
             if previous == nil, ["但是","可是","然而","因此","所以","第二个","第三个"].contains(where:key(opening).hasPrefix) {
