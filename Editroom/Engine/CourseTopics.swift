@@ -63,13 +63,146 @@ final class CourseTopics: ObservableObject {
     @Published private(set) var completed: [String: Set<String>] = [:]
     private var scanned = Set<String>()
 
-    nonisolated static func sourceKey(_ url: URL) -> String {
+    private var resolving = [String:Task<String,Never>]()
+    private var portableFiles = [String:Set<URL>]()
+    private var restored = [String:Set<String>]()
+    private let markerQueue = DispatchQueue(label:"course.cutMarkers",qos:.utility)
+
+    nonisolated static func legacySourceKey(_ url: URL) -> String {
         let source = url.standardizedFileURL.resolvingSymlinksInPath()
         return String(ReverseAudio.cacheName(for: source).split(separator: "-").last!)
     }
 
+    nonisolated static func sourceStamp(_ url:URL) -> String {
+        // The old directory name uses a date rounded to seconds. Rewrites on the same
+        // inode within that second must invalidate a cached content digest too.
+        let source = url.standardizedFileURL.resolvingSymlinksInPath()
+        let values = try? source.resourceValues(forKeys:[.contentModificationDateKey,.attributeModificationDateKey])
+        let modified = values?.contentModificationDate?.timeIntervalSince1970 ?? 0
+        let changed = values?.attributeModificationDate?.timeIntervalSince1970 ?? 0
+        return legacySourceKey(source) + "-\(modified)-\(changed)"
+    }
+
+    // Only run off the main actor. Full streaming digest keeps different edits of the same
+    // recording distinct, even if they share a file name, length, intro and final frames.
+    nonisolated static func sourceKey(_ url: URL) -> String {
+        let legacy = legacySourceKey(url)
+        let stamp = sourceStamp(url)
+        guard let file = try? FileHandle(forReadingFrom:url) else { return legacy }
+        defer { try? file.close() }
+        do {
+            var hash = SHA256()
+            var bytes = 0
+            while let data = try autoreleasepool(invoking:{ try file.read(upToCount:1 << 20) }), !data.isEmpty {
+                hash.update(data:data)
+                bytes += data.count
+            }
+            guard bytes > 0, sourceStamp(url) == stamp else { return legacy }
+            return "content-" + hash.finalize().map { String(format:"%02x",$0) }.joined()
+        } catch { return legacy }
+    }
+
+    private func resolve(_ url:URL) async -> String {
+        let legacy = Self.legacySourceKey(url)
+        let stamp = Self.sourceStamp(url)
+        let cache = "course.source.v1." + stamp
+        if let saved = UserDefaults.standard.string(forKey:cache) { return saved }
+        let job = resolving[stamp] ?? Task.detached(priority:.utility) { Self.sourceKey(url) }
+        resolving[stamp] = job
+        let key = await job.value
+        resolving[stamp] = nil
+        if key.hasPrefix("content-"), Self.sourceStamp(url) == stamp {
+            let migration = "course.legacySource." + legacy
+            if UserDefaults.standard.string(forKey:migration) == nil {
+                migrate(from:legacy,to:key)
+                UserDefaults.standard.set(key,forKey:migration)
+            }
+            UserDefaults.standard.set(key,forKey:cache)
+        }
+        return key
+    }
+
     nonisolated static func rangeKey(_ time: ClosedRange<Double>) -> String {
         "\(Int((time.lowerBound * 1000).rounded()))-\(Int((time.upperBound * 1000).rounded()))"
+    }
+
+    nonisolated static func matchingRange(_ time: ClosedRange<Double>, in ranges: Set<String>) -> String? {
+        let exact = rangeKey(time)
+        if ranges.contains(exact) { return exact }
+        let tolerance = min(0.1, (time.upperBound - time.lowerBound) * 0.01)
+        var match: String?
+        for key in ranges {
+            let parts = key.components(separatedBy:"-")
+            guard parts.count == 2, let start = Int(parts[0]), let end = Int(parts[1]), end > start,
+                  abs(Double(start)/1000-time.lowerBound) <= tolerance + 0.000001,
+                  abs(Double(end)/1000-time.upperBound) <= tolerance + 0.000001 else { continue }
+            // Never hide a new candidate if two different prior cuts are equally plausible.
+            if match != nil { return nil }
+            match = key
+        }
+        return match
+    }
+
+    private func migrate(from old:String,to key:String) {
+        let defaults = UserDefaults.standard
+        let prior = Set(defaults.stringArray(forKey:"courseCuts."+old) ?? [])
+        var files = readCutFiles(key)
+        files.merge(readCutFiles(old),uniquingKeysWith:{ current,_ in current })
+        cutFiles[key] = files
+        if !files.isEmpty, let data = try? JSONEncoder().encode(files) { defaults.set(data,forKey:"courseCutFiles."+key) }
+        mergeCompleted(prior,key:key)
+        func migrateMap<T:Codable>(_ name:String,_ type:T.Type) {
+            guard let data = defaults.data(forKey:name), var map = try? JSONDecoder().decode([String:T].self,from:data) else { return }
+            for (token,value) in map where token.hasPrefix(old+":") {
+                let new = key + token.dropFirst(old.count)
+                if map[new] == nil { map[new] = value }
+                map[token] = nil
+            }
+            if let data = try? JSONEncoder().encode(map) { defaults.set(data,forKey:name) }
+        }
+        migrateMap("courseSelectionFeedbackV1", SelectionFeedback.self)
+        migrateMap("course.channelWorks", ChannelReports.Work.self)
+        ClassroomDefaults.moveSamples(from:old,to:key)
+    }
+
+    // Portable metadata contains only a digest and time ranges. Never carry local URLs,
+    // account details, reports or voting history to another Mac.
+    private struct Markers: Codable {
+        var source: String
+        var completed: Set<String>
+        var restored: Set<String>
+    }
+    private func persistMarkers(_ key:String) {
+        let ranges = completed[key] ?? [], pending = restored[key] ?? []
+        UserDefaults.standard.set(Array(ranges),forKey:"courseCuts."+key)
+        UserDefaults.standard.set(Array(pending),forKey:"courseRestored."+key)
+        guard key.hasPrefix("content-"), let urls = portableFiles[key], !urls.isEmpty else { return }
+        let snapshot = Markers(source:key,completed:ranges,restored:pending)
+        markerQueue.async {
+            do {
+                let data = try JSONEncoder().encode(snapshot)
+                for url in urls {
+                    do {
+                        if FileManager.default.fileExists(atPath:url.path) {
+                            let previous = try JSONDecoder().decode(Markers.self,from:Data(contentsOf:url))
+                            guard previous.source == snapshot.source else { continue }
+                        }
+                        try data.write(to:url,options:.atomic)
+                    } catch { NSLog("Could not write course marker: %@",error.localizedDescription) }
+                }
+            } catch { NSLog("Could not save course markers: %@",error.localizedDescription) }
+        }
+    }
+
+    func selectionKey(_ time:ClosedRange<Double>,source:String) -> String {
+        Self.matchingRange(time,in:completed[source] ?? []) ??
+            Self.matchingRange(time,in:restored[source] ?? []) ?? Self.rangeKey(time)
+    }
+
+    func returnToPending(_ range:String,key:String) {
+        guard completed[key]?.remove(range) != nil else { return }
+        restored[key,default:[]].insert(range)
+        persistMarkers(key)
     }
 
     struct CutFiles: Codable, Equatable {
@@ -78,11 +211,24 @@ final class CourseTopics: ObservableObject {
     }
     @Published private(set) var cutFiles: [String: [String: CutFiles]] = [:]
 
-    func recordCut(_ project: Project, file: URL? = nil, export: URL? = nil) {
+    func recordCut(_ project: Project, file: URL? = nil, export: URL? = nil, reopened: Bool = false) {
         guard let excerpt = project.courseSelection, excerpt.containsSpeech(in: project),
               let source = project.asset(excerpt.assetID) else { return }
-        let key = Self.sourceKey(URL(fileURLWithPath: source.path))
-        let range = Self.rangeKey(excerpt.time)
+        let url = URL(fileURLWithPath: source.path)
+        Task {
+            let key = await resolve(url)
+            saveCut(project,excerpt:excerpt,key:key,file:file,export:export,reopened:reopened)
+        }
+    }
+
+    private func saveCut(_ project:Project, excerpt:CourseExcerpt, key:String, file:URL?, export:URL?, reopened:Bool) {
+        mergeCompleted([],key:key)
+        let pending = Self.matchingRange(excerpt.time,in:restored[key] ?? [])
+        if let pending {
+            guard !reopened, file == nil || export != nil else { return }
+            restored[key]?.remove(pending)
+        }
+        let range = pending ?? Self.matchingRange(excerpt.time,in:completed[key] ?? []) ?? Self.rangeKey(excerpt.time)
         mergeCompleted([range], key: key)
         guard file != nil || export != nil else { return }
         var files = cutFiles[key] ?? readCutFiles(key)
@@ -115,20 +261,52 @@ final class CourseTopics: ObservableObject {
     }
 
     private func mergeCompleted(_ ranges: Set<String>, key: String) {
-        let preference = "courseCuts." + key
-        let previous = completed[key] ?? Set(UserDefaults.standard.stringArray(forKey: preference) ?? [])
-        let merged = previous.union(ranges)
+        let defaults = UserDefaults.standard
+        if restored[key] == nil { restored[key] = Set(defaults.stringArray(forKey:"courseRestored."+key) ?? []) }
+        let previous = completed[key] ?? Set(defaults.stringArray(forKey:"courseCuts."+key) ?? [])
+        var merged = previous
+        for range in ranges {
+            let ends = range.components(separatedBy:"-")
+            guard ends.count == 2, let a = Int(ends[0]), let b = Int(ends[1]), b > a else { continue }
+            let time = Double(a)/1000...Double(b)/1000
+            if Self.matchingRange(time,in:restored[key] ?? []) == nil,
+               Self.matchingRange(time,in:merged) == nil { merged.insert(range) }
+        }
+        merged.subtract(restored[key] ?? [])
         if completed[key] != merged { completed[key] = merged }
-        if previous != merged { UserDefaults.standard.set(Array(merged), forKey: preference) }
+        if previous != merged { persistMarkers(key) }
     }
 
-    func loadCompleted(for asset: MediaAsset, file: URL?) async {
-        let key = Self.sourceKey(URL(fileURLWithPath: asset.path))
-        mergeCompleted([], key: key)
+    func loadCompleted(for asset: MediaAsset, file: URL?) async -> String {
+        let sourceURL = URL(fileURLWithPath:asset.path)
+        let legacy = Self.legacySourceKey(sourceURL)
+        let key = await resolve(sourceURL)
+        mergeCompleted([], key:key)
         if cutFiles[key] == nil { cutFiles[key] = readCutFiles(key) }
-        guard let folder = file?.deletingLastPathComponent().deletingLastPathComponent(),
-              folder.lastPathComponent == key, folder.deletingLastPathComponent().lastPathComponent == "讲稿工程",
-              scanned.insert(key).inserted else { return }
+        guard let file else { return key }
+        let folder = file.deletingLastPathComponent().deletingLastPathComponent()
+        let managed = folder.deletingLastPathComponent().lastPathComponent == "讲稿工程"
+        let marker = file.deletingPathExtension().appendingPathExtension("选段.json")
+        let markerID = marker.path + ":" + key
+        if !scanned.contains(markerID) {
+            let saved = await Task.detached(priority:.utility) { () -> Markers? in
+                guard let data = try? Data(contentsOf:marker) else { return nil }
+                return try? JSONDecoder().decode(Markers.self,from:data)
+            }.value
+            if let saved, saved.source == key {
+                restored[key,default:[]].formUnion(saved.restored)
+                mergeCompleted(saved.completed,key:key)
+            }
+            let newMarker = managed && !FileManager.default.fileExists(atPath:marker.path)
+            if newMarker || saved?.source == key {
+                portableFiles[key,default:[]].insert(marker)
+                if !(completed[key]?.isEmpty ?? true) || !(restored[key]?.isEmpty ?? true) { persistMarkers(key) }
+            }
+            scanned.insert(markerID)
+        }
+        guard managed, folder.lastPathComponent == legacy,
+              UserDefaults.standard.string(forKey:"course.legacySource." + legacy) == key,
+              scanned.insert(folder.path).inserted else { return key }
         let ranges = await Task.detached(priority: .utility) {
             var found: [String: URL] = [:]
             let fm = FileManager.default
@@ -138,7 +316,7 @@ final class CourseTopics: ObservableObject {
                     guard let data = try? Data(contentsOf: url),
                           let project = try? JSONDecoder().decode(SavedDocument.self, from: data).project,
                           let excerpt = project.courseSelection, excerpt.containsSpeech(in: project),
-                          let source = project.asset(excerpt.assetID), Self.sourceKey(URL(fileURLWithPath: source.path)) == key else { continue }
+                          let source = project.asset(excerpt.assetID), Self.legacySourceKey(URL(fileURLWithPath: source.path)) == legacy else { continue }
                     found[Self.rangeKey(excerpt.time)] = url
                 }
             }
@@ -150,6 +328,7 @@ final class CourseTopics: ObservableObject {
             files[range, default: CutFiles()].project = url
         }
         cutFiles[key] = files
+        return key
     }
     @Published private(set) var titles: [URL: [String]] = [:]
     @Published private(set) var recommendations: [URL: [CourseRecommendation]] = [:]
@@ -542,6 +721,21 @@ struct ClassroomDefaults: Codable {
         return Self(style:frequent(rows.map { $0.style }),bed:frequent(rows.map { $0.bed }),
                     angle:frequent(rows.map { $0.angle }),seconds:median)
     }
+    static func moveSamples(from old:String,to key:String) {
+        let entries = samples
+        guard entries.contains(where:{ $0.token.hasPrefix(old+":") }) else { return }
+        var converted = [Sample]()
+        for row in entries {
+            let token = row.token.hasPrefix(old+":") ? key + row.token.dropFirst(old.count) : row.token
+            converted.removeAll { $0.token == token }
+            converted.append(Sample(token:token,settings:row.settings,selection:row.selection))
+        }
+        guard let learned = aggregate(converted),let data = try? JSONEncoder().encode(learned),
+              let history = try? JSONEncoder().encode(converted) else { return }
+        UserDefaults.standard.set(history,forKey:samplesKey)
+        UserDefaults.standard.set(data,forKey:storageKey)
+    }
+
     static func remember(_ project:Project, token:String) {
         guard UserDefaults.standard.bool(forKey:enabledKey), project.duration > 0 else { return }
         let music = project.clips.filter { $0.kind == .audio && project.asset($0.assetID)?.kind == .audio && $0.duration >= 8 }.max { $0.duration < $1.duration }

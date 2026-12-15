@@ -398,6 +398,15 @@ struct ExportSheet: View {
         if clean.isEmpty { clean = model.project.defaultExportName(fallback: model.title) }
         name = clean
         let url = folder.appendingPathComponent(clean + "." + settings.fileExtension)
+        let target = ExportTarget(url)
+        if let issue = ExportSafety.destinationIssue(url, project:model.project) {
+            failure = issue
+            return
+        }
+        if let issue = ExportSafety.mediaIssue(settings.output(model.project),media:model.media,settings:settings) {
+            failure = issue.detail
+            return
+        }
         if FileManager.default.fileExists(atPath: url.path) {
             let alert = EditroomAlert()
             alert.messageText = "Replace “\(url.lastPathComponent)”?"
@@ -419,7 +428,7 @@ struct ExportSheet: View {
         lastDirectory = folder.path
         model.setExportTarget(name: clean, directory: folder.path)
         // It runs in the background; the toolbar shows how it's going.
-        model.exports.add(project: model.project, media: model.media, settings: settings, url: url)
+        model.exports.add(project: model.project, media: model.media, settings: settings, url: url, target:target)
         model.showExport = false
     }
 

@@ -89,14 +89,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    /// With Auto-save off, unsaved changes ask Save, Don't Save or Cancel before Editroom quits.
+    /// Confirm the final writes while termination can still be cancelled.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         MainActor.assumeIsolated { Workspace.shared.confirmQuit() } ? .terminateNow : .terminateCancel
     }
 
     func applicationWillTerminate(_ notification: Notification) {
         model?.magicVoice.cancel()
-        MainActor.assumeIsolated { Workspace.shared.autosaveAll() }
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {

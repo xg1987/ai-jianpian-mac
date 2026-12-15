@@ -494,8 +494,9 @@ final class MagicAgent: ObservableObject {
 
     private func start(request: String, with kind: Kind, model: EditorModel, pointers given: MagicPointers?) {
         guard !running, !MagicShow.isRunning else { return }
-        if ClassroomCut.applyNamedHeading(request, model: model) { return }
-        if model.courseExcerpt == nil, LocalSpeech.cutOpening(request, model: model) { return }
+        let assessment = ClassroomCut.assessmentOnly(request)
+        if !assessment, ClassroomCut.applyNamedHeading(request, model: model) { return }
+        if !assessment, model.courseExcerpt == nil, LocalSpeech.cutOpening(request, model: model) { return }
         // Disconnected in AI Agents means Magic doesn't use it either.
         let online = onlineEditor(for: kind)
         if online == nil { AgentConnect.shared.refresh() }
@@ -520,7 +521,7 @@ final class MagicAgent: ObservableObject {
         lastRun = (request, kind, pointers)
         let pending = model.courseExcerpt
         let excerpt = model.editingExcerpt
-        let titleOnly = model.project.classroomBackground == true && model.project.firstFrameCover != nil && ClassroomCut.isHeadingRequest(request)
+        let titleOnly = !assessment && model.project.classroomBackground == true && model.project.firstFrameCover != nil && ClassroomCut.isHeadingRequest(request)
         let sourceProject = model.project, sourceFile = model.fileURL
         // Nothing plays while the AI works out the edit.
         model.pause()
@@ -550,25 +551,25 @@ final class MagicAgent: ObservableObject {
             }
             let d = MCPDraft.open(model.project, model: model)
             d.playhead = pointers.playhead
+            d.assessmentOnly = assessment
             d.onlyCoverTitle = titleOnly
             d.courseExcerpt = excerpt
             draft = d
             var requestText = request
-            if let excerpt = pending, !titleOnly {
+            if let excerpt = pending, !titleOnly, !assessment {
                 let clips = model.clips(for: excerpt)
                 guard !clips.isEmpty else {
                     model.magicNote = Note(agent: kind, text: "请重新选择原课片段。", changed: false)
                     return done()
                 }
-                if !ClassroomCut.assessmentOnly(request) {
-                    d.apply([.change(nil, "讲稿选段") { $0.clips = clips; $0.courseSelection = excerpt }])
-                }
+                d.apply([.change(nil, "讲稿选段") { excerpt.install(clips, in: &$0) }])
                 if requestText.isEmpty { requestText = "严格按所选原课范围剪成课堂短片。" }
             }
             status = "\(kind.name) 正在思考"
             // The thinking show, driven by its tool calls (see MCPHandler).
             MagicThinking.begin(model: model, name: kind.name, color: MCPTools.color(for: kind.name))
             var brief = Self.brief(request: requestText, project: d.project, pointers: pointers)
+            if assessment { brief += "\nRead-only assessment. Do not edit, import, download, or change any project data. Return suggestions only." }
             if titleOnly { brief += "\nOnly the saved cover headline may be changed. Use set_cover_title." }
             if let excerpt {
                 let quote = (try? JSONEncoder().encode(excerpt.text)).flatMap { String(data: $0, encoding: .utf8) } ?? ""
@@ -579,7 +580,7 @@ final class MagicAgent: ObservableObject {
                     do {
                         let text = try await OnlineEditing.run(provider: online, modelID: online.modelID, key: online.key(),
                                                                endpoint: online.endpoint(for: online.savedBase), brief: brief, draft: d,
-                                                               assessment: ClassroomCut.assessmentOnly(request))
+                                                               assessment: assessment)
                         try Task.checkCancellation()
                         guard self.draft === d, runID == id else { return }
                         guard model.project == d.openedProject, model.fileURL == d.openedFile, Workspace.shared.active === model else {
@@ -962,18 +963,47 @@ final class MagicAgent: ObservableObject {
             model?.magicNote = Note(agent: kind, text: message, changed: false, detail: noteDetail)
             return
         }
-        if !stopped, let draft, draft.onlyCoverTitle || (draft.changedOnlySavedCover && !ClassroomCut.assessmentOnly(request)) {
+        if !stopped, !ClassroomCut.assessmentOnly(request), let draft, draft.onlyCoverTitle || draft.changedOnlySavedCover {
             MagicThinking.current?.end()
-            defer { done() }
-            guard let model, Workspace.shared.active === model,
-                  model.project == draft.openedProject, model.fileURL == draft.openedFile,
-                  let heading = draft.proposedCoverTitle, let cover = draft.project.firstFrameCover, cover.title == heading else {
+            guard let model, let proposal = draft.proposedCoverTitle, !ClassroomCut.protectsTitle(request),
+                  Workspace.shared.active === model, model.project == draft.openedProject,
+                  model.fileURL == draft.openedFile, model.editingExcerpt == draft.courseExcerpt else {
                 model?.magicNote = Note(agent: kind, text: "这次没有更新封面标题。", changed: false, detail: noteDetail)
-                return
+                return done()
             }
-            let changed = model.project != draft.project
-            model.mutate { $0 = draft.project }
-            model.magicNote = Note(agent: kind, text: "封面标题已更新为《" + heading + "》。", changed: changed, detail: noteDetail)
+            // A model's set_cover_title call is a proposal. Only literal user
+            // wording bypasses the same scoring and evidence checks as the planner.
+            process = nil
+            finishing = Task { @MainActor in
+                defer { if self.draft === draft { done() } }
+                do {
+                    var plan: HeadlinePlan?
+                    let title: String
+                    if let literal = ClassroomCut.specifiedHeading(in: request) {
+                        title = literal
+                    } else {
+                        let blocks = CaptionLayout.blocks(draft.openedProject) { model.media.transcript($0.id) }
+                        let generated = try await HeadlinePlan.generate(HeadlinePlan.transcript(blocks), seed: proposal,
+                            editor: self.onlineEditor(for: kind)) { self.status = $0 }
+                        guard let winner = generated.picks.first else { throw MCPToolError("没有通过核验的标题。") }
+                        title = winner.title
+                        plan = generated
+                    }
+                    try Task.checkCancellation()
+                    var result = try await ClassroomCut.setCoverTitle(title, in: draft.openedProject, model: model)
+                    try Task.checkCancellation()
+                    guard self.draft === draft, !stopped, Workspace.shared.active === model,
+                          model.project == draft.openedProject, model.fileURL == draft.openedFile,
+                          model.editingExcerpt == draft.courseExcerpt else { throw MCPToolError("工程或选段已改变。") }
+                    if let plan { result.firstFrameCover?.headlinePlan = plan }
+                    let changed = result != model.project
+                    model.mutate { $0 = result }
+                    model.magicNote = Note(agent: kind, text: "封面标题已更新为《" + title + "》。", changed: changed, detail: noteDetail)
+                } catch {
+                    guard !Task.isCancelled, self.draft === draft else { return }
+                    model.magicNote = Note(agent: kind, text: "封面未修改。" + error.localizedDescription, changed: false, detail: noteDetail)
+                }
+            }
             return
         }
         if !stopped, let draft, let excerpt = draft.courseExcerpt {
@@ -989,7 +1019,7 @@ final class MagicAgent: ObservableObject {
             guard valid else {
                 MagicThinking.current?.end()
                 done()
-                model.magicNote = Note(agent: kind, text: "生成的片段超出了已选原课时间范围或缺少原声，本次选段剪辑未应用，请核对后重试。", changed: false, detail: noteDetail)
+                model.magicNote = Note(agent: kind, text: "选段越界、原声静音或音画未完整对齐，草稿未应用。请核对原声轨和时间范围。", changed: false, detail: noteDetail)
                 return
             }
         }
@@ -1014,7 +1044,8 @@ final class MagicAgent: ObservableObject {
                     if let excerpt = draft.courseExcerpt, !excerpt.containsSpeech(in: result.project) {
                         throw MCPToolError("生成结果超出已选原课片段。")
                     }
-                    guard model.project == snapshot, model.fileURL == document else {
+                    guard model.project == snapshot, model.fileURL == document, Workspace.shared.active === model,
+                          model.editingExcerpt == draft.courseExcerpt else {
                         MagicThinking.current?.end()
                         done()
                         model.magicNote = Note(agent: kind, text: "工程已改变，本次草稿未应用。请重新开始剪辑。", changed: false, detail: noteDetail)

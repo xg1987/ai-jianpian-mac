@@ -92,6 +92,8 @@ with tempfile.TemporaryDirectory(dir=folder) as work:
     if version == "0.1.36":
         ET.SubElement(item, "description").text = "智能剪辑沿用课堂人物调色、固定封面和已保存的字幕字体，自动铺配乐与提示音。片头保留发音前的自然间隙，播放器会预读原声再起播。"
 
+    if version == "1.4.37":
+        ET.SubElement(item, "description").text = "保存失败会保留工程并阻止误关。原片离线或字幕未就绪时会提示，导出核验后才替换旧文件。加强智能剪辑指令、标题依据和原声检查，改进已剪标记和视频号报表关联。"
     if version == "1.4.36":
         ET.SubElement(item, "description").text = "整课讲稿支持反复显示和隐藏已剪片段，推荐数量随列表更新。切回全文后再次查看推荐，默认只显示待剪内容。"
     if version == "1.4.35":

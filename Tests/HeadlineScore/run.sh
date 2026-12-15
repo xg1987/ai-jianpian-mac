@@ -23,11 +23,15 @@ let timeClaim = HeadlinePlan.Pick(title:"餐饮老板为何今年难做\n餐饮�
 precondition(!HeadlinePlan.valid(timeClaim,source:timeClaim.quote))
 let unsupported = HeadlinePlan.Pick(title:"行业不好干有原因\n误以为属火才苦",quote:words,reason:"测试",scores:HeadlinePlan.limits)
 precondition(!HeadlinePlan.valid(unsupported,source:words))
-let choices = ["你也以为餐饮属火？","餐饮到底属什么？","餐饮老板困惑吗？","餐饮属火还是属水？","如何判断餐饮五行？"]
+let choices = ["你也以为餐饮属火？","餐饮到底属什么？","餐饮究竟属水吗？","餐饮属火还是属水？","如何判断餐饮五行？"]
 var entries = zip(HeadlinePlan.angles,choices).enumerated().map { i, pair in
     HeadlinePlan.Pick(title:pair.1+"\n老师为何说属水？",quote:words,reason:"依据",scores:[15+i,20,15,15,15,10],angle:pair.0)
 }
 entries.append(.init(title:"餐饮五行有何误区？\n老师为何说属水？",quote:words,reason:"反差",scores:HeadlinePlan.limits,angle:HeadlinePlan.angles[0]))
+for title in ["餐饮老板困惑吗？\n老师为何说属水？", "你也以为餐饮属水？\n为什么老师说属火？", "餐饮老板的烦恼\n从小没人喜欢他", "餐饮属火还是水？\n餐饮老板已离婚"] {
+    let fake = HeadlinePlan.Pick(title:title,quote:words,reason:"反差",scores:HeadlinePlan.limits,angle:HeadlinePlan.angles[0])
+    precondition(HeadlinePlan.winners([fake],source:words).isEmpty,title)
+}
 let best = HeadlinePlan.winners(entries,source:words)
 precondition(best.count == 5 && best.first?.total == 100 && Set(best.compactMap(\.angle)).count == 5)
 let old = HeadlinePlan.Pick(title:title,quote:words,reason:"旧版",scores:HeadlinePlan.limits)

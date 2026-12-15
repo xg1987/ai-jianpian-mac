@@ -46,8 +46,26 @@ struct SavedDocument: Codable {
     var project: Project
 }
 
+/// Encoding can take time. Superseding a queued snapshot prevents its write, and if the
+/// atomic replace already started we wait for just that replace, never a main-queue callback.
+private final class PendingAutosave: @unchecked Sendable {
+    private let lock = NSLock()
+    private var cancelled = false
+
+    func cancel() { lock.withLock { cancelled = true } }
+
+    func commit(_ data: Data, to url: URL) throws {
+        try lock.withLock {
+            guard !cancelled else { throw CancellationError() }
+            try data.write(to: url, options: .atomic)
+        }
+    }
+}
+
 @MainActor
 final class EditorModel: ObservableObject {
+    static let openModels = NSHashTable<EditorModel>.weakObjects()
+
     let cutReview = CutReview()
     @Published private(set) var project = Project() {
         didSet {
@@ -251,6 +269,7 @@ final class EditorModel: ObservableObject {
         isBackground = background
         let args = CommandLine.arguments
         needsRestore = !args.contains("--selftest") && !args.contains("--open")
+        Self.openModels.add(self)
         defer { sourcePreview.engine = engine }
         engine.onEnded = { [weak self] in
             guard let self else { return }
@@ -727,8 +746,29 @@ final class EditorModel: ObservableObject {
     private var autosaveTimer: Timer?
     private var lastEdit = Date.distantPast
     private var lastRecovered: Project?
-    private let autosaveQueue = DispatchQueue(label: "editroom.autosave", qos: .utility)
-    private var autosaveInFlight = false
+    let autosaveQueue = DispatchQueue(label: "editroom.autosave", qos: .utility)
+    private var pendingAutosave: PendingAutosave?
+    private var reportedAutosaveError = false
+
+    private func cancelAutosave() {
+        pendingAutosave?.cancel()
+        pendingAutosave = nil
+    }
+
+    /// A recovery copy or undo step can still need a held file even after the current edit removed it.
+    func collectHeldPaths(in paths: inout Set<String>, folder: String) {
+        func collect(_ p: Project) {
+            for asset in p.assets {
+                if asset.path.hasPrefix(folder) { paths.insert(asset.path) }
+                if let other = asset.playablePath, other.hasPrefix(folder) { paths.insert(other) }
+            }
+        }
+        collect(project)
+        if let lastRecovered { collect(lastRecovered) }
+        if let liveSnapshot { collect(liveSnapshot) }
+        for step in undoStack { collect(step.project) }
+        for step in redoStack { collect(step.project) }
+    }
 
     deinit {
         if gateActive { PlaybackGate.endPlayback() }
@@ -761,9 +801,10 @@ final class EditorModel: ObservableObject {
 
     /// The tab is closed for good: what it kept for next time goes.
     func forgetSlot() {
+        cancelAutosave()
         try? FileManager.default.removeItem(at: recoveryURL)
-        UserDefaults.standard.removeObject(forKey: slotKey("lastSession"))
-        UserDefaults.standard.removeObject(forKey: slotKey("recoveryFor"))
+        lastSession = nil
+        recoveryFor = nil
         autosaveTimer?.invalidate()
         autosaveTimer = nil
     }
@@ -784,129 +825,96 @@ final class EditorModel: ObservableObject {
     /// Two seconds after the last change, and never in the middle of a drag: a saved project is
     /// saved in place (or, with Auto-save off, kept in the recovery copy), and untitled work goes to the recovery copy.
     /// Encodes and writes atomically on a background queue so Dropbox/iCloud/disk fsync never stalls playback.
-    private func autosaveIfIdle() {
-        guard isDirty, liveSnapshot == nil, !needsRestore, !autosaveInFlight, Date().timeIntervalSince(lastEdit) > 2 else { return }
-        if let url = fileURL, Self.autosaves {
-            // Copies dropped from Photos while it was unsaved go beside the project first.
-            adoptHeldMedia(projectDir: url.deletingLastPathComponent())
-            var saved = project
-            let snapshot = project
-            saved.stampRelativePaths(projectDir: url.deletingLastPathComponent())
-            let removeRecovery = recoveryFor != nil
-            let recURL = recoveryURL
-            autosaveInFlight = true
-            autosaveQueue.async { [weak self] in
-                let encoder = JSONEncoder()
-                encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-                let ok: Bool
-                if let data = try? encoder.encode(SavedDocument(project: saved)) {
-                    ok = (try? data.write(to: url, options: .atomic)) != nil
-                    if ok && removeRecovery { try? FileManager.default.removeItem(at: recURL) }
-                } else {
-                    ok = false
-                }
-                DispatchQueue.main.async {
-                    MainActor.assumeIsolated {
-                        guard let self else { return }
-                        self.autosaveInFlight = false
-                        guard ok else { return }
-                        self.recoveryFor = nil
-                        self.lastRecovered = nil
-                        self.lastSession = url.path
-                        if self.project == snapshot { self.isDirty = false }
-                    }
-                }
+    func autosaveIfIdle(now: Date = Date()) {
+        guard isDirty, liveSnapshot == nil, !needsRestore, pendingAutosave == nil, now.timeIntervalSince(lastEdit) > 2 else { return }
+        // Two restored tabs can still reference the same file from an older version.
+        // Keep their independent recovery copies until the user picks a new name.
+        let destination = Self.autosaves ? fileURL.flatMap { usedByAnotherTab($0) ? nil : $0 } : nil
+        if destination == nil {
+            if isBlank {
+                clearRecovery()
+                return
             }
-        } else if let url = fileURL {
             guard lastRecovered != project else { return }
-            let snapshot = project
-            let recURL = recoveryURL
-            autosaveInFlight = true
-            autosaveQueue.async { [weak self] in
-                let ok: Bool
-                if let data = try? JSONEncoder().encode(SavedDocument(project: snapshot)) {
-                    ok = (try? data.write(to: recURL, options: .atomic)) != nil
-                } else {
-                    ok = false
-                }
-                DispatchQueue.main.async {
-                    MainActor.assumeIsolated {
-                        guard let self else { return }
-                        self.autosaveInFlight = false
-                        guard ok else { return }
-                        self.lastRecovered = snapshot
-                        self.recoveryFor = url.path
-                        self.lastSession = url.path
+        }
+        let url = destination ?? recoveryURL
+        let snapshot = project
+        let ticket = PendingAutosave()
+        pendingAutosave = ticket
+        let held = Self.heldMediaFolder
+        autosaveQueue.async { [weak self] in
+            let result = Result { () -> Project in
+                if let destination {
+                    return try Self.saveWithHeldMedia(snapshot, to: destination, held: held) { output in
+                        try ticket.commit(Self.encoded(output, destination: destination), to: url)
                     }
                 }
+                try ticket.commit(Self.encoded(snapshot, destination: nil), to: url)
+                return snapshot
             }
-        } else if project.clips.isEmpty && project.assets.isEmpty {
-            let recURL = recoveryURL
-            autosaveQueue.async { try? FileManager.default.removeItem(at: recURL) }
-            if lastSession == "untitled" { lastSession = nil }
-        } else if lastRecovered != project {
-            let snapshot = project
-            let recURL = recoveryURL
-            autosaveInFlight = true
-            autosaveQueue.async { [weak self] in
-                let ok: Bool
-                if let data = try? JSONEncoder().encode(SavedDocument(project: snapshot)) {
-                    ok = (try? data.write(to: recURL, options: .atomic)) != nil
-                } else {
-                    ok = false
-                }
-                DispatchQueue.main.async {
-                    MainActor.assumeIsolated {
-                        guard let self else { return }
-                        self.autosaveInFlight = false
-                        guard ok else { return }
-                        self.lastRecovered = snapshot
-                        self.recoveryFor = nil
-                        self.lastSession = "untitled"
+            DispatchQueue.main.async {
+                guard let self, self.pendingAutosave === ticket else { return }
+                self.pendingAutosave = nil
+                switch result {
+                case let .success(saved):
+                    self.reportedAutosaveError = false
+                    if let destination {
+                        self.didSave(snapshot, as: saved, to: destination)
+                    } else {
+                        self.recordRecovery(snapshot)
+                    }
+                case let .failure(error):
+                    if !self.reportedAutosaveError {
+                        self.reportedAutosaveError = true
+                        self.reportSaveFailure(url, error)
                     }
                 }
             }
         }
     }
 
-    func autosaveNow() {
-        // Not reopened yet: what it keeps on disk is left as it is.
-        guard !needsRestore else { return }
+    private func recordRecovery(_ snapshot: Project) {
+        lastRecovered = snapshot
+        recoveryFor = fileURL?.path
+        lastSession = fileURL?.path ?? "untitled"
+    }
+
+    private func clearRecovery() {
+        cancelAutosave()
+        try? FileManager.default.removeItem(at: recoveryURL)
+        recoveryFor = nil
+        lastRecovered = nil
+        if fileURL == nil, lastSession == "untitled" { lastSession = nil }
+    }
+
+    @discardableResult
+    func autosaveNow() -> Bool {
+        guard !needsRestore else { return true }
         commitLive()
-        if let url = fileURL, Self.autosaves {
-            guard isDirty else { return }
-            write(to: url)
-            lastSession = url.path
-        } else if let url = fileURL {
-            // Auto-save off: the file is left alone, and the changes wait in the recovery copy.
-            guard isDirty, lastRecovered != project else { return }
-            if let data = try? JSONEncoder().encode(SavedDocument(project: project)) {
-                try? data.write(to: recoveryURL, options: .atomic)
-                lastRecovered = project
-                recoveryFor = url.path
-                lastSession = url.path
-            }
-        } else if project.clips.isEmpty && project.assets.isEmpty {
-            try? FileManager.default.removeItem(at: recoveryURL)
-            if lastSession == "untitled" { lastSession = nil }
-        } else if isDirty, lastRecovered != project {
-            let encoder = JSONEncoder()
-            if let data = try? encoder.encode(SavedDocument(project: project)) {
-                try? data.write(to: recoveryURL, options: .atomic)
-                lastRecovered = project
-                recoveryFor = nil
-                lastSession = "untitled"
-            }
+        cancelAutosave()
+        guard isDirty else { return true }
+        if let url = fileURL, Self.autosaves { return write(to: url) }
+        if isBlank {
+            clearRecovery()
+            return true
+        }
+        // Re-write even an apparently unchanged snapshot: its on-disk copy could have
+        // disappeared or an older asynchronous write could have just finished.
+        let url = recoveryURL
+        do {
+            try Self.encoded(project, destination: nil).write(to: url, options: .atomic)
+            recordRecovery(project)
+            return true
+        } catch {
+            reportSaveFailure(url, error)
+            return false
         }
     }
 
     /// Unsaved changes are let go: the recovery copy is removed, and the project counts as unchanged.
     func dropUnsaved() {
-        try? FileManager.default.removeItem(at: recoveryURL)
-        recoveryFor = nil
-        lastRecovered = nil
+        clearRecovery()
         isDirty = false
-        if fileURL == nil, lastSession == "untitled" { lastSession = nil }
     }
 
     /// Opens whatever was being worked on last time: the project file, or untitled work from the
@@ -919,24 +927,28 @@ final class EditorModel: ObservableObject {
 
     private func restoreLastSession() {
         guard let last = lastSession else { return }
-        if last == "untitled" {
-            guard let data = try? Data(contentsOf: recoveryURL),
-                  let doc = try? JSONDecoder().decode(SavedDocument.self, from: data) else { return }
-            load(doc.project, url: nil, offerLocate: true)
-            lastRecovered = doc.project
-            isDirty = true
-        } else if FileManager.default.fileExists(atPath: last) {
-            let url = URL(fileURLWithPath: last)
-            open(url: url)
-            // Unsaved changes to it from last time (Auto-save off) come back, still unsaved.
-            if recoveryFor == last, let data = try? Data(contentsOf: recoveryURL),
-               var doc = try? JSONDecoder().decode(SavedDocument.self, from: data) {
-                doc.project.resolveMovedMedia(projectDir: url.deletingLastPathComponent())
-                load(doc.project, url: url, offerLocate: true)
-                lastRecovered = doc.project
-                isDirty = true
-            }
+        let url = last == "untitled" ? nil : URL(fileURLWithPath: last)
+        if url == nil || recoveryFor == last {
+            if restoreRecovery(for: url) { return }
         }
+        if let url, FileManager.default.fileExists(atPath: url.path) { open(url: url) }
+    }
+
+    /// An offline drive must not turn a recoverable project into a reusable empty tab.
+    /// Leave the original untouched and require Save As when it is unavailable.
+    @discardableResult
+    func restoreRecovery(for original: URL?) -> Bool {
+        guard let data = try? Data(contentsOf: recoveryURL),
+              var doc = try? JSONDecoder().decode(SavedDocument.self, from: data), doc.version == 1 else { return false }
+        let reachable = original.flatMap { FileManager.default.isReadableFile(atPath: $0.path) ? $0 : nil }
+        if let original { doc.project.resolveMovedMedia(projectDir: original.deletingLastPathComponent()) }
+        load(doc.project, url: reachable, offerLocate: true)
+        recordRecovery(doc.project)
+        isDirty = true
+        if let original, reachable == nil {
+            importError = "原工程“" + original.lastPathComponent + "”暂时无法读取。已恢复未保存的更改，请另存为新工程。"
+        }
+        return true
     }
 
     func open(url: URL) {
@@ -968,7 +980,7 @@ final class EditorModel: ObservableObject {
     }
     /// Nothing in it: opening something can use this tab rather than a new one.
     var isBlank: Bool {
-        !needsRestore && fileURL == nil && project.clips.isEmpty && project.assets.isEmpty && (project.folders ?? []).isEmpty
+        !needsRestore && importCount == 0 && fileURL == nil && project.clips.isEmpty && project.assets.isEmpty && (project.folders ?? []).isEmpty
     }
 
     // MARK: Tabs in the background
@@ -3277,38 +3289,40 @@ final class EditorModel: ObservableObject {
 
     // MARK: Files
 
-    /// Before the project is closed (another opened, a new one, or quitting). With Auto-save on, a saved project
-    /// is already on disk; untitled work asks before it's thrown away. With it off, any unsaved changes ask to be saved.
-    func confirmDiscard(quitting: Bool = false) -> Bool {
-        if Self.autosaves {
-            // Quitting keeps untitled work in the recovery copy, which reopens next time.
-            guard !quitting, isDirty, !project.clips.isEmpty else { return true }
-            if fileURL != nil { autosaveNow(); return true }
-            let alert = EditroomAlert()
-            alert.messageText = "Discard unsaved changes?"
-            alert.informativeText = "Your changes to “\(title)” will be lost."
-            alert.addButton(withTitle: "Discard")
-            alert.addButton(withTitle: "Cancel")
-            guard alert.runModal() == .alertFirstButtonReturn else { return false }
-            dropUnsaved()
-            return true
+    /// Quitting with auto-save keeps untitled work in its recovery file. Explicitly closing
+    /// that tab still asks, including when it contains only imported media or folders.
+    func confirmDiscard(quitting: Bool = false, automatic: Bool? = nil,
+                        prompt: ((EditroomAlert) -> NSApplication.ModalResponse)? = nil) -> Bool {
+        guard !needsRestore else { return true }
+        guard importCount == 0 else {
+            importError = "《" + tabDisplayTitle + "》正在导入素材，请在导入完成后再关闭或退出。"
+            return false
         }
         commitLive()
-        guard isDirty, !(project.clips.isEmpty && project.assets.isEmpty) else { return true }
+        guard isDirty else { return true }
+        if automatic ?? Self.autosaves, quitting || fileURL != nil { return autosaveNow() }
+        if isBlank {
+            if !quitting { dropUnsaved() }
+            return true
+        }
         let alert = EditroomAlert()
-        alert.messageText = "Save changes to “\(title)”?"
-        alert.informativeText = "Your changes will be lost if you don't save them."
-        alert.addButton(withTitle: "Save")
-        alert.addButton(withTitle: "Cancel")
-        let dont = alert.addButton(withTitle: "Don't Save")
+        alert.messageText = "要保存对《" + tabDisplayTitle + "》的更改吗？"
+        alert.informativeText = "如果不保存，新导入的素材和编辑改动将从该工程中丢失。"
+        alert.addButton(withTitle: "保存")
+        alert.addButton(withTitle: "取消")
+        let dont = alert.addButton(withTitle: "不保存")
         dont.keyEquivalent = "d"
         dont.keyEquivalentModifierMask = .command
-        switch alert.runModal() {
+        let snapshot = project
+        let previous = fileURL
+        let response = prompt?(alert) ?? alert.runModal()
+        guard project == snapshot, fileURL == previous, importCount == 0 else { return false }
+        switch response {
         case .alertFirstButtonReturn:
-            save()
-            return !isDirty
+            return save()
         case .alertThirdButtonReturn:
-            dropUnsaved()
+            // A later tab can still cancel the quit. Workspace commits all discards together.
+            if !quitting { dropUnsaved() }
             return true
         default:
             return false
@@ -3336,9 +3350,7 @@ final class EditorModel: ObservableObject {
         guard !isBlank else { return true }
         guard confirmDiscard() else { return false }
         load(Project(), url: nil)
-        try? FileManager.default.removeItem(at: recoveryURL)
-        recoveryFor = nil
-        lastRecovered = nil
+        clearRecovery()
         lastSession = nil
         return true
     }
@@ -3379,53 +3391,142 @@ final class EditorModel: ObservableObject {
         Workspace.shared.open(url)
     }
 
-    func save() {
+    @discardableResult
+    func save() -> Bool {
         guard let url = fileURL else { return saveAs() }
-        write(to: url)
+        guard write(to: url) else { return false }
         noteRecent(url)
+        return true
     }
 
-    func saveAs() {
+    @discardableResult
+    func saveAs() -> Bool {
         let panel = NSSavePanel()
         panel.allowedContentTypes = [UTType(filenameExtension: "room") ?? .json]
         panel.nameFieldStringValue = title + ".room"
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        write(to: url)
+        guard panel.runModal() == .OK, let url = panel.url, write(to: url) else { return false }
         noteRecent(url)
+        return true
     }
 
     /// Self-tests: saves as Save As would, without its panel.
-    func saveForTest(to url: URL) { write(to: url) }
+    @discardableResult
+    func saveForTest(to url: URL) -> Bool { write(to: url) }
 
-    private func write(to url: URL) {
-        commitLive()
-        do {
-            let encoder = JSONEncoder()
+    nonisolated private static func encoded(_ project: Project, destination: URL?) throws -> Data {
+        let encoder = JSONEncoder()
+        var saved = project
+        if let destination {
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-            // Copies dropped from Photos while it was unsaved go beside the project now.
-            adoptHeldMedia(projectDir: url.deletingLastPathComponent())
-            if project.courseSourceID != nil, let previous = fileURL, previous.standardizedFileURL != url.standardizedFileURL {
-                let companion = CourseReadingArchive.companion(to: previous)
-                if FileManager.default.fileExists(atPath: companion.path) {
-                    try Data(contentsOf: companion).write(to: CourseReadingArchive.companion(to: url), options: .atomic)
-                }
+            saved.stampRelativePaths(projectDir: destination.deletingLastPathComponent())
+        }
+        return try encoder.encode(SavedDocument(project: saved))
+    }
+
+    private func reportSaveFailure(_ url: URL, _ error: Error) {
+        importError = "无法保存《" + tabDisplayTitle + "》到“" + url.lastPathComponent + "”。"
+            + error.localizedDescription + " 请检查磁盘空间和写入权限，或使用“另存为”。"
+    }
+
+    private func applyHeldMedia(_ snapshot: Project, saved: Project) -> Bool {
+        var moved = Set<UUID>()
+        for (old, new) in zip(snapshot.assets, saved.assets)
+            where old.path != new.path || old.playablePath != new.playablePath {
+            guard let i = project.assets.firstIndex(where: { $0.id == old.id }),
+                  project.assets[i].path == old.path, project.assets[i].playablePath == old.playablePath else { continue }
+            project.assets[i].path = new.path
+            project.assets[i].bookmark = new.bookmark
+            project.assets[i].playablePath = new.playablePath
+            moved.insert(old.id)
+        }
+        if !moved.isEmpty { Task { await reopenMovedMedia(moved) } }
+        return !moved.isEmpty
+    }
+
+    private func didSave(_ snapshot: Project, as saved: Project, to url: URL) {
+        let unchanged = project == snapshot
+        clearRecovery()
+        let moved = applyHeldMedia(snapshot, saved: saved)
+        fileURL = url
+        if unchanged { isDirty = false }
+        lastSession = url.path
+        reportedAutosaveError = false
+        if moved { clearUnusedHeldMedia() }
+    }
+
+    /// Preserve the target archive across a failed Save As. Move it aside on
+    /// the same volume so restoring it needs no additional disk space.
+    private static func writeDocument(_ data: Data, to url: URL, copyingArchiveFrom previous: URL?) throws {
+        let fm = FileManager.default
+        guard let previous, previous.standardizedFileURL != url.standardizedFileURL,
+              fm.fileExists(atPath: CourseReadingArchive.companion(to: previous).path) else {
+            try data.write(to: url, options: .atomic)
+            return
+        }
+        let source = CourseReadingArchive.companion(to: previous)
+        let destination = CourseReadingArchive.companion(to: url)
+        let archive = try Data(contentsOf: source)
+        let backup = url.deletingLastPathComponent().appendingPathComponent(".讲稿备份-" + UUID().uuidString)
+        let replacing = fm.fileExists(atPath: destination.path)
+        if replacing {
+            guard try destination.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
+                throw ProjectFileIssue("目标讲稿位置已被占用，请更换工程名。")
             }
-            var saved = project
-            saved.stampRelativePaths(projectDir: url.deletingLastPathComponent())
-            try encoder.encode(SavedDocument(project: saved)).write(to: url, options: .atomic)
-            if fileURL == nil || recoveryFor != nil { try? FileManager.default.removeItem(at: recoveryURL) }
-            recoveryFor = nil
-            lastRecovered = nil
-            fileURL = url
-            isDirty = false
-            lastSession = url.path
-            CourseTopics.shared.recordCut(project, file: url)
+            try fm.moveItem(at: destination, to: backup)
+        }
+        var installed = false
+        do {
+            try archive.write(to: destination, options: .atomic)
+            installed = true
+            try data.write(to: url, options: .atomic)
         } catch {
-            importError = "Couldn't save to \(url.lastPathComponent)."
+            let failure = error
+            do {
+                if installed { try fm.removeItem(at: destination) }
+                if replacing { try fm.moveItem(at: backup, to: destination) }
+            } catch {
+                if replacing { throw ProjectFileIssue("另存失败，原讲稿备份保留在“" + backup.path + "”。") }
+                throw error
+            }
+            throw failure
+        }
+        if replacing { try? fm.removeItem(at: backup) }
+    }
+
+    private func usedByAnotherTab(_ url: URL) -> Bool {
+        Self.openModels.allObjects.contains { tab in
+            guard tab !== self, let path = tab.openPath else { return false }
+            return ExportSafety.sameFile(url, URL(fileURLWithPath:path))
+        }
+    }
+
+    private func write(to url: URL) -> Bool {
+        commitLive()
+        cancelAutosave()
+        if usedByAnotherTab(url) {
+            importError = "“" + url.lastPathComponent + "”已在另一个标签打开，请另存为其他名称。"
+            return false
+        }
+        do {
+            let snapshot = project
+            let saved = try Self.saveWithHeldMedia(snapshot, to: url, held: Self.heldMediaFolder) { saved in
+                let data = try Self.encoded(saved, destination: url)
+                let previous = snapshot.courseSourceID == nil ? nil : fileURL
+                try Self.writeDocument(data, to: url, copyingArchiveFrom: previous)
+            }
+            didSave(snapshot, as: saved, to: url)
+            CourseTopics.shared.recordCut(project, file: url)
+            return true
+        } catch {
+            reportSaveFailure(url, error)
+            return false
         }
     }
 
     func load(_ p: Project, url: URL?, offerLocate: Bool = false) {
+        cancelAutosave()
+        lastRecovered = nil
+        reportedAutosaveError = false
         returnToEditedPreview()
         showsCourseTranscript = p.readingSource != nil
         courseExcerpt = nil

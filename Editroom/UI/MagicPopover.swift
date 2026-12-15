@@ -30,7 +30,8 @@ struct MagicRequestForm: View {
 
     private func preferredRequest(_ request: String) -> String {
         let preference = editingPreference.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard usePreference, !preference.isEmpty, model.courseExcerpt != nil else { return request }
+        guard usePreference, !preference.isEmpty, model.courseExcerpt != nil,
+              !ClassroomCut.assessmentOnly(request), !ClassroomCut.isHeadingRequest(request) else { return request }
         // Explicit instructions are last and take precedence over the saved style.
         return "课堂剪辑偏好（本次要求优先）：\(preference)\n" + request
     }
@@ -1210,6 +1211,10 @@ struct MagicNoteView: View {
 @MainActor
 enum LocalMagic {
     static func run(_ typedWithMarkers: String, model: EditorModel) {
+        if ClassroomCut.assessmentOnly(typedWithMarkers) {
+            note(model, "时间线和封面已保留。如需分析，请选择已连接的剪辑助手。", changed: false, detail: ["在本机运行"])
+            return
+        }
         if ClassroomCut.applyNamedHeading(typedWithMarkers, model: model) { return }
         if model.project.firstFrameCover != nil, ClassroomCut.isHeadingRequest(typedWithMarkers) {
             model.magicNote = .init(agent: nil, text: "可输入“把封面标题改成《新标题》”，或选择已连接的剪辑助手来拟标题。", changed: false)

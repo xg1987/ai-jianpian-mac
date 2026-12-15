@@ -12,6 +12,8 @@ struct BuiltTimeline {
     let duration: Double
     let signature: Int
     let hasAudio: Bool
+    /// Playback tolerates an offline layer. Export must not silently omit it.
+    var omittedClip: UUID? = nil
     /// Each timeline audio track's composition tracks (only tracks with sound on them): one, or more where
     /// sounds overlap under a transition.
     var audioTracks: [UUID: [CMPersistentTrackID]] = [:]
@@ -128,6 +130,7 @@ enum CompositionBuilder {
         let hasTransitions = project.clips.contains { $0.transitionIn != nil }
         let tol = 0.5 / project.fps
 
+        var omittedClip: UUID?
         // Video
         var layers: [RenderLayer] = []
         var requiredTracks: [CMPersistentTrackID] = []
@@ -149,6 +152,12 @@ enum CompositionBuilder {
                 var compTracks: [AVMutableCompositionTrack?] = [nil, nil]
                 var cursors: [CMTime] = [.zero, .zero]
                 for (index, clip) in clips.enumerated() {
+                    let before = layers.count
+                    defer {
+                        if layers.count == before && (clip.kind == .video || clip.kind == .image) && !track.hidden {
+                            omittedClip = omittedClip ?? clip.id
+                        }
+                    }
                     let plan: TransitionPlan
                     if hasTransitions && clip.kind != .audio {
                         let prev = index > 0 && clips[index - 1].kind != .audio && abs(clips[index - 1].end - clip.start) <= tol ? clips[index - 1] : nil
@@ -262,6 +271,9 @@ enum CompositionBuilder {
                 }
                 let duckLow = dbToLinear(track.duckDB)
                 for clip in mixedClips {
+                    var inserted = 0
+                    var needed = 1
+                    defer { if inserted < needed { omittedClip = omittedClip ?? clip.id } }
                     guard clip.speedRange.hi <= 32, clip.speedRange.lo >= 1.0 / 32,
                           let id = clip.assetID, let rt = media.runtimes[id], var src = rt.audioTrack else { continue }
                     var clip = clip
@@ -301,6 +313,7 @@ enum CompositionBuilder {
                     let gain = Float(trackGain * dbToLinear(clip.gainDB))
                     let spans = duckSpans ?? []
                     let retimed = abs(clip.speed - 1) > 1e-6 || clip.isRamped
+                    needed = sources.count
                     for source in sources {
                         let at = time(clip.start)
                         if !rolls.contains(where: { $0.cursor <= at }) {
@@ -312,6 +325,7 @@ enum CompositionBuilder {
                         }
                         guard let r = rolls.firstIndex(where: { $0.cursor <= at }),
                               insert(clip, source: source.track, range: source.range, into: rolls[r].track, cursor: &rolls[r].cursor) else { continue }
+                        inserted += 1
                         let p = rolls[r].params
                         if retimed { p.audioTimePitchAlgorithm = .spectral }
                         // Its volume is set up to its scheduled end (a crossfade's included) even where its media runs out
@@ -432,7 +446,7 @@ enum CompositionBuilder {
 
         let immutableComp = (comp.copy() as? AVComposition) ?? comp
         return BuiltTimeline(composition: immutableComp, videoComposition: vc, scrubInstruction: fullInstruction,
-                             audioMix: mix, duration: total, signature: hasher.finalize(), hasAudio: !mixParams.isEmpty, audioTracks: audioTracks)
+                             audioMix: mix, duration: total, signature: hasher.finalize(), hasAudio: !mixParams.isEmpty, omittedClip:omittedClip, audioTracks: audioTracks)
     }
 
     /// Splits the timeline into contiguous intervals whenever the set of active video composition tracks changes,

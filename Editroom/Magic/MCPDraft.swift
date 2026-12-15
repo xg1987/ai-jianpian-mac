@@ -21,6 +21,7 @@ final class MCPDraft {
     /// The editor it's a draft of (for the library, and rendering frames).
     private(set) weak var model: EditorModel?
     var courseExcerpt: CourseExcerpt?
+    var assessmentOnly = false
     var onlyCoverTitle = false
     var proposedCoverTitle: String?
     private var coverOnlyResult: Project?

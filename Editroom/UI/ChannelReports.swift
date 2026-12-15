@@ -5,6 +5,17 @@ struct ChannelRow {
     let views:Int
     let likes:Int
     let completion:Double?
+    var account: String? = nil
+    var workID: String? = nil
+
+    static func percent(_ value: String, header: String) -> Double? {
+        let s = key(value).replacingOccurrences(of:"％",with:"%")
+        let explicit = s.hasSuffix("%")
+        let number = explicit ? String(s.dropLast()) : s
+        guard let x = Double(number), (0...100).contains(x) else { return nil }
+        // Unitless rates include the upper bound. A percent column already uses percentage points.
+        return !explicit && !header.contains("%") && !header.contains("％") && x <= 1 ? x * 100 : x
+    }
 
     static func key(_ title:String) -> String {
         title.precomposedStringWithCanonicalMapping.filter { !$0.isWhitespace }
@@ -31,12 +42,14 @@ struct ChannelRow {
     static func parseRows(_ rows:[[String]]) -> [Self] {
         for (i,head) in rows.prefix(15).enumerated() {
             func column(_ names:[String]) -> Int? {
-                head.firstIndex { names.contains(key($0.replacingOccurrences(of:"\u{feff}",with:""))) }
+                head.firstIndex { names.contains(key($0.replacingOccurrences(of:"％",with:"%").replacingOccurrences(of:"\u{feff}",with:""))) }
             }
             guard let t = column(["标题","作品标题","作品名称","视频标题","视频内容","内容描述","短标题","视频描述","作品描述","视频名称","内容标题"]),
                   let v = column(["播放量","播放次数","播放数","播放","视频播放量"]),
                   let l = column(["点赞量","点赞次数","点赞","点赞数","喜欢数","喜欢","爱心数"]) else { continue }
-            let c = column(["完播率","完播率(%)","完播率（%）","视频完播率"])
+            let c = column(["完播率","完播率(%)","完播率（%）","视频完播率","视频完播率(%)","视频完播率（%）"])
+            let account = column(["视频号ID","账号ID","视频号账号","账号","视频号名称"])
+            let workID = column(["作品ID","视频ID","作品id","视频id","作品编号"])
             func count(_ value:String) -> Int? {
                 let s = key(value).replacingOccurrences(of:",",with:"")
                 guard let n = Double(s.hasSuffix("万") ? String(s.dropLast()) : s) else { return nil }
@@ -45,14 +58,13 @@ struct ChannelRow {
             }
             return rows.dropFirst(i+1).compactMap { r in
                 guard r.count > max(t,v,l), !key(r[t]).isEmpty,let views = count(r[v]),let likes = count(r[l]),likes <= views else { return nil }
-                var completion:Double?
-                if let c, c < r.count {
-                    let s = key(r[c]).replacingOccurrences(of:"％",with:"%")
-                    if let x = Double(s.trimmingCharacters(in:CharacterSet(charactersIn:"%"))), (0...100).contains(x) {
-                        completion = !s.contains("%") && x < 1 && !head[c].contains("%") ? x*100 : x
-                    }
+                func field(_ column: Int?) -> String? {
+                    guard let column, r.indices.contains(column) else { return nil }
+                    let value = r[column].trimmingCharacters(in:.whitespacesAndNewlines)
+                    return value.isEmpty ? nil : value
                 }
-                return Self(title:r[t],views:views,likes:likes,completion:completion)
+                let rate = c.flatMap { col in field(col).flatMap { percent($0,header:head[col]) } }
+                return Self(title:r[t],views:views,likes:likes,completion:rate,account:field(account),workID:field(workID))
             }
         }
         return []
@@ -61,7 +73,19 @@ struct ChannelRow {
 
 @MainActor final class ChannelReports: ObservableObject {
     static let shared = ChannelReports()
-    struct Work:Codable { let title:String; let angle:String? }
+    struct Work: Codable {
+        var title: String
+        var angle: String?
+        // Registrations made before this flag existed may be manual. Preserve them on re-export.
+        var manual: Bool? = nil
+        var account: String? = nil
+        var workID: String? = nil
+        func matches(_ row: ChannelRow) -> Bool {
+            if let account, row.account != account { return false }
+            if let workID { return row.workID == workID }
+            return ChannelRow.key(row.title) == ChannelRow.key(title)
+        }
+    }
     private let defaults = UserDefaults.standard
     private let registry = "course.channelWorks"
     private let feedback = "courseSelectionFeedbackV1"
@@ -75,12 +99,44 @@ struct ChannelRow {
         (try? JSONDecoder().decode([String:Work].self,from:defaults.data(forKey:registry) ?? Data())) ?? [:]
     }
     func title(_ token:String) -> String { works[token]?.title ?? "" }
-    func register(_ token:String,title:String,angle:String?) {
-        guard !ChannelRow.key(title).isEmpty else { return }
-        var index = works
-        index[token] = Work(title:title,angle:angle)
-        defaults.set(try? JSONEncoder().encode(index),forKey:registry)
-        if directory != nil { scan(force:true) }
+    func work(_ token: String) -> Work? { works[token] }
+
+    @discardableResult
+    func register(_ token: String, title: String, angle: String?, manual: Bool = false,
+                  account: String = "", workID: String = "") -> Bool {
+        guard !ChannelRow.key(title).isEmpty else { return false }
+        let account = account.trimmingCharacters(in:.whitespacesAndNewlines)
+        let workID = workID.trimmingCharacters(in:.whitespacesAndNewlines)
+        do {
+            var index = try JSONDecoder().decode([String:Work].self,from:defaults.data(forKey:registry) ?? Data("{}".utf8))
+            let prior = index[token]
+            var next = Work(title:title,angle:angle ?? prior?.angle,manual:manual,
+                            account:account.isEmpty ? nil : account,workID:workID.isEmpty ? nil : workID)
+            if !manual, let prior, prior.manual != false {
+                next = prior
+                next.angle = angle ?? prior.angle
+            }
+            var history = try JSONDecoder().decode([String:SelectionFeedback].self,from:defaults.data(forKey:feedback) ?? Data("{}".utf8))
+            if var entry = history[token] {
+                entry.angle = next.angle ?? entry.angle
+                if let prior, prior.account != next.account || prior.workID != next.workID ||
+                    (next.workID == nil && ChannelRow.key(prior.title) != ChannelRow.key(next.title)) {
+                    entry.views = 0
+                    entry.likes = 0
+                    entry.completion = nil
+                }
+                history[token] = entry
+            }
+            index[token] = next
+            let updated = try JSONEncoder().encode(index)
+            defaults.set(try JSONEncoder().encode(history),forKey:feedback)
+            defaults.set(updated,forKey:registry)
+            if directory != nil { scan(force:true) }
+            return true
+        } catch {
+            status = "原有关联或反馈无法读取，已保留原数据。"
+            return false
+        }
     }
     func start() {
         guard directory != nil, timer == nil else { return }
@@ -112,18 +168,38 @@ struct ChannelRow {
         guard data.count == size,let text = String(data:data,encoding:data.starts(with:[255,254]) ? .utf16 : .utf8) else { throw CocoaError(.fileReadCorruptFile) }
         return (revision,ChannelRow.parse(text))
     }
-    static func merge(_ rows:[ChannelRow],works:[String:Work],history:inout [String:SelectionFeedback]) -> Int {
-        let titles = Dictionary(grouping:works.keys,by:{ ChannelRow.key(works[$0]!.title) })
-        var count = 0
-        for (title,items) in Dictionary(grouping:rows,by:{ ChannelRow.key($0.title) }) {
-            guard items.count == 1,let r = items.first,let matches = titles[title],matches.count == 1,
-                  let token = matches.first,let angle = history[token]?.angle ?? works[token]?.angle else { continue }
-            var entry = history[token] ?? SelectionFeedback(angle:angle)
-            entry.views = r.views; entry.likes = r.likes; entry.completion = r.completion
-            history[token] = entry
-            count += 1
+    struct MatchSummary {
+        var matched = 0, ambiguous = 0, missingAngle = 0, unlinked = 0
+        var message: String {
+            "匹配 \(matched) 条 · 同名或重复 \(ambiguous) 条 · 缺选题类型 \(missingAngle) 条 · 未关联或账号、作品 ID 不符 \(unlinked) 条"
         }
-        return count
+    }
+
+    static func reconcile(_ rows:[ChannelRow],works:[String:Work],history:inout [String:SelectionFeedback]) -> MatchSummary {
+        let titles = Dictionary(grouping:works.keys.filter { works[$0]?.workID == nil },by:{ ChannelRow.key(works[$0]!.title) })
+        let ids = Dictionary(grouping:works.keys.filter { works[$0]?.workID != nil },by:{ works[$0]!.workID! })
+        let candidates = rows.map { row -> [String] in
+            let named = titles[ChannelRow.key(row.title)] ?? []
+            let identified = row.workID.flatMap { ids[$0] } ?? []
+            return (named + identified).filter { works[$0]?.matches(row) == true }
+        }
+        let occurrences = candidates.joined().reduce(into:[String:Int]()) { $0[$1,default:0] += 1 }
+        var result = MatchSummary()
+        for (row,matches) in zip(rows,candidates) {
+            guard let token = matches.first else { result.unlinked += 1; continue }
+            guard matches.count == 1, occurrences[token] == 1 else { result.ambiguous += 1; continue }
+            guard let angle = works[token]?.angle ?? history[token]?.angle else { result.missingAngle += 1; continue }
+            var entry = history[token] ?? SelectionFeedback(angle:angle)
+            entry.angle = angle
+            entry.views = row.views; entry.likes = row.likes; entry.completion = row.completion
+            history[token] = entry
+            result.matched += 1
+        }
+        return result
+    }
+
+    static func merge(_ rows:[ChannelRow],works:[String:Work],history:inout [String:SelectionFeedback]) -> Int {
+        reconcile(rows,works:works,history:&history).matched
     }
     func scan(force:Bool = false) {
         guard let directory else { return }
@@ -136,10 +212,10 @@ struct ChannelRow {
                 guard !Task.isCancelled, let (key,rows) = result else { return }
                 guard !rows.isEmpty else { status = "未识别到作品标题、播放量和点赞数，请核对表头与编码。"; return }
                 var history = try JSONDecoder().decode([String:SelectionFeedback].self,from:defaults.data(forKey:feedback) ?? Data("{}".utf8))
-                let matched = Self.merge(rows,works:works,history:&history)
-                if matched > 0 { defaults.set(try JSONEncoder().encode(history),forKey:feedback) }
+                let summary = Self.reconcile(rows,works:works,history:&history)
+                if summary.matched > 0 { defaults.set(try JSONEncoder().encode(history),forKey:feedback) }
                 revision = key
-                status = "已匹配 \(matched)/\(rows.count) 条，同名、未关联或缺少选题类型的作品跳过。"
+                status = summary.message
             } catch {
                 if !Task.isCancelled { status = "未能同步，请检查目录权限及报表格式（XLSX 或 UTF-8 文本，最大 8 MB）。" }
             }
@@ -153,7 +229,8 @@ struct ChannelReportPanel:View {
     var body:some View {
         VStack(alignment:.leading,spacing:14) {
             Text("视频号 · 本地报表同步").font(.headline)
-            Text("将作品报表存入专用目录。App 运行时每分钟检查最新一份，按导出封面标题唯一匹配，更新播放量、点赞数和完播率，保留手动评价。")
+            Text("将作品报表存入专用目录。App 运行时每分钟检查最新一份，优先按手动关联的作品 ID 或标题匹配，更新播放量、点赞数和完播率，保留手动评价。")
+            Text("无单位的 0 至 1 按比例换算，1 表示 100%。带 % 的数值或列名按百分数读取。").font(.caption)
             if let dir = sync.directory { Text(dir.path).font(.caption).textSelection(.enabled) }
             Text(sync.status).foregroundStyle(.secondary)
             HStack {
@@ -179,19 +256,31 @@ struct ChannelLink: View {
     let angle:String
     @State private var editing = false
     @State private var title = ""
+    @State private var account = ""
+    @State private var workID = ""
+    @State private var error = ""
     var body:some View {
         Button("关联视频号标题") {
-            title = ChannelReports.shared.title(token)
+            let work = ChannelReports.shared.work(token)
+            title = work?.title ?? ""
+            workID = work?.workID ?? ""
+            account = work?.account ?? ""
+            error = ""
             editing = true
         }.font(.caption).popover(isPresented:$editing) {
             VStack(alignment:.leading) {
                 Text("旧作品或发布时改过标题，可在此填写报表里的完整标题。")
                 TextField("视频号作品标题",text:$title)
+                TextField("报表账号（可选）",text:$account)
+                TextField("作品 ID（可选，优先于标题）",text:$workID)
+                Text("再次导出会保留手动关联。换绑将清除旧指标并保留你的评价。").font(.caption)
+                if !error.isEmpty { Text(error).foregroundStyle(.orange) }
                 HStack {
                     Button("取消") { editing = false }
                     Button("保存并匹配") {
-                        ChannelReports.shared.register(token,title:title,angle:angle)
-                        editing = false
+                        if ChannelReports.shared.register(token,title:title,angle:angle,manual:true,account:account,workID:workID) {
+                            editing = false
+                        } else { error = ChannelReports.shared.status }
                     }.disabled(ChannelRow.key(title).isEmpty)
                 }
             }.padding().frame(width:350)

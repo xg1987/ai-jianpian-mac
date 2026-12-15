@@ -9,6 +9,26 @@ import VideoToolbox
 enum SelfTest {
     nonisolated static func runIfRequested() {
         let args = CommandLine.arguments
+        if args.contains("--selftest"), let i = args.firstIndex(of:"--save-safety"), args.count > i+1 {
+            Task { @MainActor in
+                do {
+                    try await SaveSafetySelfTest.run(folder: URL(fileURLWithPath:args[i+1]))
+                    log("Save safety passed")
+                    exit(0)
+                } catch { log("Save safety failed: \(error.localizedDescription)"); exit(1) }
+            }
+            return
+        }
+        if args.contains("--selftest"), let i = args.firstIndex(of:"--export-safety"), args.count > i+2 {
+            Task { @MainActor in
+                do {
+                    try await ExportSafetySelfTest.run(file:URL(fileURLWithPath:args[i+1]), folder:URL(fileURLWithPath:args[i+2]))
+                    log("Export safety passed")
+                    exit(0)
+                } catch { log("Export safety failed: \(error.localizedDescription)"); exit(1) }
+            }
+            return
+        }
         if args.contains("--selftest"), let i = args.firstIndex(of:"--course-score"), args.count > i+1 {
             Task { @MainActor in
                 do {

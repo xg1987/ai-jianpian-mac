@@ -25,10 +25,8 @@ extension EditorModel {
     func importPromised(_ receivers: [NSFilePromiseReceiver]) {
         guard !receivers.isEmpty else { return }
         let fm = FileManager.default
-        let final = promisedMediaFolder
         // Written into a folder of their own first, so a name already in use is never overwritten.
         let incoming = Self.heldMediaFolder.appendingPathComponent(".incoming/" + UUID().uuidString, isDirectory: true)
-        try? fm.createDirectory(at: final, withIntermediateDirectories: true)
         try? fm.createDirectory(at: incoming, withIntermediateDirectories: true)
         let expected = receivers.reduce(0) { $0 + max(1, $1.fileTypes.count) }
         let placeholders = (0..<expected).map { _ in UUID() }
@@ -40,33 +38,39 @@ extension EditorModel {
         if let first = placeholders.first { mediaReveal = MediaReveal(target: .incoming(first)) }
         beginWaitingForFiles()
         var remaining = expected
+        var processing = Set<UUID>()
         var failed = 0
         var arrived: [UUID] = []
         // One file has been written, or couldn't be: it's brought in, and its placeholder goes once it's in Media.
         let settle: @MainActor (URL?) -> Void = { [weak self] url in
-            guard let self else { return }
+            guard let self, remaining > 0 else { return }
             remaining -= 1
             // Cancelled while it was on its way: thrown away, and nothing is imported.
             if let n = self.incomingCancels[drop], n > 0 {
                 self.incomingCancels[drop] = n - 1
                 if let url { try? fm.removeItem(at: url) }
-                if remaining == 0 { self.finishDrop(drop, incoming: incoming, failed: failed) }
+                if remaining == 0 && processing.isEmpty { self.finishDrop(drop, incoming: incoming, failed: failed) }
                 return
             }
-            let placeholder = placeholders.first { self.incomingFiles.contains($0) }
+            let placeholder = placeholders.first { self.incomingFiles.contains($0) && !processing.contains($0) }
+            if let placeholder { processing.insert(placeholder) }
             let done = { [weak self] in
                 guard let self else { return }
                 if let placeholder {
+                    processing.remove(placeholder)
                     self.incomingFiles.removeAll { $0 == placeholder }
                     self.incomingSelection.remove(placeholder)
                 }
-                if remaining == 0 { self.finishDrop(drop, incoming: incoming, failed: failed) }
+                if remaining == 0 && processing.isEmpty { self.finishDrop(drop, incoming: incoming, failed: failed) }
             }
             guard let url else {
                 failed += 1
                 done()
                 return
             }
+            // The project may have been saved while Photos fetched the original.
+            let final = self.promisedMediaFolder
+            try? fm.createDirectory(at: final, withIntermediateDirectories: true)
             let to = Self.unused(final.appendingPathComponent(url.lastPathComponent))
             guard (try? fm.moveItem(at: url, to: to)) != nil else {
                 failed += 1
@@ -95,7 +99,7 @@ extension EditorModel {
                 guard let self, remaining > 0 else { return }
                 self.incomingFiles.removeAll { placeholders.contains($0) }
                 remaining = 0
-                self.finishDrop(drop, incoming: incoming, failed: 0)
+                if processing.isEmpty { self.finishDrop(drop, incoming: incoming, failed: failed) }
             }
         }
     }
@@ -119,39 +123,85 @@ extension EditorModel {
         incomingSelection.subtract(ids)
     }
 
-    /// The project is being saved to `projectDir`: copies held for it move into its "From Photos" folder.
-    func adoptHeldMedia(projectDir: URL) {
-        let held = Self.heldMediaFolder.standardizedFileURL.path + "/"
-        let dest = projectDir.appendingPathComponent("From Photos", isDirectory: true)
-        let fm = FileManager.default
-        var moved = Set<UUID>()
-        for i in project.assets.indices where project.assets[i].path.hasPrefix(held) {
-            let from = URL(fileURLWithPath: project.assets[i].path)
-            try? fm.createDirectory(at: dest, withIntermediateDirectories: true)
-            let to = Self.unused(dest.appendingPathComponent(from.lastPathComponent))
-            guard (try? fm.moveItem(at: from, to: to)) != nil else { continue }
-            repointAsset(at: i, to: to.standardizedFileURL.path)
-            moved.insert(project.assets[i].id)
+    /// Prepare a copy, keeping the current project and its recovery file usable if saving fails.
+    /// Another tab may use exactly the same held file, so never move its only copy.
+    nonisolated static func saveWithHeldMedia(_ project: Project, to url: URL, held: URL,
+                                              write: (Project) throws -> Void) throws -> Project {
+        let folder = held.standardizedFileURL.path + "/"
+        let dest = url.deletingLastPathComponent().appendingPathComponent("From Photos", isDirectory: true)
+        guard dest.standardizedFileURL.path != held.standardizedFileURL.path else {
+            try write(project)
+            return project
         }
-        if !moved.isEmpty { Task { await reopenMovedMedia(moved) } }
+        let fm = FileManager.default
+        var saved = project
+        var copies = [String: String]()
+        var committed = false
+        defer {
+            if !committed {
+                for path in copies.values { try? fm.removeItem(atPath: path) }
+            }
+        }
+        func copy(_ path: String) throws -> String {
+            if let existing = copies[path] { return existing }
+            if !fm.fileExists(atPath: dest.path) {
+                try fm.createDirectory(at: dest, withIntermediateDirectories: false)
+            }
+            let from = URL(fileURLWithPath: path)
+            let to = unused(dest.appendingPathComponent(from.lastPathComponent))
+            try fm.copyItem(at: from, to: to)
+            copies[path] = to.standardizedFileURL.path
+            return to.standardizedFileURL.path
+        }
+        for i in saved.assets.indices {
+            let asset = project.assets[i]
+            if asset.path.hasPrefix(folder) {
+                let path = try copy(asset.path)
+                saved.assets[i].path = path
+                saved.assets[i].bookmark = Bookmark.make(path)
+            }
+            if let playable = asset.playablePath, playable.hasPrefix(folder) {
+                saved.assets[i].playablePath = try copy(playable)
+            }
+        }
+        try write(saved)
+        committed = true
+        return saved
     }
 
-    /// Held copies the project open now doesn't use (one started and never saved, then left): deleted.
-    func clearUnusedHeldMedia() {
+    /// Sweep only unreferenced files. A sleeping tab or an import can still own paths that
+    /// aren't in any loaded project. Only finishDrop can delete its own incoming directory.
+    func clearUnusedHeldMedia(snapshotsIn shelf: URL = SmartEditRecovery.directory) {
         let fm = FileManager.default
-        let folder = Self.heldMediaFolder
-        guard let names = try? fm.contentsOfDirectory(atPath: folder.path) else { return }
-        let used = Set(project.assets.flatMap { [$0.path, $0.playablePath].compactMap { $0 } })
-        for name in names where name != ".incoming" {
-            let path = folder.appendingPathComponent(name).standardizedFileURL.path
-            if !used.contains(path) { try? fm.removeItem(atPath: path) }
+        let folder = Self.heldMediaFolder.standardizedFileURL
+        let models = Self.openModels.allObjects
+        guard !models.contains(where: { $0.needsRestore || $0.importCount > 0 }),
+              let urls = try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.isRegularFileKey],
+                                                     options: .skipsHiddenFiles), !urls.isEmpty else { return }
+        var used = Set<String>()
+        for model in models { model.collectHeldPaths(in: &used, folder: folder.path + "/") }
+        // Include recoveries that haven't been loaded yet, even when the original volume is offline.
+        let recovery = recoveryURL.deletingLastPathComponent()
+        guard let recoveries = try? fm.contentsOfDirectory(at: recovery, includingPropertiesForKeys: nil),
+              let snapshots = try? SmartEditRecovery.snapshots(in: shelf) else { return }
+        // SmartEditRecovery rotates its own ten entries. Preserve only files still
+        // referenced by those snapshots, including the original and playable copy.
+        for file in recoveries + snapshots where file.pathExtension == "room" {
+            guard let data = try? Data(contentsOf: file),
+                  let doc = try? JSONDecoder().decode(SavedDocument.self, from: data) else { return }
+            for asset in doc.project.assets {
+                used.insert(asset.path)
+                if let playable = asset.playablePath { used.insert(playable) }
+            }
         }
-        // Copies left half-written by a drop that never finished.
-        try? fm.removeItem(at: folder.appendingPathComponent(".incoming"))
+        for file in urls where !used.contains(file.standardizedFileURL.path) {
+            guard (try? file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { continue }
+            try? fm.removeItem(at: file)
+        }
     }
 
     /// `url`, or "name 2.ext", "name 3.ext"… if that's taken.
-    static func unused(_ url: URL) -> URL {
+    nonisolated static func unused(_ url: URL) -> URL {
         let fm = FileManager.default
         guard fm.fileExists(atPath: url.path) else { return url }
         let base = url.deletingPathExtension().lastPathComponent, ext = url.pathExtension, dir = url.deletingLastPathComponent()

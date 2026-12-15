@@ -729,9 +729,28 @@ extension Project {
         _ = p.split(ids: all, at: range.start)
         _ = p.split(ids: Set(p.clips.map(\.id)), at: range.end)
         p.clips.removeAll { $0.end <= range.start + 1e-6 || $0.start >= range.end - 1e-6 }
-        for i in p.clips.indices { p.clips[i].start -= range.start }
+        // The interactive split ignores half-frame slivers. Still trim those residuals for export.
+        for i in p.clips.indices {
+            if p.clips[i].start < range.start { p.clips[i].trimHead(to:range.start) }
+            if p.clips[i].end > range.end { p.clips[i].trimTail(to:range.end) }
+            p.clips[i].start -= range.start
+        }
         p.markers = p.markers?.filter { $0.time >= range.start && $0.time <= range.end }
             .map { var m = $0; m.time -= range.start; return m }
+        // Manual cue times are absolute. Clip them before translating to the new origin.
+        func croppedCues(_ cues: [ManualCue]?) -> [ManualCue]? {
+            cues?.compactMap { original in
+                var cue = original
+                cue.start = max(range.start, original.start) - range.start
+                cue.end = min(range.end, original.end) - range.start
+                return cue.end > cue.start ? cue : nil
+            }
+        }
+        p.captions?.manual = croppedCues(captions?.manual)
+        if var saved = p.savedCaptionTracks {
+            for i in saved.indices { saved[i].track.manual = croppedCues(saved[i].track.manual) }
+            p.savedCaptionTracks = saved
+        }
         p.inPoint = nil
         p.outPoint = nil
         return p

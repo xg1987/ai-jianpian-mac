@@ -261,13 +261,14 @@ private struct CourseSourceReader: View {
         let sentences = doc.reviewSentences
         let url = asset.url
         let source = sourceKey
+        let candidates = list.filter { !$0.isSourceAlternative }
         var results = [String:CourseExpression]()
-        for (i,pick) in list.enumerated() {
+        for (i,pick) in candidates.enumerated() {
             guard !Task.isCancelled else { return }
-            guard !pick.isSourceAlternative,let t = pick.time(in:sentences) else { continue }
-            let key = source + ":" + CourseTopics.rangeKey(t)
+            guard let t = pick.time(in:sentences) else { continue }
+            let key = source + ":" + topics.selectionKey(t,source:source)
             if let cached = expressions[key] { results[key] = cached; continue }
-            expressionStatus = "情绪线索分析 " + String(i+1) + "/" + String(list.count)
+            expressionStatus = "表达取样 " + String(i+1) + "/" + String(candidates.count)
             let text = (pick.first...pick.last).map { pick.originalText(at:$0,in:sentences) }.joined()
             let pauses = (pick.first..<pick.last).filter { sentences[$0+1].start-sentences[$0].end > 0.8 }.count
             results[key] = await CourseExpression.analyze(url,time:t,text:text,pauses:pauses)
@@ -276,27 +277,33 @@ private struct CourseSourceReader: View {
         expressions = CourseExpression.calibrated(results)
         expressionStatus = results.isEmpty ? "" : "已分析 " + String(results.count) + " 条 · 悬停看依据"
     }
-    private func ordered(_ choices:[CourseRecommendation], doc:CourseReadingDocument) -> [CourseRecommendation] {
-        if scoreOrder == 0 { return choices }
-        if scoreOrder == 1 { return CourseSelectionScore.sorted(choices,in:doc.reviewSentences) }
-        let saved = history
+    private func preferenceScores(_ choices:[CourseRecommendation], doc:CourseReadingDocument,
+                                  saved:[String:SelectionFeedback]) -> [Int:CoursePreferenceScore] {
+        guard scoreOrder == 2 else { return [:] }
         let profile = ClassroomDefaults.current
         let recent = learning ? ((try? JSONDecoder().decode([ClassroomDefaults.Sample].self,from:learnedData)) ?? []) : []
         let angles = recent.suffix(20).compactMap { $0.selection }
-        let scores = choices.map { pick -> Int in
+        var scores = [Int:CoursePreferenceScore]()
+        for pick in choices {
             guard let score = CourseSelectionScore.evaluate(pick,in:doc.reviewSentences),
-                  let time = pick.time(in:doc.reviewSentences) else { return -100 }
-            let vote = saved[sourceKey + ":" + CourseTopics.rangeKey(time)]?.vote ?? 0
-            let prior = viewerScores[sourceKey + ":" + CourseTopics.rangeKey(time)]?.score ?? score.total
-            let length = time.upperBound-time.lowerBound
-            let timing = profile.map { abs($0.seconds-length) <= 10 ? 4 : 0 } ?? 0
-            let delivery = expressions[sourceKey + ":" + CourseTopics.rangeKey(time)]?.bonus ?? 0
-            let preference = min(5,angles.filter { $0 == score.angle }.count)
-            let base = (prior + score.total)/2 + SelectionFeedback.adjustment(score.angle,history:saved)
-            return base + vote*10 + timing + delivery + preference
+                  let time = pick.time(in:doc.reviewSentences) else { continue }
+            let token = sourceKey + ":" + topics.selectionKey(time,source:sourceKey)
+            scores[pick.id] = CoursePreferenceScore(rule:score.total,review:viewerScores[token]?.score,
+                vote:saved[token]?.vote ?? 0,delivery:expressions[token]?.bonus ?? 0,
+                feedback:SelectionFeedback.adjustment(score.angle,history:saved),
+                length:time.upperBound-time.lowerBound,median:profile?.seconds,
+                similar:angles.filter { $0 == score.angle }.count, sampleCount:recent.count)
         }
-        return choices.indices.sorted { scores[$0] > scores[$1] }.map { choices[$0] }
+        return scores
     }
+
+    private func ordered(_ choices:[CourseRecommendation], doc:CourseReadingDocument,
+                         scores:[Int:CoursePreferenceScore]) -> [CourseRecommendation] {
+        if scoreOrder == 0 { return choices }
+        if scoreOrder == 1 { return CourseSelectionScore.sorted(choices,in:doc.reviewSentences) }
+        return choices.sorted { (scores[$0.id]?.total ?? -100) > (scores[$1.id]?.total ?? -100) }
+    }
+
     @AppStorage("magicEnabled") private var magicEnabled = true
     @State private var exportFailure: String?
     @State private var offline = false
@@ -384,7 +391,7 @@ private struct CourseSourceReader: View {
                     }
                     .padding(.horizontal,16)
                     HStack {
-                        Text("本机规则评分 · 仅供参考").font(.caption).foregroundStyle(Theme.textDim)
+                        Text(sourceKey.isEmpty && !offline ? "正在核对原片与已剪记录…" : "本机规则评分 · 仅供参考").font(.caption).foregroundStyle(Theme.textDim)
                         Spacer()
                         Text(list.summary).font(.caption).foregroundStyle(Theme.textDim)
                     }.padding(.horizontal,16).padding(.vertical,6)
@@ -467,9 +474,11 @@ private struct CourseSourceReader: View {
             if state == .ready { loadTranscript() }
         }
         .task(id: asset.url) {
-            sourceKey = CourseTopics.sourceKey(URL(fileURLWithPath: asset.path))
-            if model.project.courseSelection != nil { topics.recordCut(model.project) }
-            await topics.loadCompleted(for: asset, file: model.fileURL)
+            sourceKey = ""
+            let key = await topics.loadCompleted(for: asset, file:model.fileURL)
+            guard !Task.isCancelled else { return }
+            sourceKey = key
+            if model.project.courseSelection != nil { topics.recordCut(model.project,reopened:true) }
         }
         .onChange(of: topics.titles[asset.url]) { _, titles in
             if let titles, let original = courseReading?.transcript {
@@ -523,8 +532,9 @@ private struct CourseSourceReader: View {
     }
 
     @ViewBuilder private func recommendationList(_ doc: CourseReadingDocument, picks: [CourseRecommendation]) -> some View {
-        let visible = ordered(picks, doc: doc)
         let records = history
+        let scores = preferenceScores(picks,doc:doc,saved:records)
+        let visible = ordered(picks,doc:doc,scores:scores)
         if visible.isEmpty {
             VStack(spacing: 9) {
                 if topics.isGenerating(asset.url) {
@@ -546,8 +556,8 @@ private struct CourseSourceReader: View {
                     ForEach(visible) { pick in
                         if let time = pick.time(in: doc.reviewSentences) {
                             let chosen = selected?.time == time
-                            let key = CourseTopics.rangeKey(time)
                             let completed = topics.completed[sourceKey] ?? []
+                            let key = topics.selectionKey(time,source:sourceKey)
                             let files = topics.cutFiles[sourceKey]?[key]
                             Button {
                                 selected = doc.excerpt(for: pick, asset: asset.id)
@@ -569,7 +579,7 @@ private struct CourseSourceReader: View {
                                             Text(pick.badge + " · " + score.angle)
                                             Spacer()
                                             Text("\(Int((time.upperBound-time.lowerBound).rounded())) 秒")
-                                            Text("\(score.total) 分").bold().foregroundStyle(Theme.accent)
+                                            Text("规则 \(score.total) 分").bold().foregroundStyle(Theme.accent)
                                         }.font(.system(size:13,weight:.medium))
                                         Text(score.detail).font(.caption).foregroundStyle(Theme.textDim).fixedSize(horizontal:false,vertical:true)
                                     } else {
@@ -578,7 +588,8 @@ private struct CourseSourceReader: View {
                                     Text(pick.title).font(.system(size: 16, weight: .semibold))
                                     (Text(pick.isSourceAlternative ? "原话依据　" : "推荐理由　").fontWeight(.semibold) + Text(pick.reason))
                                         .font(.system(size: 14)).lineSpacing(3)
-                                    Text("原话　" + pick.originalText(at: pick.evidence ?? pick.last, in: doc.reviewSentences)).font(.system(size: 12)).lineSpacing(2)
+                                    let evidence = pick.evidence ?? pick.last
+                                    Text("原话 " + CourseReadingDocument.clock(doc.reviewSentences[evidence].start) + "　" + pick.originalText(at:evidence,in:doc.reviewSentences)).font(.system(size: 12)).lineSpacing(2)
                                         .foregroundStyle(Theme.textDim).lineLimit(2)
                                 }
                                 .foregroundStyle(Theme.text).multilineTextAlignment(.leading)
@@ -591,6 +602,19 @@ private struct CourseSourceReader: View {
                             .accessibilityValue(pick.reason).accessibilityAddTraits(chosen ? .isSelected : [])
                             if let score = CourseSelectionScore.evaluate(pick,in:doc.reviewSentences) {
                                 let token = sourceKey + ":" + key
+                                if let rank = scores[pick.id] {
+                                    DisclosureGroup("偏好排序 \(rank.total) · 查看依据") {
+                                        Text(rank.detail).fixedSize(horizontal:false,vertical:true)
+                                            .frame(maxWidth:.infinity,alignment:.leading)
+                                    }.font(.caption)
+                                }
+                                let ending = doc.reviewSentences[pick.last].start
+                                Button {
+                                    if !offline { model.audition(asset,from:ending,to:time.upperBound) }
+                                } label: {
+                                    Text("回听末句 " + CourseReadingDocument.clock(ending) + "　" + pick.originalText(at:pick.last,in:doc.reviewSentences))
+                                        .fixedSize(horizontal:false,vertical:true).multilineTextAlignment(.leading)
+                                }.buttonStyle(.plain).font(.caption).disabled(offline)
                                 if let cue = expressions[token] {
                                     Text(cue.description).font(.caption).foregroundStyle(Theme.textDim).help(cue.detail)
                                 }
@@ -603,6 +627,10 @@ private struct CourseSourceReader: View {
                                     updated[token] = entry
                                     if let data = try? JSONEncoder().encode(updated) { feedback = data }
                                 }.id(token + pick.title).disabled(sourceKey.isEmpty)
+                            }
+                            if completed.contains(key) {
+                                Button("恢复待剪") { topics.returnToPending(key,key:sourceKey) }
+                                    .font(.caption).help("保留成片工程、导出文件和已有评价，仅将选段移回待剪列表。")
                             }
                             if let files {
                                 HStack {
@@ -816,6 +844,26 @@ private struct CourseReadingText: NSViewRepresentable {
     }
 }
 
+struct CoursePreferenceScore {
+    let rule: Int
+    let review: Int?
+    let vote, delivery, feedback: Int
+    let length: Double
+    let median: Double?
+    let similar, sampleCount: Int
+
+    var base: Int { (rule + (review ?? rule)) / 2 }
+    var timing: Int { median.map { abs($0-length) <= 10 ? 4 : 0 } ?? 0 }
+    var total: Int { base + vote*10 + feedback + timing + delivery + min(5,similar) }
+    var detail: String {
+        let initial = review.map { "规则 \(rule) 与复评 \($0) 取均值 \(base)" } ?? "规则 \(rule)，暂无复评"
+        let learned = median.map {
+            "近期 \(sampleCount) 条导出中位时长 \(Int($0.rounded())) 秒，时长加 \(timing)。最近 \(min(20,sampleCount)) 条有 \(similar) 条同类，选题加 \(min(5,similar))。"
+        } ?? "未使用自动学习样本。"
+        return initial + "。本条投票 \(vote*10)，同类评价与发布数据 \(feedback)，表达加 \(delivery)。\n" + learned + "\n偏好分用于排序，不代表完播率。"
+    }
+}
+
 struct SelectionFeedback: Codable {
     var angle: String
     var vote = 0
@@ -860,6 +908,7 @@ private struct SelectionFeedbackForm: View {
                 Spacer()
                 Button("取消") { dismiss() }
                 Button("保存") {
+                    record.angle = angle
                     record.completion = Double(percent)
                     save(record)
                     dismiss()
@@ -960,9 +1009,10 @@ enum CourseVisualSample {
     static func summary(_ url:URL,time:ClosedRange<Double>) async -> String {
         var frames = 0, faces = 0, groups = 0, hands = 0, handSamples = 0
         var openings = [CGFloat]()
-        for n in 0..<5 {
+        let target = max(5,CourseExpression.windows(time).count)
+        for n in 0..<target {
             if Task.isCancelled { return "" }
-            let t = time.lowerBound + (Double(n)+0.5)*(time.upperBound-time.lowerBound)/5
+            let t = time.lowerBound + (Double(n)+0.5)*(time.upperBound-time.lowerBound)/Double(target)
             guard let seed = try? await TeacherTracker.seed(url,time:t) else { continue }
             frames += 1
             if !seed.faces.isEmpty { faces += 1 }
@@ -980,8 +1030,8 @@ enum CourseVisualSample {
                 }
             } catch { continue }
         }
-        guard frames > 0 else { return "" }
-        var result = "有人脸 \(faces)/\(frames) 帧 · 多人 \(groups) 帧"
+        guard frames > 0 else { return "画面取样不足" }
+        var result = "画面取样 \(frames)/\(target) 帧 · 有人脸 \(faces)/\(frames) 帧 · 多人 \(groups) 帧"
         if handSamples > 0 { result += " · 手部 \(hands)/\(handSamples) 帧" }
         if openings.count >= 3, let lo = openings.min(), let hi = openings.max() {
             result += hi-lo > 0.035 ? " · 口型有变化" : " · 口型变化小"

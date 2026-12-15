@@ -21,7 +21,7 @@ struct CoursePickList {
         for pick in picks {
             guard let time = pick.time(in: sentences) else { continue }
             all.append(pick)
-            if !completed.contains(CourseTopics.rangeKey(time)) { remaining.append(pick) }
+            if CourseTopics.matchingRange(time,in:completed) == nil { remaining.append(pick) }
         }
         pending = remaining
         completedCount = all.count - remaining.count

@@ -11,10 +11,17 @@ enum ChannelWorkbook {
             try parser.read(part(file,arguments:["-p","xl/sharedStrings.xml"]))
             strings = parser.strings
         }
+        var percentages = Set<Int>()
+        if entries.contains("xl/styles.xml") {
+            let styles = Cells(strings:nil)
+            try styles.read(part(file,arguments:["-p","xl/styles.xml"]))
+            percentages = styles.percentages
+        }
         for index in 1...8 {
             let name = "xl/worksheets/sheet\(index).xml"
             guard entries.contains(name) else { continue }
             let parser = Cells(strings:strings)
+            parser.percentages = percentages
             try parser.read(part(file,arguments:["-p",name]))
             let rows = ChannelRow.parseRows(parser.rows)
             if !rows.isEmpty { return rows }
@@ -54,6 +61,11 @@ enum ChannelWorkbook {
         private var collecting = false
         private var formula = false
         private var cellCount = 0
+        var percentages = Set<Int>()
+        private var percentFormats: Set<Int> = [9,10]
+        private var inStyles = false
+        private var styleIndex = 0
+        private var percentage = false
 
         init(strings:[String]?) { lookup = strings }
         func read(_ data:Data) throws {
@@ -68,10 +80,22 @@ enum ChannelWorkbook {
         }
         func parser(_ parser:XMLParser,didStartElement name:String,namespaceURI:String?,qualifiedName:String?,attributes attrs:[String:String]) {
             switch name {
+            case "numFmt":
+                if let id = Int(attrs["numFmtId"] ?? ""), let code = attrs["formatCode"],
+                   code.contains("%"), !code.contains("\\%"), !code.contains("\"%\"") {
+                    percentFormats.insert(id)
+                }
+            case "cellXfs": inStyles = true
+            case "xf" where inStyles:
+                if let id = Int(attrs["numFmtId"] ?? ""), percentFormats.contains(id) {
+                    percentages.insert(styleIndex)
+                }
+                styleIndex += 1
             case "row": row = []
             case "si": buffer = ""
             case "c":
                 kind = attrs["t"] ?? ""
+                percentage = percentages.contains(Int(attrs["s"] ?? "0") ?? 0)
                 buffer = ""; formula = false
                 column = 0
                 for byte in (attrs["r"] ?? "").utf8.prefix(3) {
@@ -89,6 +113,7 @@ enum ChannelWorkbook {
         }
         func parser(_ parser:XMLParser,didEndElement name:String,namespaceURI:String?,qualifiedName:String?) {
             switch name {
+            case "cellXfs": inStyles = false
             case "t","v": collecting = false
             case "si": strings.append(buffer)
             case "c":
@@ -97,6 +122,9 @@ enum ChannelWorkbook {
                 if kind == "s" {
                     guard let lookup,let index = Int(buffer),lookup.indices.contains(index) else { parser.abortParsing(); return }
                     field = lookup[index]
+                } else if percentage, kind.isEmpty || kind == "n", let ratio = Double(buffer) {
+                    // Excel stores 65% as 0.65 even under an explicit 完播率(%) header.
+                    field = String(ratio * 100) + "%"
                 }
                 while row.count <= column { row.append("") }
                 row[column] = field

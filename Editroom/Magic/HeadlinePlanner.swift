@@ -22,15 +22,25 @@ struct HeadlinePlan: Codable, Equatable {
     }
     // A speaker explicitly correcting a common five-element classification supplies
     // both sides of the question. Keep the subject and the direction of correction.
-    static func contrast(_ source: String) -> [String] {
+    private struct Correction {
+        let subject, mistaken, actual: String
+    }
+
+    private static func corrections(_ source: String) -> [Correction] {
         let text = key(source)
-        guard let re = try? NSRegularExpression(pattern:"(?:这个|认为|以为|觉得)([一-龥]{2,5}?)属([金木水火土])(?:不对|其实|错了|应该)属([金木水火土])"),
-              let hit = re.firstMatch(in:text,range:NSRange(text.startIndex...,in:text)) else { return [] }
+        let pattern = #"(?:这个|认为|以为|觉得|都说)(?:这个)?([一-龥]{2,7}?)属([金木水火土])(?:不对|其实|错了|应该|实际上|但|而是)+(?:应该|其实|是|要)?属([金木水火土])"#
+        guard let re = try? NSRegularExpression(pattern:pattern) else { return [] }
         let ns = text as NSString
-        var subject = ns.substring(with:hit.range(at:1))
-        if subject.hasPrefix("这个") { subject.removeFirst(2) }
-        let a = ns.substring(with:hit.range(at:2)), b = ns.substring(with:hit.range(at:3))
-        guard a != b, subject.count >= 2 else { return [] }
+        return re.matches(in:text,range:NSRange(text.startIndex...,in:text)).compactMap { hit in
+            let subject = ns.substring(with:hit.range(at:1))
+            let a = ns.substring(with:hit.range(at:2)), b = ns.substring(with:hit.range(at:3))
+            return a == b ? nil : Correction(subject:subject,mistaken:a,actual:b)
+        }
+    }
+
+    static func contrast(_ source: String) -> [String] {
+        guard let correction = corrections(source).first else { return [] }
+        let subject = correction.subject, a = correction.mistaken, b = correction.actual
         return ["你也以为\(subject)属\(a)？\n为什么老师说属\(b)？",
                 "\(subject)到底属\(a)还是\(b)？\n你是怎么判断的？",
                 "都说\(subject)属\(a)\n老师为何说属\(b)？"].filter { $0.split(separator:"\n").allSatisfy { (6...11).contains($0.count) } }
@@ -38,7 +48,7 @@ struct HeadlinePlan: Codable, Equatable {
     static func valid(_ pick: Pick, source: String) -> Bool {
         let lines = pick.title.components(separatedBy:"\n")
         guard lines.count == 2, lines.allSatisfy({ (6...11).contains($0.count) }),
-              key(lines[0]) != key(lines[1]), !pick.reason.isEmpty,
+              key(lines[0]) != key(lines[1]), !pick.reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               pick.scores.count == limits.count, zip(pick.scores,limits).allSatisfy({ (0...$1).contains($0) }),
               pick.scores[4] == 15, pick.total >= minimumScore, key(pick.quote).count >= 5, key(source).contains(key(pick.quote)) else { return false }
         let title = key(pick.title)
@@ -52,9 +62,46 @@ struct HeadlinePlan: Codable, Equatable {
             let pair = String([a,b])
             return !generic.contains(pair) && quote.contains(pair)
         }) else { return false }
+        // The subject can be in the first line and the answer in the second.
+        // Check the full transcript too: a short quote can omit “不对，属水”.
+        let corrections = corrections(source).filter { title.contains($0.subject) }
+        for correction in corrections {
+            let wrong = correction.mistaken, right = correction.actual
+            for line in lines {
+                let clause = key(line)
+                if clause.contains("还是") { continue }
+                let mistakenBelief = ["以为","误认","都说","觉得","误判","错把","认为"].contains(where:clause.contains)
+                let negative = ["不属","不是","并非","不该属"].contains(where:clause.contains)
+                let element = (mistakenBelief != negative) ? right : wrong
+                if clause.contains("属" + element) || clause.contains("是" + element) { return false }
+            }
+        }
         // Strong equivalence, negation or causal claims require an explicit counterpart in the speech.
         for line in lines {
             let clause = key(line)
+            guard clause.count >= 4 else { return false }
+            // Each line needs independent evidence. A follow-up question may
+            // refer back to the subject or the explicit correction above.
+            let anchored = zip(clause, clause.dropFirst()).contains { a, b in
+                let pair = String([a,b])
+                return !generic.contains(pair) && quote.contains(pair)
+            }
+            let followUp = !corrections.isEmpty && (clause == "你是怎么判断的" ||
+                corrections.contains { clause.hasSuffix("属" + $0.actual) && quote.contains("属" + $0.actual) &&
+                    ["老师为何说","为什么老师说","其实","老师说","为什么","为何"].contains(where:clause.hasPrefix) })
+            guard anchored || followUp else { return false }
+            // Sharing a topic alone is insufficient to invent a new person,
+            // event or outcome. Allow normal question framing around the quote.
+            var content = clause
+            for framing in ["为什么","怎么","到底","如何","为何","老师","还是","难道","以为","你也","怎么看","判断","是不是","什么","有何","误区","其实","都说","的","说","吗","呢"] {
+                content = content.replacingOccurrences(of: framing, with: "")
+            }
+            if !corrections.isEmpty { content = content.replacingOccurrences(of: "五行", with: "") }
+            var unknown = 0
+            for letter in content {
+                unknown = quote.contains(letter) ? 0 : unknown + 1
+                if unknown >= 3 { return false }
+            }
             // A mistaken belief and a hardship in the same passage do not imply causation.
             if ["才苦","才难","才会","才让","害得","害了","导致","造成","归咎","难怪","全因","只因","就会","所以"].contains(where:clause.contains),
                !quote.contains(clause) { return false }
@@ -62,24 +109,24 @@ struct HeadlinePlan: Codable, Equatable {
                ["害","造成","所以","导致","因此","才会","才苦","才难"].contains(where:title.contains),
                !quote.contains(title) { return false }
             if ["才是","就是","一定","真正","只要","全靠","都是","必然","决定","注定","只能","千万","根本","竟然是"].contains(where:clause.contains),
-               !key(source).contains(clause) { return false }
+               !quote.contains(clause) { return false }
         }
-        for word in ["收割","割韭菜","血亏","暴富","骗局","翻身","逆袭","毁掉","破产","内幕","崩溃","致命","骗了"] where title.contains(word) && !key(source).contains(word) { return false }
+        for word in ["收割","割韭菜","血亏","暴富","骗局","翻身","逆袭","毁掉","破产","内幕","崩溃","致命","骗了"] where title.contains(word) && !quote.contains(word) { return false }
         for element in "金木水火土" {
             if title.contains("是" + String(element)), !quote.contains(String(element)) { return false }
             for word in ["属" + String(element),String(element) + "运"] where title.contains(word) && !key(pick.quote).contains(word) { return false }
         }
-        if title.contains("只因") && !key(source).contains("只因") { return false }
+        if title.contains("只因") && !quote.contains("只因") { return false }
         if lines.contains(where:{ $0.contains("到底") && !$0.contains("还是") && !$0.contains("？") }) { return false }
         let forbidden = ["震惊","必看","绝了","百分之百","包治","稳赚","竟然是这样","看完就懂","不看后悔","惊天秘密","真相来了"]
-        return !forbidden.contains(where:title.contains) && pick.title.split(whereSeparator:{ !$0.unicodeScalars.allSatisfy(CharacterSet.decimalDigits.contains) }).allSatisfy { source.contains($0) }
+        return !forbidden.contains(where:title.contains) && pick.title.split(whereSeparator:{ !$0.unicodeScalars.allSatisfy(CharacterSet.decimalDigits.contains) }).allSatisfy { pick.quote.contains($0) }
     }
 
     static let angles = ["反常识型","悬念好奇型","痛点共鸣型","认知冲突型","价值获得型"]
     static func winners(_ picks: [Pick], source: String) -> [Pick] {
         var types = Set<String>(), titles = Set<String>()
         let direct = Set(contrast(source))
-        return picks.filter { valid($0, source:source) }.sorted { a,b in
+        let ranked = picks.filter { valid($0, source:source) }.sorted { a,b in
             if a.total != b.total { return a.total > b.total }
             return direct.contains(a.title) && !direct.contains(b.title)
         }.filter {
@@ -88,6 +135,7 @@ struct HeadlinePlan: Codable, Equatable {
             types.insert(angle)
             return true
         }
+        return Array(ranked.prefix(candidateLimit))
     }
 
     @MainActor private static var recent: [(String,String,String,HeadlinePlan)] = []

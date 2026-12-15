@@ -28,7 +28,11 @@ enum ClassroomCut {
         model.pause()
         let base = model.project, file = model.fileURL
         var draft = base
-        draft.clips = clips
+        excerpt.install(clips, in: &draft)
+        guard excerpt.containsSpeech(in: draft) else {
+            model.magicNote = .init(agent: nil, text: "选段原声缺失或已静音，请检查原声轨和独奏设置。", changed: false)
+            return
+        }
         state.busy = true
         state.stage = "讲稿选段"
         state.status = "正在准备选段原声"
@@ -91,11 +95,21 @@ enum ClassroomCut {
         return request.replacingOccurrences(of: #"[，,。；;、\s]*(?:"# + keepOthers + "|" + keepItems + ")", with: "", options: .regularExpression)
     }
 
+    // Content inside a quoted title cannot authorize (or veto) another edit.
+    private static func commandWords(_ request: String) -> String {
+        request.replacingOccurrences(of: #"[“「『《"][^”」』》"]*[”」』》"]"#, with: "", options: .regularExpression)
+            .filter { !$0.isWhitespace }
+    }
+
+    static func protectsTitle(_ request: String) -> Bool {
+        let words = commandWords(request)
+        let pattern = #"(?:不要|不用|别|不必|无需|禁止|不)(?:再|去|把|将|给我|动|改动|改|换|更换|更改|修改|调整|更新|刷新|重写|重新生成|这个|当前|原来|原有|原|旧|的|封面)*标题|(?:保留|沿用)(?:原来|原有|原|现有|的|封面)*(?:标题|原题)|标题(?:先|暂时|暂|保持)?(?:不要|别|不动|不改|不换|不变|保持原样|不用)"#
+        return words.range(of: pattern, options: .regularExpression) != nil
+    }
+
     static func isHeadingRequest(_ request: String) -> Bool {
-        let command = request.trimmingCharacters(in: .whitespacesAndNewlines)
-            .replacingOccurrences(of: #"[“「《"][^”」》"]*[”」》"]"#, with: "", options: .regularExpression)
-        let words = withoutProtectedItems(command)
-        guard words.contains("标题"), !assessmentOnly(words) else { return false }
+        let words = withoutProtectedItems(commandWords(request))
+        guard words.contains("标题"), !assessmentOnly(words), !protectsTitle(words) else { return false }
         let alsoEditing = ["剪成", "剪辑", "重剪", "剪掉", "删除", "剪短", "字幕", "音乐", "配乐", "音量", "调色", "转场", "并且", "同时", "顺便", "然后", "再剪", "再加", "加一段", "换镜头", "换素材", "换画面", "换视频"]
         let negatedOrQuestion = ["不要改标题", "不改标题", "不用改标题", "标题别改", "先别改", "不要更新", "先别更新", "备选", "只给建议", "只列", "的原因", "为什么", "吗"]
         guard !(alsoEditing + negatedOrQuestion).contains(where: words.contains) else { return false }
@@ -143,8 +157,16 @@ enum ClassroomCut {
     }
 
     static func assessmentOnly(_ request: String) -> Bool {
-        ["只做选题", "只列选题", "只做评估", "先列选题", "先评估", "不要动时间线", "不要改时间线",
-         "暂时不剪", "先不剪", "先别剪", "只给选题", "不要剪辑"].contains(where: request.contains)
+        let words = commandWords(request)
+        let review = #"(?:只|仅|先)(?:需要|要|想|帮我|给我|做|给|列出|列|提供|进行|看|做个|出)*(?:分析|评估|评价|审片|检查|建议|方案|选题|看看|预览|讨论|推荐|提建议|列标题)|(?:只|仅|先)(?:给|列|出|想|拟).{0,8}(?:备选|候选|建议|方案)|只读"#
+        let veto = #"(?:不要|不用|别|不必|无需|禁止|暂不|先不|暂时不|还不|不)(?:再|去|直接|实际|给我|帮我|开始|进行|自动)*(?:剪|重剪|删|去掉|移除|动时间线|动手|修改|改动|调整时间线|改时间线|改工程|改项目|执行|应用|生成成片|做成片)|(?:时间线|工程|项目)(?:先|暂时|暂)?(?:不要动|别动|不动|保持不变|不改)"#
+        if [review, veto].contains(where: { words.range(of: $0, options: .regularExpression) != nil }) { return true }
+        if words.contains("标题") {
+            if ["怎么样", "如何", "好吗", "可以吗", "合适吗", "好不好", "是否", "考虑", "建议", "候选", "备选", "？", "?"].contains(where: words.contains) { return true }
+            if protectsTitle(words) && !requested(words) &&
+                !["剪掉","剪成","删除","配上","加字幕","加配乐","重剪","换音乐","改字幕","调色"].contains(where: words.contains) { return true }
+        }
+        return false
     }
 
     static func requested(_ request: String) -> Bool {
@@ -165,9 +187,21 @@ enum ClassroomCut {
 
     static func finish(_ input: Project, base: Project, request: String, model: EditorModel, excerpt: CourseExcerpt? = nil, proposedTitle: String? = nil, headlineEditor: OnlineEditor? = nil,
                        status: (String) -> Void) async throws -> Outcome {
+        guard !assessmentOnly(request) else { throw MCPToolError("本次只分析，未修改时间线。") }
         var project = input
         project.classroomBackground = true
-        if let excerpt { project.courseSelection = excerpt }
+        if let excerpt {
+            // A replacement can also arrive from an already prepared external draft.
+            if excerpt.assetID != base.courseSelection?.assetID || excerpt.time != base.courseSelection?.time {
+                project.firstFrameCover = nil
+                if project.captions == base.captions { project.removeCaptionTrack() }
+            }
+            project.courseSelection = excerpt
+        }
+        if proposedTitle != nil, project.firstFrameCover?.title == proposedTitle,
+           excerpt == nil || (excerpt?.assetID == base.courseSelection?.assetID && excerpt?.time == base.courseSelection?.time) {
+            project.firstFrameCover = base.firstFrameCover
+        }
         var warnings = [String]()
         func omitted(_ names: [String]) -> Bool {
             names.contains { name in ["不要", "不用", "不加", "不需要", "去掉", "关闭", "取消", "不添加", "无"].contains { request.contains($0 + name) } }
@@ -256,11 +290,11 @@ enum ClassroomCut {
             var clean = project
             if let heading { clean.clips.removeAll { $0.id == heading.id } }
             let previous = project.firstFrameCover
-            let sameSelection = excerpt == nil || excerpt == base.courseSelection
+            let sameSelection = excerpt == nil || (excerpt?.assetID == base.courseSelection?.assetID && excerpt?.time == base.courseSelection?.time)
             let explicit = specifiedHeading(in: request)
             var plan: HeadlinePlan?
-            let keepTitle = ["保留标题","保留原题","不改标题","不要改标题","标题不变","标题别改"].contains(where:request.contains)
-            if explicit == nil && !keepTitle && (base.firstFrameCover == nil || !sameSelection || base.clips.isEmpty) && !blocks.isEmpty {
+            let keepTitle = protectsTitle(request)
+            if explicit == nil && !keepTitle && (proposedTitle != nil || base.firstFrameCover == nil || !sameSelection || base.clips.isEmpty) && !blocks.isEmpty {
                 do {
                     plan = try await HeadlinePlan.generate(HeadlinePlan.transcript(blocks),seed:proposedTitle ?? excerpt?.topic,editor:headlineEditor,progress:status)
                 } catch {
@@ -424,14 +458,21 @@ enum ClassroomCut {
         }
     }
 
-    private static func specifiedHeading(in request: String) -> String? {
+    static func specifiedHeading(in request: String) -> String? {
+        guard !assessmentOnly(request), !protectsTitle(request) else { return nil }
         let quoted = #"标题(?:文字)?(?:更?改为|改成|改为|换成|更新为|设为|设置为|为|用|叫|写成|写|是)?[：:\s]*[“「《"]([^”」》"]+)[”」》"]"#
         let unquoted = #"^\s*(?:请|帮我|只|把|将|这个|封面|主|\s)*标题(?:改成|改为|换成|更新为|设为|设置为)[：:\s]*([^“「《"\n]+)\s*$"#
-        let timed = #"^\s*[.、0-9）)\s]*([^\n]{2,60}?)\s+\d{1,2}:\d{2}"#
+        // Only numbered topic entries carry an implicit title. A prose command
+        // before a timecode ("请帮我剪 00:20 到 01:30") is never a heading.
+        let timed = #"^\s*\d+[.、）)]\s*([^\n]{2,60}?)\s+\d{1,2}:\d{2}"#
         for (text, pattern) in [(request, quoted), (withoutProtectedItems(request), unquoted), (request, timed)] {
             if let re = try? NSRegularExpression(pattern: pattern),
                let group = re.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
-               let range = Range(group.range(at: 1), in: text) { return String(text[range]) }
+               let range = Range(group.range(at: 1), in: text) {
+                let title = String(text[range]).trimmingCharacters(in: .whitespacesAndNewlines)
+                if pattern == timed, ["剪","请","帮我","截取","选取","保留","删除"].contains(where: title.contains) { return nil }
+                if !title.isEmpty { return title }
+            }
         }
         return nil
     }

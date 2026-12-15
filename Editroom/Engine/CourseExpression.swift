@@ -41,6 +41,19 @@ struct CourseExpression {
         }
     }
 
+    // Spread distinct windows over the opening, middle and closing. Short clips never
+    // count the same audio twice, and long recommendations get up to nine windows.
+    static func windows(_ time:ClosedRange<Double>) -> [ClosedRange<Double>] {
+        let duration = time.upperBound - time.lowerBound
+        guard duration.isFinite, duration >= 0.24 else { return [] }
+        let count = min(9,max(3,Int(ceil(min(duration,90)/10))))
+        let width = min(1.8,duration/Double(count))
+        return (0..<count).map { index in
+            let start = time.lowerBound + (duration-width)*Double(index)/Double(count-1)
+            return start...min(time.upperBound,start+width)
+        }
+    }
+
     static func analyze(_ url: URL, time: ClosedRange<Double>, text: String, pauses: Int) async -> Self {
         let audio = await sample(url, time)
         let visual = Task.isCancelled ? "" : await CourseVisualSample.summary(url,time:time)
@@ -50,6 +63,7 @@ struct CourseExpression {
         let contrast = ["但是","其实","没想到","反而","千万"].contains(where:text.contains)
         let tone = question ? "提问" : contrast ? "转折强调" : text.contains("！") ? "感叹" : "讲述"
         var evidence = [String(format:"%.1f 字/秒，%d 处长停顿",pace,pauses)]
+        evidence.append(String(format:"有效原声 %d/%d 段，抽取 %.1f 秒",audio.valid,windows(time).count,audio.seconds))
         if let affect { evidence.append("原话含「" + affect.word + "」，仅作表达线索") }
         if let pitch = audio.pitch { evidence.append(String(format:"音高跨度 %.1f 半音",pitch)) }
         if let volume = audio.volume { evidence.append(String(format:"音量跨度 %.1f dB",volume)) }
@@ -99,17 +113,17 @@ struct CourseExpression {
         return lag == 0 ? nil : 8000/Double(lag)
     }
 
-    private static func sample(_ url:URL,_ time:ClosedRange<Double>) async -> (pitch:Double?,volume:Double?) {
+    private static func sample(_ url:URL,_ time:ClosedRange<Double>) async -> (pitch:Double?,volume:Double?,valid:Int,seconds:Double) {
+        var valid = 0, seconds = 0.0
         var pitches = [Double](), volumes = [Double]()
         let asset = AVURLAsset(url:url)
-        guard let track = try? await asset.loadTracks(withMediaType:.audio).first else { return (nil,nil) }
-        for n in 0..<3 {
-            if Task.isCancelled { return (nil,nil) }
+        guard let track = try? await asset.loadTracks(withMediaType:.audio).first else { return (nil,nil,0,0) }
+        for window in windows(time) {
+            if Task.isCancelled { return (nil,nil,0,0) }
             guard let reader = try? AVAssetReader(asset:asset) else { break }
-            let t = time.lowerBound + (Double(n)+0.5)*(time.upperBound-time.lowerBound)/3
-            let start = max(time.lowerBound,t-0.6)
-            reader.timeRange = CMTimeRange(start:CMTime(seconds:start,preferredTimescale:8000),
-                                           end:CMTime(seconds:min(t+0.6,time.upperBound),preferredTimescale:8000))
+            let limit = Int(((window.upperBound-window.lowerBound)*8000).rounded())
+            reader.timeRange = CMTimeRange(start:CMTime(seconds:window.lowerBound,preferredTimescale:8000),
+                                           end:CMTime(seconds:window.upperBound,preferredTimescale:8000))
             let output = AVAssetReaderTrackOutput(track:track,outputSettings:[
                 AVFormatIDKey:kAudioFormatLinearPCM,AVSampleRateKey:8000,AVNumberOfChannelsKey:1,
                 AVLinearPCMIsFloatKey:true,AVLinearPCMBitDepthKey:32,AVLinearPCMIsNonInterleaved:false])
@@ -118,28 +132,32 @@ struct CourseExpression {
             guard reader.startReading() else { break }
             defer { reader.cancelReading() }
             var data = [Float]()
-            while !Task.isCancelled, data.count < 9600, let buffer = output.copyNextSampleBuffer(),
+            while !Task.isCancelled, data.count < limit, let buffer = output.copyNextSampleBuffer(),
                   let block = CMSampleBufferGetDataBuffer(buffer) {
-                let count = min(9600-data.count,CMBlockBufferGetDataLength(block)/4)
+                let count = min(limit-data.count,CMBlockBufferGetDataLength(block)/4)
                 guard count > 0 else { break }
                 var samples = [Float](repeating:0,count:count)
                 let status = samples.withUnsafeMutableBytes { CMBlockBufferCopyDataBytes(block,atOffset:0,dataLength:count*4,destination:$0.baseAddress!) }
                 if status == 0 { data += samples }
             }
+            seconds += Double(data.count)/8000
+            let previous = volumes.count
             for i in stride(from:0,through:data.count-320,by:640) {
-                if Task.isCancelled { return (nil,nil) }
+                if Task.isCancelled { return (nil,nil,0,0) }
                 let x = Array(data[i..<i+320])
                 let rms = sqrt(Double(x.reduce(Float(0)){ $0+$1*$1 })/320)
                 guard rms.isFinite, rms > 0.004 else { continue }
                 volumes.append(20*log10(rms))
                 if let pitch = frequency(x) { pitches.append(12*log2(pitch)) }
             }
+            if volumes.count-previous >= 3 { valid += 1 }
         }
         func spread(_ x:[Double]) -> Double? {
             guard x.count >= 6 else { return nil }
             let s = x.sorted()
             return s[s.count*9/10]-s[s.count/10]
         }
-        return (spread(pitches),spread(volumes))
+        guard valid >= 2 else { return (nil,nil,valid,seconds) }
+        return (spread(pitches),spread(volumes),valid,seconds)
     }
 }

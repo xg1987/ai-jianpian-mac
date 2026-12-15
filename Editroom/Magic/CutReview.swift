@@ -59,6 +59,15 @@ final class CutReview: ObservableObject {
             guard !Task.isCancelled, let model, model.project == p else { return }
             let lines = model.captionBlocks.filter { !$0.text.isEmpty }.sorted { $0.start < $1.start }
             inspect(p, lines)
+            if let issue = ExportSafety.mediaIssue(p, media:model.media, settings:ExportSettings()) {
+                flag(.qa,issue.start,issue.detail)
+                coverage[.qa] = "素材或字幕不完整，未进行画面抽检"
+                coverage[.sound] = "素材未就绪，未测响度"
+                checked = p
+                job = nil
+                stage = "审片未完成 · 需修复素材或字幕 · \(notes.count) 处提醒"
+                return
+            }
             await audio(p, model)
             guard !Task.isCancelled else { return }
             await frames(p, model)
@@ -68,7 +77,8 @@ final class CutReview: ObservableObject {
             if automatic, round < 3, applyVerifiedFixes(p, lines: lines, model: model, round: round) { return }
             checked = p
             job = nil
-            stage = "审片报告 · 已修复 \(applied.count) 项 · \(notes.count) 处提醒"
+            let incomplete = coverage[.director]?.contains("待核") == true || coverage[.viewer]?.contains("待核") == true
+            stage = "审片报告 · 已修复 \(applied.count) 项 · \(notes.count) 处提醒" + (incomplete ? " · 语义待核" : "")
         }
     }
     func repair(_ model: EditorModel) {
@@ -132,12 +142,19 @@ final class CutReview: ObservableObject {
     }
     func inspect(_ p: Project, _ lines: [CaptionBlock]) {
         let videos = p.clips.filter { $0.kind == .video && p.track($0.trackID)?.hidden == false }.sorted { $0.start < $1.start }
+        let audible = p.clips.filter { c in
+            guard c.kind == .audio, let track = p.track(c.trackID), p.isAudible(track) else { return false }
+            return track.gainDB > -60 && c.gainDB + track.gainDB > -60
+        }
         var end = 0.0
         for c in videos {
             if c.start - end > 0.12 { flag(.editor,end,"视频轨有空档，检查是否需要补画面") }
             end = max(end,c.end)
             if c.duration < 0.15 { flag(.editor,c.start,"镜头不足 0.15 秒，放慢回看切点") }
-            if let link = c.linkID, let a = p.clips.first(where: { $0.kind == .audio && $0.linkID == link && $0.assetID == c.assetID }),
+            if c.assetID == p.courseSelection?.assetID && c.assetID != nil && p.asset(c.assetID)?.hasAudio == true,
+               !CourseExcerpt.hasSpeechCoverage(for:c, audio:audible, fps:p.fps) {
+                flag(.sound,c.start,"原声静音、缺段或与画面不同步，请核对是否有意保留")
+            } else if let link = c.linkID, let a = p.clips.first(where: { $0.kind == .audio && $0.linkID == link && $0.assetID == c.assetID }),
                abs((c.sourceStart - a.sourceStart) - (c.start - a.start)*c.speed) > 1/p.fps || abs(c.speed-a.speed) > 0.001 {
                 flag(.qa,c.start,"关联原声和画面源时间或速度不一致，请核对口型")
             }
@@ -149,9 +166,15 @@ final class CutReview: ObservableObject {
         coverage[.viewer] = "仅检查字幕空档，吸引力待核"
         if let first = lines.first, first.start > 3 { flag(.director,0,"前三秒没有字幕，确认是否尽早切入主题") }
         if let last = lines.last, p.duration-last.end > 3 { flag(.director,last.end,"结尾有超过三秒无字幕，核对是否多留片尾") }
-        for (a,b) in zip(lines,lines.dropFirst()) {
-            if a.end-b.start > 1/p.fps { flag(.proof,b.start,"两句字幕时间重叠，请检查显示时长") }
-            if b.start-a.end > 3 { flag(.viewer,a.end,"两句之间超过三秒，试听是否有可删停顿") }
+        for row in Dictionary(grouping:lines, by: \.row).values {
+            for (a,b) in zip(row,row.dropFirst()) where a.end - b.start > 1/p.fps {
+                flag(.proof,b.start,"同轨两句字幕时间重叠，请检查显示时长")
+            }
+        }
+        var spokenEnd = lines.first?.end ?? 0
+        for b in lines.dropFirst() {
+            if b.start-spokenEnd > 3 { flag(.viewer,spokenEnd,"两句之间超过三秒，试听是否有可删停顿") }
+            spokenEnd = max(spokenEnd,b.end)
         }
         for c in p.clips where c.kind == .text && c.text.string.contains(where: { $0.isNumber }) && p.track(c.trackID)?.hidden == false {
             if abs(c.text.y - (p.captions?.style.y ?? 0.78)) < 0.1, let l = lines.first(where: { $0.start < c.end && $0.end > c.start }) {
@@ -205,20 +228,14 @@ final class CutReview: ObservableObject {
                 if can { reductions[c.id] = d }
             }
         }
+        if count == 0 && p.courseSelection != nil {
+            flag(.sound,0,"未测到有效的人声与配乐对照，请试听原声")
+        }
         coverage[.sound] = count == 0 ? "未取得有效响度样本" : "对比了 \(count) 个有人声的配乐时段"
     }
 
-    nonisolated static func imageCheck(_ image: CGImage) -> String? {
-        var pixels = [UInt8](repeating:0,count:1024)
-        let ok = pixels.withUnsafeMutableBytes { data -> Bool in
-            guard let ctx = CGContext(data:data.baseAddress,width:32,height:32,bitsPerComponent:8,bytesPerRow:32,space:CGColorSpaceCreateDeviceGray(),bitmapInfo:0) else { return false }
-            ctx.draw(image,in:CGRect(x:0,y:0,width:32,height:32))
-            return true
-        }
-        if !ok { return "无法读取画面" }
-        let center = pixels[256..<768]
-        if center.filter({ $0 < 12 }).count > 490 { return "画面接近全黑" }
-        if center.filter({ $0 > 243 }).count > 490 { return "画面接近全白" }
+    nonisolated static func imageCheck(_ image: CGImage, classroom:Bool = false) -> String? {
+        if let issue = ExportSafety.emptyPicture(image, classroom:classroom) { return issue }
         let request = VNDetectFaceRectanglesRequest()
         do { try VNImageRequestHandler(cgImage:image).perform([request]) }
         catch { return "人脸检测不可用" }
@@ -228,6 +245,7 @@ final class CutReview: ObservableObject {
     }
     private func frames(_ p: Project, _ model: EditorModel) async {
         guard let generator = model.frameGenerator(for:p,maxDimension:480) else {
+            flag(.qa,0,"无法生成预览，画面待核")
             coverage[.qa] = "无法生成预览，画面待核"
             return
         }
@@ -238,6 +256,7 @@ final class CutReview: ObservableObject {
             times.insert(min(last,c.start+1/p.fps))
             times.insert(max(0,c.end-1/p.fps))
         }
+        let classroom = p.classroomBackground == true || p.firstFrameCover?.classroomPlate != nil
         var sampled = 0, failed = 0
         func check(_ t: Double) async -> String? {
             guard !Task.isCancelled else { return nil }
@@ -246,7 +265,7 @@ final class CutReview: ObservableObject {
                 return "该帧读取失败"
             }
             sampled += 1
-            return await Task.detached(priority:.utility) { Self.imageCheck(image) }.value
+            return await Task.detached(priority:.utility) { Self.imageCheck(image, classroom:classroom) }.value
         }
         for (i,t) in times.sorted().enumerated() {
             guard !Task.isCancelled else { return }

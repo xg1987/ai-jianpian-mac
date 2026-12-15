@@ -119,8 +119,10 @@ final class Workspace: ObservableObject {
 
     /// Opens a saved project, reusing its tab if it is already open.
     func open(_ url: URL) {
-        let path = url.standardizedFileURL.path
-        if let open = tabs.first(where: { $0.openPath == path }) { select(open); return }
+        if let open = tabs.first(where: { tab in
+            guard let path = tab.openPath else { return false }
+            return ExportSafety.sameFile(url, URL(fileURLWithPath:path))
+        }) { select(open); return }
         guard !locked else { return }
         do {
             let loaded = try PortableProject.read(url)
@@ -156,7 +158,7 @@ final class Workspace: ObservableObject {
         guard let i = tabs.firstIndex(where: { $0 === model }), !(locked && model === active) else { return }
         // Unsaved work in it is put in front before asking about it.
         model.restoreIfNeeded()
-        if model.isDirty { select(model) }
+        if model.isDirty || model.importCount > 0 { select(model) }
         guard model.confirmDiscard() else { return }
         let wasActive = model === active
         model.suspend()
@@ -194,16 +196,40 @@ final class Workspace: ObservableObject {
 
     /// Each tab with unsaved changes that need saving asks, in front, before Editroom quits.
     func confirmQuit() -> Bool {
-        for model in [active] + tabs.filter({ $0 !== active }) {
-            if !EditorModel.autosaves, model.isDirty { select(model) }
-            guard model.confirmDiscard(quitting: true) else { return false }
+        let order = [active] + tabs.filter { $0 !== active }
+        return Self.confirmQuit(order, automatic: EditorModel.autosaves, reveal: { model in
+            self.select(model)
+            if self.active !== model, let error = model.importError { self.active.importError = error }
+        }, sameTabs: { self.tabs.count == order.count && order.allSatisfy { tab in self.tabs.contains { $0 === tab } } })
+    }
+
+    static func confirmQuit(_ models: [EditorModel], automatic: Bool,
+                            reveal: (EditorModel) -> Void = { _ in },
+                            sameTabs: () -> Bool = { true },
+                            prompt: ((EditroomAlert) -> NSApplication.ModalResponse)? = nil) -> Bool {
+        var checked: [(EditorModel, Project, URL?, Bool)] = []
+        for model in models {
+            if !automatic, model.isDirty { reveal(model) }
+            guard model.confirmDiscard(quitting: true, automatic: automatic, prompt: prompt) else {
+                reveal(model)
+                return false
+            }
+            checked.append((model, model.project, model.fileURL, model.isDirty))
+        }
+        // Modal prompts spin the run loop. Another tab can change while we ask.
+        guard sameTabs() else { return false }
+        for (model, snapshot, file, dirty) in checked {
+            guard model.project == snapshot, model.fileURL == file, model.isDirty == dirty, model.importCount == 0 else {
+                reveal(model)
+                return false
+            }
+        }
+        if !automatic {
+            for (model, _, _, dirty) in checked where dirty { model.dropUnsaved() }
         }
         return true
     }
 
-    func autosaveAll() {
-        for model in tabs { model.autosaveNow() }
-    }
 }
 
 /// The panels' sizes, the same in every tab.

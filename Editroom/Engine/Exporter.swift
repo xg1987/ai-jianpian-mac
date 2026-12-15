@@ -125,16 +125,25 @@ final class Exporter: ObservableObject {
 
     private var measuringCancelled = false
 
-    func start(project whole: Project, media: MediaStore, settings: ExportSettings, url: URL) {
+    func start(project whole: Project, media: MediaStore, settings: ExportSettings, url: URL, queuedTarget: ExportTarget? = nil) {
         guard state != .running else { return }
         let project = settings.output(whole)
         progress = 0
         reached = nil
+        measuringCancelled = false
+        let target = queuedTarget ?? ExportTarget(url)
+        if queuedTarget == nil, let issue = ExportSafety.destinationIssue(url, project:whole) {
+            state = .failed(issue)
+            return
+        }
         if settings.format == .fcpxml {
             state = .running
             do {
                 let title = url.deletingPathExtension().lastPathComponent
-                try FCPXMLExporter.export(project: project, title: title, to: url)
+                let staged = target.stagingURL
+                defer { try? FileManager.default.removeItem(at:staged) }
+                try FCPXMLExporter.export(project: project, title: title, to: staged)
+                try target.publish(staged)
                 progress = 1
                 state = .done(url)
             } catch {
@@ -142,19 +151,34 @@ final class Exporter: ObservableObject {
             }
             return
         }
-        if media.needsReversedAudio(project) || media.needsEnhancedAudio(project) {
-            // Reversed or enhanced clips' sound is still being made: wait for it first.
-            state = .running
-            measuringCancelled = false
-            Task {
-                await media.prepareReversedAudio(for: project)
-                await media.prepareEnhancedAudio(for: project)
-                guard !measuringCancelled else { state = .idle; return }
-                state = .idle
-                start(project: project, media: media, settings: settings, url: url)
-            }
+        if let issue = ExportSafety.mediaIssue(project, media:media, settings:settings) {
+            state = .failed(issue.detail)
             return
         }
+        let wantsAudio = settings.format == .wav || settings.includeAudio
+        if wantsAudio {
+            var audible = project
+            audible.clips = project.clips.filter { $0.kind == .audio && ExportSafety.active($0, in:project, settings:settings) }
+            if media.needsReversedAudio(audible) || media.needsEnhancedAudio(audible) {
+                state = .running
+                Task {
+                    await media.prepareReversedAudio(for:audible)
+                    guard !measuringCancelled else { state = .idle; return }
+                    await media.prepareEnhancedAudio(for:audible)
+                    guard !measuringCancelled else { state = .idle; return }
+                    guard !media.needsReversedAudio(audible), !media.needsEnhancedAudio(audible) else {
+                        state = .failed("倒放或人声分离处理失败，请检查源文件及可用空间，或关闭相应效果后重试。")
+                        return
+                    }
+                    render(project:project, media:media, settings:settings, destination:target)
+                }
+                return
+            }
+        }
+        render(project:project, media:media, settings:settings, destination:target)
+    }
+
+    private func render(project:Project, media:MediaStore, settings:ExportSettings, destination:ExportTarget) {
         let wantsAudio = settings.format == .wav || settings.includeAudio
         if let target = settings.loudness, wantsAudio,
            let mix = CompositionBuilder.build(project: project, media: media, renderSize: CGSize(width: 16, height: 16),
@@ -190,19 +214,19 @@ final class Exporter: ObservableObject {
                     }
                     // The gain goes on the samples as they're written, not on the tracks' volume, which the mix
                     // can't take past full.
-                    self.begin(project: project, media: media, settings: settings, url: url, gain: g, limit: l, measure: true)
+                    self.begin(project: project, media: media, settings: settings, destination: destination, gain: g, limit: l, measure: true)
                 }
             }
             return
         }
-        begin(project: project, media: media, settings: settings, url: url)
+        begin(project: project, media: media, settings: settings, destination: destination)
     }
 
     /// The highest true peak a loudness-targeted export may have: −1 dBTP, as streaming services ask, with room in a
     /// compressed file for the encoder's own overshoot.
     static func ceiling(_ settings: ExportSettings) -> Double { settings.format == .wav ? -1.1 : -1.5 }
 
-    private func begin(project: Project, media: MediaStore, settings: ExportSettings, url: URL, gain: Double = 0, limit: Double? = nil, measure: Bool = false) {
+    private func begin(project: Project, media: MediaStore, settings: ExportSettings, destination: ExportTarget, gain: Double = 0, limit: Double? = nil, measure: Bool = false) {
         progress = 0
         let wav = settings.format == .wav
         let size = settings.renderSize(for: project)
@@ -214,10 +238,15 @@ final class Exporter: ObservableObject {
             state = .failed("The timeline is empty.")
             return
         }
+        if let missing = built.omittedClip, let clip = project.clip(missing) {
+            state = .failed(String(format:"%.2f 秒的%@未能加入成片，请核对素材和剪辑范围。", clip.start,clip.kind == .audio ? "音频" : "画面"))
+            return
+        }
         if wav && !built.hasAudio {
             state = .failed("There's no audio on the timeline.")
             return
         }
+        let url = destination.stagingURL
         do {
             let job = try ExportJob(built: built, settings: settings, size: size, fps: project.fps, url: url, gainDB: gain, limitDB: limit)
             self.job = job
@@ -229,25 +258,38 @@ final class Exporter: ObservableObject {
                 }
             }, completion: { [weak self] error in
                 Task { @MainActor in
+                    defer { try? FileManager.default.removeItem(at:url) }
                     guard let self else { return }
                     self.job = nil
                     // The upscaler's frames (a few hundred MB at 4K) aren't kept between exports.
                     Upscaler.shared.purge()
+                    if self.measuringCancelled { self.state = .idle; return }
                     if let error {
-                        self.state = (error as? ExportJob.Cancelled) != nil ? .idle : .failed(error.localizedDescription)
-                    } else if measure {
-                        // What the file came out at, to say so (and whether the target was met).
-                        let reached = await Task.detached(priority: .userInitiated) { LoudnessMeter.measure(file: url) }.value
-                        self.reached = reached
+                        self.state = .failed(error.localizedDescription)
+                        return
+                    }
+                    do {
+                        try await ExportSafety.validate(url,project:project,settings:settings,hasAudio:built.hasAudio)
+                        if measure {
+                            self.reached = await Task.detached(priority:.userInitiated) { LoudnessMeter.measure(file:url) }.value
+                        }
+                        guard !self.measuringCancelled else { self.state = .idle; return }
+                        if let issue = ExportSafety.mediaIssue(project, media:media, settings:settings) {
+                            throw ProjectFileIssue(issue.detail)
+                        }
+                        if let issue = ExportSafety.destinationIssue(destination.url, project:project, checkQueue:false) {
+                            throw ProjectFileIssue(issue)
+                        }
+                        try destination.publish(url)
                         self.progress = 1
-                        self.state = .done(url)
-                    } else {
-                        self.progress = 1
-                        self.state = .done(url)
+                        self.state = .done(destination.url)
+                    } catch {
+                        self.state = self.measuringCancelled ? .idle : .failed(error.localizedDescription)
                     }
                 }
             })
         } catch {
+            try? FileManager.default.removeItem(at:url)
             state = .failed(error.localizedDescription)
         }
     }
@@ -262,6 +304,7 @@ final class ExportQueue: ObservableObject {
     struct Item: Identifiable {
         let id = UUID()
         let url: URL
+        let target: ExportTarget
         let project: Project
         let settings: ExportSettings
         var status = Status.waiting
@@ -285,7 +328,15 @@ final class ExportQueue: ObservableObject {
     private var bag: [Any] = []
     private var clearTimer: Timer?
 
+    private static let queues = NSHashTable<ExportQueue>.weakObjects()
+    static func reserved(_ url:URL) -> Bool {
+        queues.allObjects.contains { queue in
+            queue.items.contains { ($0.status == .running || $0.status == .waiting) && ExportSafety.sameFile($0.url, url) }
+        }
+    }
+
     init() {
+        Self.queues.add(self)
         bag.append(exporter.$progress.sink { [weak self] p in self?.progress = p })
         bag.append(exporter.$state.sink { [weak self] state in
             // Published before the value changes; read it on the next turn.
@@ -304,10 +355,12 @@ final class ExportQueue: ObservableObject {
         return elapsed / progress * (1 - progress)
     }
 
-    func add(project: Project, media: MediaStore, settings: ExportSettings, url: URL) {
+    func add(project: Project, media: MediaStore, settings: ExportSettings, url: URL, target: ExportTarget? = nil) {
         self.media = media
         clearTimer?.invalidate()
-        items.append(Item(url: url, project: project, settings: settings))
+        var item = Item(url:url, target:target ?? ExportTarget(url), project:project, settings:settings)
+        if let issue = ExportSafety.destinationIssue(url, project:project) { item.status = .failed(issue) }
+        items.append(item)
         startNext()
     }
 
@@ -334,7 +387,7 @@ final class ExportQueue: ObservableObject {
         startedAt = Date()
         let item = items[i]
         exporter.reset()
-        exporter.start(project: item.project, media: media, settings: item.settings, url: item.url)
+        exporter.start(project: item.project, media: media, settings: item.settings, url: item.url, queuedTarget:item.target)
     }
 
     private func exporterChanged(_ state: Exporter.State) {
@@ -382,7 +435,20 @@ final class ExportJob {
     private let url: URL
     /// An HDR project's export: frames are HLG in Rec.2020.
     private var hdr = false
-    var cancelled = false
+    private let cancellationLock = NSLock()
+    private var stopRequested = false
+    private var rejectedSample = false
+    private func append(_ sample:CMSampleBuffer, to input:AVAssetWriterInput) -> Bool {
+        guard input.append(sample) else {
+            cancellationLock.withLock { rejectedSample = true }
+            return false
+        }
+        return true
+    }
+    var cancelled: Bool {
+        get { cancellationLock.withLock { stopRequested } }
+        set { cancellationLock.withLock { stopRequested = newValue } }
+    }
 
     /// Set: the sound goes through a true-peak limiter with this ceiling (dBTP) on its way to the file.
     private var limiter: PeakLimiter?
@@ -447,7 +513,6 @@ final class ExportJob {
     init(built: BuiltTimeline, settings: ExportSettings, size: CGSize, fps: Double, url: URL, gainDB: Double = 0, limitDB: Double? = nil) throws {
         self.url = url
         duration = built.duration
-        try? FileManager.default.removeItem(at: url)
         let wav = settings.format == .wav
         reader = try AVAssetReader(asset: built.composition)
         writer = try AVAssetWriter(outputURL: url, fileType: wav ? .wav : .mp4)
@@ -546,6 +611,9 @@ final class ExportJob {
                 }
             }
         }
+        guard pairs.count == (wav ? 0 : 1) + (built.hasAudio ? 1 : 0) else {
+            throw ProjectFileIssue("编码器未能接入所需的声音或视频轨道，已停止导出。")
+        }
         guard !pairs.isEmpty else { throw NSError(domain: "Editroom", code: 4, userInfo: [NSLocalizedDescriptionKey: "Nothing to export."]) }
     }
 
@@ -578,7 +646,7 @@ final class ExportJob {
                     if let t = tail {
                         tail = nil
                         tailDone = true
-                        if !input.append(t) { input.markAsFinished(); group.leave(); return }
+                        if !self.append(t, to:input) { input.markAsFinished(); group.leave(); return }
                         continue
                     }
                     guard var sample = output.copyNextSampleBuffer() else {
@@ -606,7 +674,7 @@ final class ExportJob {
                     if let frame = CMSampleBufferGetImageBuffer(sample) {
                         TimelineCompositor.tag(frame, hdr: self.hdr)
                     }
-                    if !input.append(sample) {
+                    if !self.append(sample, to:input) {
                         input.markAsFinished()
                         group.leave()
                         return
@@ -621,6 +689,10 @@ final class ExportJob {
                 writer.cancelWriting()
                 try? FileManager.default.removeItem(at: url)
                 completion(Cancelled())
+            } else if cancellationLock.withLock({ rejectedSample }) {
+                reader.cancelReading()
+                if writer.status == .writing { writer.cancelWriting() }
+                completion(writer.error ?? ProjectFileIssue("编码器拒绝写入音频或视频帧，原文件已保留。"))
             } else if reader.status == .failed {
                 writer.cancelWriting()
                 completion(reader.error ?? Cancelled())

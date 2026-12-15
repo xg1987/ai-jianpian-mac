@@ -25,10 +25,51 @@ struct CourseExcerpt: Codable, Equatable {
         }
     }
 
+    /// Start a new selection on the private copy. Timeline-relative cues and cover
+    /// images belong to the old cut. Keep the original project intact for undo.
+    func install(_ clips: [Clip], in draft: inout Project) {
+        if draft.courseSelection?.assetID != assetID || draft.courseSelection?.time != time {
+            draft.firstFrameCover = nil
+            draft.removeCaptionTrack()
+        }
+        draft.clips = clips
+        draft.courseSelection = self
+    }
+
+    /// Match source time across every overlapping piece. An independent audio
+    /// split may have new link IDs, and a crossfade may overlap another piece.
+    static func hasSpeechCoverage(for video: Clip, audio: [Clip], fps: Double) -> Bool {
+        let tolerance = 1 / max(1, fps) + 0.00001
+        var covered = video.start
+        for voice in audio.sorted(by: { $0.start < $1.start }) where voice.assetID == video.assetID {
+            let start = max(video.start, voice.start), end = min(video.end, voice.end)
+            guard end > start, end > covered, voice.kind == .audio, voice.playsSource,
+                  !voice.isReversed, voice.gainDB > -60 else { continue }
+            guard start <= covered + tolerance else { break }
+            let aligned = [start, (start + end) / 2, end].allSatisfy { t in
+                abs(video.sourceTime(at: t) - voice.sourceTime(at: t)) <= tolerance
+            }
+            guard aligned else { continue }
+            covered = end
+            if covered >= video.end - tolerance { return true }
+        }
+        return false
+    }
+
     func containsSpeech(in draft: Project) -> Bool {
+        guard containsMedia(in: draft), let asset = draft.asset(assetID) else { return false }
         let source = draft.clips.filter { $0.assetID == assetID }
-        return containsMedia(in: draft) && source.contains { $0.kind == .audio } &&
-            (draft.asset(assetID)?.kind != .video || source.contains { $0.kind == .video })
+        let audio = source.filter { clip in
+            guard clip.kind == .audio, clip.playsSource, !clip.isReversed, clip.duration > 0,
+                  let track = draft.track(clip.trackID), draft.isAudible(track) else { return false }
+            return clip.gainDB > -60 && track.gainDB > -60 && clip.gainDB + track.gainDB > -60
+        }
+        guard !audio.isEmpty else { return false }
+        if asset.kind != .video { return true }
+        let videos = source.filter { $0.kind == .video && draft.track($0.trackID)?.hidden == false }
+        return !videos.isEmpty && videos.allSatisfy {
+            Self.hasSpeechCoverage(for: $0, audio: audio, fps: draft.fps)
+        }
     }
 }
 

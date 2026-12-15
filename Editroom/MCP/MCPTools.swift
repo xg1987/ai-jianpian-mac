@@ -145,6 +145,12 @@ enum MCPTools {
         }
         let p = now()
 
+        if draft?.assessmentOnly == true {
+            let definition = definitions.first { $0["name"] as? String == name }
+            guard (definition?["annotations"] as? [String: Any])?["readOnlyHint"] as? Bool == true else {
+                throw MCPToolError("本次仅分析，请使用只读工具。")
+            }
+        }
         let operation = draft?.onlyCoverTitle == true && name == "add_title" ? "set_cover_title" : name
         if draft?.onlyCoverTitle == true,
            !["set_cover_title", "get_project", "list_media", "get_transcript", "get_frame", "look_at_media"].contains(operation) {
@@ -645,7 +651,7 @@ enum MCPTools {
         case "save_project":
             try notInMagic()
             guard model.fileURL != nil else { throw MCPToolError("This project has never been saved; ask the person to save it (File > Save).") }
-            model.save()
+            guard model.save() else { throw MCPToolError(model.importError ?? "工程未保存。") }
             return text("Saved.")
 
         default:
@@ -1101,6 +1107,8 @@ extension MCPTools {
                 url = folder.appendingPathComponent("\(base) \(n).\(s.fileExtension)")
                 n += 1
             }
+            if let issue = ExportSafety.destinationIssue(url, project: q) { throw MCPToolError(issue) }
+            if let issue = ExportSafety.mediaIssue(s.output(q), media:model.media, settings:s) { throw MCPToolError(issue.detail) }
             model.exports.add(project: q, media: model.media, settings: s, url: url)
             let size = s.renderSize(for: s.output(q))
             var out: [String: Any] = ["file": url.path, "size": s.format == .wav ? "audio" : "\(Int(size.width))×\(Int(size.height))",

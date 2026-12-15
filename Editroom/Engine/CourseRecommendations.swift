@@ -84,6 +84,16 @@ struct CourseSelectionScore {
         seconds >= 5400 ? 20 : max(1, Int(ceil(seconds / 600)))
     }
 
+    // Administrative directions and deferred answers can contain all the
+    // rhetorical cues of a lesson. Do not count them as an explanation.
+    static func missingTakeaway(_ text: String) -> Bool {
+        let compact = text.filter { !$0.isWhitespace && !$0.isPunctuation }
+        let tail = String(compact.suffix(36))
+        let deferred = #"(?:下(?:一)?(?:节|堂|次)(?:课)?|以后|回头|后面)(?:我们|再|会|来|给大家|详细)*(?:说|讲|解释|聊|揭晓|告诉|分享).{0,6}$"#
+        let directing = #"(?:第[一二三四五六七八九十0-9]+组|各组|同学们|大家|排队|上来|依次|轮流).{0,10}(?:签名|签到|签字|点名|拿麦|传麦|领资料).{0,8}$"#
+        return [deferred, directing].contains { tail.range(of: $0, options: .regularExpression) != nil }
+    }
+
     static func evaluate(_ pick: CourseRecommendation, in sentences: [CourseReviewSentence]) -> Self? {
         guard !pick.isSourceAlternative, let time = pick.time(in: sentences) else { return nil }
         let lines = (pick.first...pick.last).map { pick.originalText(at:$0, in:sentences) }
@@ -97,10 +107,15 @@ struct CourseSelectionScore {
         let pain = ["焦虑","压力","难","怕","烦","累","痛苦","担心","内耗","不听","怎么办","亏","矛盾"]
         let people = ["你","我们","自己","父母","孩子","夫妻","老板","身体","工作","生意","家庭","朋友","收入","客户"]
         let steps = ["第一","第二","先","再","方法","比如","举个例子","这样做","判断","关键","因为","所以","记住","可以","建议"]
+        if missingTakeaway(text) {
+            return Self(angle:"待核对收尾",hook:0,relevance:0,contrast:0,value:0,pacing:0)
+        }
         let q = hits(question,in:opening) > 0
         let reversal = hits(tension,in:text)
         let struggle = hits(pain,in:text)
-        let action = hits(steps,in:text)
+        let clauses = text.split { $0.isPunctuation || $0.isNewline }
+        let substantive = clauses.filter { $0.count >= 5 }.joined(separator:" ")
+        let action = hits(steps,in:substantive)
         let filler = hits(["大家好","接下来","上节课","掌声","拿麦","刚才那个"],in:opening)
         let hook = max(0, 8 + (q ? 9 : 0) + min(8,4 * hits(tension + pain + people,in:opening)) - filler * 5)
         let relevance = 5 + min(9,3 * hits(people,in:text)) + min(6,3 * struggle)
@@ -243,7 +258,11 @@ extension CourseTopics {
         let summaries = Dictionary(uniqueKeysWithValues: result.map {
             ($0.first, $0.title + "｜" + $0.reason + "｜" + String($0.originalText(at: $0.evidence ?? $0.last, in: sentences).prefix(48)))
         })
-        let eligible = result.filter { !$0.isSourceAlternative }.map(\.first)
+        let eligible = result.filter { pick in
+            !pick.isSourceAlternative && !CourseSelectionScore.missingTakeaway(
+                (pick.first...pick.last).map { pick.originalText(at: $0, in: sentences) }.joined()
+            )
+        }.map(\.first)
         let finalistsLimit = min(12, eligible.count)
         let lead = (try? await prioritize(eligible, summaries: summaries, limit: finalistsLimit, with: provider, progress: progress)) ?? []
         let order = Dictionary(uniqueKeysWithValues: lead.enumerated().map { ($0.element, $0.offset) })
@@ -293,6 +312,7 @@ extension CourseTopics {
     }
 
     private static func isClassroomHousekeeping(_ text: String) -> Bool {
+        if CourseSelectionScore.missingTakeaway(text) { return true }
         let cues = ["加个分", "加分", "麦送一下", "送一下麦", "有没有做", "谁画了", "第一天的作业", "来这边", "那边有", "几组", "鼓掌", "签到"]
         let hits = cues.filter { text.contains($0) }.count
         if hits >= 2 { return true }
