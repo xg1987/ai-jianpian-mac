@@ -50,6 +50,10 @@ enum AudienceTests {
             .init(time:1,text:"我就是卖产品"), .init(time:35.45,text:"你是卖产品还是"),
             .init(time:36.89,text:"卖产品的功能"), .init(time:39.35,text:"还是卖产品背后的"), .init(time:41.17,text:"情绪价值")])
         precondition(separateOptions.checks.first?.line.time == 35.45)
+        let established = Review(title:"高考还是专业特长？\n懂比爱更重要",lines:[
+            .init(time:0,text:"是不是这个孩子"), .init(time:1.2,text:"不应该去走高考"),
+            .init(time:7,text:"走专业特长"), .init(time:90,text:"懂比爱更重要")])
+        precondition(!established.checks.contains { $0.reason.contains("更重要") })
         let reused = Review(title:"", lines:lines, repeatedSource:5)
         precondition(reused.checks.filter { $0.line == lines[5] }.count == 1)
         precondition(reused.checks.contains { $0.reason.contains("开场的原声") && $0.line == lines[5] })

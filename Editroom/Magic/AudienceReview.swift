@@ -110,9 +110,12 @@ struct AudienceReview {
             checks.append(Moment(line:lines[i], reason:"这里重复了开头的原话。保留有上下文的一次，检查是否可以直接接下句。"))
         }
         // Look for a concrete contrast promised on the first line of the cover.
+        var optionsIntroduced = false
         if let top = title.split(whereSeparator: { $0.isNewline || "？?！!".contains($0) }).first {
             let parts = String(top).components(separatedBy:"还是").map(Self.key)
             if parts.count == 2 {
+                let introduction = lines.indices.filter { lines[$0].time < 10 }.map { text[$0] }.joined()
+                optionsIntroduced = parts.allSatisfy { $0.count >= 2 && introduction.contains($0) }
                 let pivot = String(parts[1].dropFirst(parts[1].commonPrefix(with:parts[0]).count))
                 if (2...8).contains(pivot.count), !["什么","怎么","为什么"].contains(pivot),
                    let i = text.firstIndex(where:{ $0.contains(pivot) }), lines[i].time >= 10 {
@@ -135,7 +138,7 @@ struct AudienceReview {
             if !combined.contains(tail), Self.key(following).contains(tail) {
                 checks.insert(Moment(line:last, reason:"标题里的“\(tail)”出现在紧接片尾的原课里。回听切点后一句，确认是否漏掉回应。"), at:0)
             }
-            if let i = text.firstIndex(where: { $0.contains(tail) }), lines[i].time >= 10, !checks.contains(where:{ $0.line == lines[i] }) {
+            if !optionsIntroduced, let i = text.firstIndex(where: { $0.contains(tail) }), lines[i].time >= 10, !checks.contains(where:{ $0.line == lines[i] }) {
                 checks.append(Moment(line:lines[i], reason:"标题末尾的“\(tail)”到这里才首次出现。检查前 10 秒有没有交代观众能听到什么。"))
             }
         }

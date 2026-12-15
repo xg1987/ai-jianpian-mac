@@ -45,6 +45,17 @@ struct HeadlinePlan: Codable, Equatable {
                 "\(subject)到底属\(a)还是\(b)？\n你是怎么判断的？",
                 "都说\(subject)属\(a)\n老师为何说属\(b)？"].filter { $0.split(separator:"\n").allSatisfy { (6...11).contains($0.count) } }
     }
+    /// A question may imply a negative relationship between two alternatives.
+    static func unsupportedRelation(_ clause:String, evidence:String) -> Bool {
+        for pivot in ["难走","难以","不适合","不能走","走不了","不应该走","没法走"] {
+            guard let range = clause.range(of:pivot) else { continue }
+            let left = String(clause[..<range.lowerBound].suffix(2))
+            let right = String(clause[range.upperBound...].prefix(2))
+            if left.count == 2, right.count == 2, !evidence.contains(left + pivot + right) { return true }
+        }
+        return false
+    }
+
     static func valid(_ pick: Pick, source: String) -> Bool {
         let lines = pick.title.components(separatedBy:"\n")
         guard lines.count == 2, lines.allSatisfy({ (6...11).contains($0.count) }),
@@ -102,6 +113,7 @@ struct HeadlinePlan: Codable, Equatable {
                 unknown = quote.contains(letter) ? 0 : unknown + 1
                 if unknown >= 3 { return false }
             }
+            if unsupportedRelation(clause, evidence:quote) { return false }
             // A mistaken belief and a hardship in the same passage do not imply causation.
             if ["才苦","才难","才会","才让","害得","害了","导致","造成","归咎","难怪","全因","只因","就会","所以"].contains(where:clause.contains),
                !quote.contains(clause) { return false }

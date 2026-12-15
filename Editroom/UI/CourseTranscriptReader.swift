@@ -135,6 +135,22 @@ final class CourseReadingDocument {
         return CourseExcerpt(assetID: asset, time: time, text: quote, topic: pick.title, selectionAngle: CourseSelectionScore.evaluate(pick,in:reviewSentences)?.angle)
     }
 
+    func includingPriorContext(_ selected: CourseExcerpt) -> CourseExcerpt? {
+        guard let i = CourseContinuity.prior(selected.text, before: selected.time.lowerBound, in: reviewSentences),
+              let last = words.last(where: { $0.end <= selected.time.upperBound + 0.001 }),
+              abs(last.end - selected.time.upperBound) < 0.001 else { return nil }
+        var start = i
+        if ["但是","可是","然而"].contains(where:reviewSentences[i].text.hasPrefix), i > 0,
+           reviewSentences[i].start - reviewSentences[i-1].end < 3 { start -= 1 }
+        if start > 0, reviewSentences[start].text.hasPrefix("啊"),
+           reviewSentences[start].start - reviewSentences[start-1].end < 2,
+           selected.time.lowerBound - reviewSentences[start-1].start < 110 { start -= 1 }
+        let lower = sentences[start].range.location
+        let upper = NSMaxRange(last.range)
+        guard lower < upper, let (time,quote,_) = selection(NSRange(location:lower,length:upper-lower)) else { return nil }
+        return CourseExcerpt(assetID:selected.assetID,time:time,text:quote,topic:selected.topic,selectionAngle:selected.selectionAngle)
+    }
+
     func selection(_ range: NSRange) -> (ClosedRange<Double>, String, String?)? {
         guard range.length > 0,
               let first = words.first(where: { NSMaxRange($0.range) > range.location }),
@@ -417,7 +433,14 @@ private struct CourseSourceReader: View {
                     if offline {
                         Text("重新连接原片后可试听或剪辑。")
                     } else if let selected {
-                        Text(selected.timeLabel).monospacedDigit()
+                        HStack {
+                            Text(selected.timeLabel).monospacedDigit()
+                            if recommendedOnly, let expanded = document.includingPriorContext(selected) {
+                                Button("补入上文 " + CourseReadingDocument.clock(expanded.time.lowerBound)) {
+                                    self.selected = expanded
+                                }.help("上文提到了同一问题的依据。点按扩大选段后可试听，重新点选推荐可还原。")
+                            }
+                        }
                     } else if recommendedOnly && !list.visible.isEmpty {
                         Text("点选推荐，即可试听原声或交给智能剪辑。")
                     } else if !recommendedOnly {

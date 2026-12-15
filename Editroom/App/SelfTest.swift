@@ -9,6 +9,17 @@ import VideoToolbox
 enum SelfTest {
     nonisolated static func runIfRequested() {
         let args = CommandLine.arguments
+        #if CONTINUITY_TEST
+        if args.contains("--selftest"), let i = args.firstIndex(of:"--continuity"), args.count > i+1 {
+            Task { @MainActor in
+                do {
+                    try await ContinuityTests.run(Array(args.dropFirst(i+1)))
+                    exit(0)
+                } catch { print("FAIL",error.localizedDescription); exit(1) }
+            }
+            return
+        }
+        #endif
         if args.contains("--selftest"), let i = args.firstIndex(of:"--audience-review"), args.count > i+1 {
             Task { @MainActor in
                 do {

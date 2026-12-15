@@ -210,7 +210,7 @@ enum ClassroomCut {
         let customMix = ["音量", "分贝", "淡入", "淡出"].contains(where: request.contains)
         let customTransition = request.contains("加转场") || request.contains("加叠化")
         let customGrade = ["滤镜", "调色", "曝光", "黑白画面"].contains(where: request.contains)
-        let speech = project.defaultCaptionTargets
+        var speech = project.defaultCaptionTargets
         for index in project.clips.indices where base.clip(project.clips[index].id) == nil {
             let clip = project.clips[index]
             if clip.kind == .video {
@@ -240,6 +240,11 @@ enum ClassroomCut {
             if let url = model.media.soundURL(id), model.media.transcript(id) == nil {
                 _ = await Transcripts.shared.ready(url)
             }
+        }
+        var continuityEdits = [String]()
+        if let excerpt, base.clips.isEmpty, let script = model.media.transcript(excerpt.assetID) {
+            continuityEdits = CourseContinuity.refine(&project, excerpt: excerpt, script: script, request: request)
+            speech = project.defaultCaptionTargets
         }
         if excerpt == nil, !["精确时间码", "严格按", "固定时长", "不要改切点"].contains(where: request.contains) {
             try await protectSpeechOpening(&project, model: model)
@@ -379,9 +384,22 @@ enum ClassroomCut {
         let audio = project.clips.filter { $0.kind == .audio }.compactMap { project.asset($0.assetID) }
         let usedNames = Set(audio.map(\.name))
         let audibleItems = (beds + effects).filter { usedNames.contains($0.name) }.map(\.displayName)
+        if excerpt != nil, base.clips.isEmpty {
+            let findings = CourseContinuity.inspect(project,lines:blocks,transcript:model.media.transcript)
+            if findings.contains(where:{ $0.issue == .context }) {
+                warnings.append("开场可能缺少依据，请回讲稿试听上文再选段")
+            }
+            if findings.contains(where:{ $0.issue == .contrast || $0.issue == .payoff }) {
+                warnings.append("片尾转折或标题回应待核，请回听末句和原课后文")
+            }
+            if findings.contains(where:{ $0.issue == .reference || $0.issue == .transition || $0.issue == .fragment }) {
+                warnings.append("有指代或剪口需要回听，请查看审片时间点")
+            }
+        }
         var summary = project.firstFrameCover.map { "《" + $0.title + "》" } ?? "课堂剪辑"
         summary += String(format: "，%.1f 秒", project.duration) + "，\(blocks.count) 条字幕。"
         if !audibleItems.isEmpty { summary += "已铺入" + audibleItems.joined(separator: "、") + "。" }
+        if !continuityEdits.isEmpty { summary += continuityEdits.joined(separator: "；") + "。" }
         if !warnings.isEmpty { summary += "待核对：" + warnings.joined(separator: "；") + "。" }
         return Outcome(project: project, summary: summary)
     }
