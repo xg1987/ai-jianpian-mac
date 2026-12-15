@@ -237,8 +237,7 @@ private struct CourseSourceReader: View {
     @State private var document: CourseReadingDocument?
     @State private var courseReading: CourseReadingArchive?
     @State private var selected: CourseExcerpt?
-    @State private var recommendedOnly = false
-    @State private var includeCompleted = false
+    @State private var mode = CourseReaderMode.fullText
     @AppStorage("course.order.v2") private var scoreOrder = 2
     @State private var expressions = [String:CourseExpression]()
     @State private var expressionStatus = ""
@@ -304,15 +303,14 @@ private struct CourseSourceReader: View {
 
     @State private var sourceKey = ""
     private var allPicks: [CourseRecommendation]? { topics.recommendations[asset.url] ?? topics.provisional[asset.url] }
-    private var picks: [CourseRecommendation] {
-        guard let document, let completed = topics.completed[sourceKey], !completed.isEmpty else { return allPicks ?? [] }
-        return (allPicks ?? []).filter { pick in
-            guard let time = pick.time(in: document.reviewSentences) else { return true }
-            return !completed.contains(CourseTopics.rangeKey(time))
-        }
+    private var pickList: CoursePickList {
+        CoursePickList(allPicks ?? [], sentences: document?.reviewSentences ?? [],
+                       completed: topics.completed[sourceKey] ?? [], mode: mode)
     }
 
     var body: some View {
+        let list = pickList
+        let recommendedOnly = mode.showsRecommendations
         VStack(alignment: .leading, spacing: 0) {
             HStack {
                 Text("整课讲稿").font(.system(size: 19, weight: .semibold))
@@ -339,7 +337,7 @@ private struct CourseSourceReader: View {
             .foregroundStyle(Theme.textDim).font(.system(size: 12))
             .padding(.horizontal, 20).padding(.top, 7).padding(.bottom, 14)
             if let state = topics.status[asset.url],
-               !(recommendedOnly && picks.isEmpty && topics.isGenerating(asset.url)) {
+               !(recommendedOnly && list.visible.isEmpty && topics.isGenerating(asset.url)) {
                 HStack {
                     analysisProgress(state)
                     if !topics.isGenerating(asset.url), let document {
@@ -354,15 +352,10 @@ private struct CourseSourceReader: View {
             Hairline()
             if let document, !document.words.isEmpty {
                 HStack(spacing: 6) {
-                    filterButton("全文", active: !recommendedOnly) { recommendedOnly = false; selected = nil }
-                    filterButton("只看推荐", count: allPicks == nil ? nil : picks.count, active: recommendedOnly) {
-                        recommendedOnly = true; selected = nil
-                    }
-                    if recommendedOnly, (topics.completed[sourceKey]?.isEmpty == false) {
-                        filterButton(includeCompleted ? "含已剪" : "显示已剪", active: includeCompleted) {
-                            includeCompleted.toggle()
-                            selected = nil
-                        }
+                    CourseReaderFilters(mode: mode, count: allPicks == nil ? nil : list.visible.count,
+                                        hasCompleted: list.completedCount > 0) { next in
+                        mode = next
+                        selected = nil
                     }
                     Spacer(minLength: 2)
                     if topics.recommendations[asset.url] != nil {
@@ -393,7 +386,7 @@ private struct CourseSourceReader: View {
                     HStack {
                         Text("本机规则评分 · 仅供参考").font(.caption).foregroundStyle(Theme.textDim)
                         Spacer()
-                        Text("待剪 \(picks.filter { !$0.isSourceAlternative }.count) · 原话备选 \(picks.filter { $0.isSourceAlternative }.count)").font(.caption).foregroundStyle(Theme.textDim)
+                        Text(list.summary).font(.caption).foregroundStyle(Theme.textDim)
                     }.padding(.horizontal,16).padding(.vertical,6)
                     HStack {
                         Text(expressionStatus).font(.caption).lineLimit(1)
@@ -401,7 +394,7 @@ private struct CourseSourceReader: View {
                         Button("视频号数据") { reportsOpen = true }.font(.caption)
                     }.padding(.horizontal,16)
                     .sheet(isPresented:$reportsOpen) { ChannelReportPanel() }
-                    recommendationList(document)
+                    recommendationList(document, picks: list.visible)
                         .task(id:ExpressionRequest(source:sourceKey,picks:topics.recommendations[asset.url],offline:offline)) {
                             await analyzeExpressions(document)
                         }
@@ -418,7 +411,7 @@ private struct CourseSourceReader: View {
                         Text("重新连接原片后可试听或剪辑。")
                     } else if let selected {
                         Text(selected.timeLabel).monospacedDigit()
-                    } else if recommendedOnly && !picks.isEmpty {
+                    } else if recommendedOnly && !list.visible.isEmpty {
                         Text("点选推荐，即可试听原声或交给智能剪辑。")
                     } else if !recommendedOnly {
                         Text("点一句回听原声，拖选正文后可试听或剪辑。")
@@ -480,12 +473,12 @@ private struct CourseSourceReader: View {
         }
         .onChange(of: topics.titles[asset.url]) { _, titles in
             if let titles, let original = courseReading?.transcript {
-                document = CourseReadingDocument(original, topics: titles, recommendations: picks)
+                document = CourseReadingDocument(original, topics: titles, recommendations: list.pending)
             }
         }
-        .onChange(of: picks) { _, _ in
+        .onChange(of: list.pending) { _, pending in
             if let original = courseReading?.transcript {
-                document = CourseReadingDocument(original, topics: topics.titles[asset.url] ?? [], recommendations: picks)
+                document = CourseReadingDocument(original, topics: topics.titles[asset.url] ?? [], recommendations: pending)
             }
         }
         .alert("讲稿导出失败", isPresented: Binding(get: { exportFailure != nil }, set: { if !$0 { exportFailure = nil } })) {
@@ -505,28 +498,13 @@ private struct CourseSourceReader: View {
             let reading = CourseReadingDocument(existing, topics: oldTitles, recommendations: oldPicks ?? [])
             document = reading
             topics.generate(reading.paragraphs, sentences: reading.reviewSentences, source: asset.url, file: model.fileURL, reading: archive)
+            let picks = pickList.pending
             if let labels = topics.titles[asset.url], labels != oldTitles || picks != (oldPicks ?? []) {
                 document = CourseReadingDocument(existing, topics: labels, recommendations: picks)
             }
         } else if !offline && transcripts.state(for: asset.url) == nil {
             transcripts.make(asset.url, soon: true)
         }
-    }
-
-    private func filterButton(_ title: String, count: Int? = nil, active: Bool, action: @escaping () -> Void) -> some View {
-        Button {
-            if !active { action() }
-        } label: {
-            HStack(spacing: 6) {
-                Text(title)
-                if let count { Text("\(count)").monospacedDigit() }
-            }
-            .font(.system(size: 13, weight: .semibold)).padding(.horizontal, 11).padding(.vertical, 5)
-            .foregroundStyle(active ? Theme.onText : Theme.text)
-            .background(active ? Theme.text : Theme.raised, in: Capsule())
-        }
-        .buttonStyle(.plain).accessibilityLabel(title)
-        .accessibilityValue(count.map { String($0) } ?? "").accessibilityAddTraits(active ? .isSelected : [])
     }
 
     private func analysisProgress(_ state: CourseAnalysisProgress) -> some View {
@@ -544,9 +522,8 @@ private struct CourseSourceReader: View {
         .font(.system(size: 13)).foregroundStyle(Theme.text)
     }
 
-    @ViewBuilder private func recommendationList(_ doc: CourseReadingDocument) -> some View {
-        let available = includeCompleted ? (allPicks ?? []) : picks
-        let visible = ordered(available,doc:doc)
+    @ViewBuilder private func recommendationList(_ doc: CourseReadingDocument, picks: [CourseRecommendation]) -> some View {
+        let visible = ordered(picks, doc: doc)
         let records = history
         if visible.isEmpty {
             VStack(spacing: 9) {

@@ -15,6 +15,7 @@ account = info["CFBundleIdentifier"]
 build = info["CFBundleVersion"]
 if not build.isascii() or not build.isdecimal():
     raise ValueError("构建号必须是非负整数")
+subprocess.run(["bash", root / "Tests/CourseSelection/filters.sh"], check=True)
 tools = root / "build/sparkle/bin"
 public = subprocess.check_output([tools / "generate_keys", "--account", account, "-p"], text=True).strip()
 if public != info["SUPublicEDKey"]:
@@ -91,6 +92,8 @@ with tempfile.TemporaryDirectory(dir=folder) as work:
     if version == "0.1.36":
         ET.SubElement(item, "description").text = "智能剪辑沿用课堂人物调色、固定封面和已保存的字幕字体，自动铺配乐与提示音。片头保留发音前的自然间隙，播放器会预读原声再起播。"
 
+    if version == "1.4.36":
+        ET.SubElement(item, "description").text = "整课讲稿支持反复显示和隐藏已剪片段，推荐数量随列表更新。切回全文后再次查看推荐，默认只显示待剪内容。"
     if version == "1.4.35":
         ET.SubElement(item, "description").text = "整课讲稿新增同课语气起伏对照、观众复评与偏好排序。可在设置中开启本机学习，按最近 60 个不同选段的导出记录优化配乐、字幕和标题偏好。视频号支持从指定目录自动读取 XLSX、CSV、TSV 作品报表，按标题关联已剪作品。"
     if version == "1.4.34":
