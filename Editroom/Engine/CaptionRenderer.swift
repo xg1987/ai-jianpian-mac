@@ -150,14 +150,22 @@ private struct ChineseCaptionDisplay {
         var clause: [Word] = []
         for (index, word) in block.words.enumerated() {
             let chars = Array(word.text)
+            let times = word.hanTimes ?? []
+            var hanIndex = 0
             var start = 0
             func appendPiece(upTo end: Int) {
                 guard start < end else { return }
                 var piece = word
                 piece.text = String(chars[start..<end])
-                let unit = (word.end - word.start) / Double(chars.count)
-                piece.start = word.start + Double(start) * unit
-                piece.end = word.start + Double(end) * unit
+                if end == start + 1, ChineseCaptions.isHan(chars[start]), hanIndex < times.count {
+                    piece.start = times[hanIndex].lowerBound
+                    piece.end = times[hanIndex].upperBound
+                    hanIndex += 1
+                } else {
+                    let unit = (word.end - word.start) / Double(chars.count)
+                    piece.start = word.start + Double(start) * unit
+                    piece.end = word.start + Double(end) * unit
+                }
                 clause.append(piece)
             }
             for i in chars.indices {

@@ -9,6 +9,16 @@ import VideoToolbox
 enum SelfTest {
     nonisolated static func runIfRequested() {
         let args = CommandLine.arguments
+        if args.contains("--selftest"), let i = args.firstIndex(of:"--caption-boundaries") {
+            Task { @MainActor in
+                do {
+                    let file = args.count > i+1 ? URL(fileURLWithPath:args[i+1]) : nil
+                    try CaptionBoundarySelfTest.run(file)
+                    exit(0)
+                } catch { log("Caption boundary check failed: \(error.localizedDescription)"); exit(1) }
+            }
+            return
+        }
         if args.contains("--selftest"), let i = args.firstIndex(of:"--save-safety"), args.count > i+1 {
             Task { @MainActor in
                 do {

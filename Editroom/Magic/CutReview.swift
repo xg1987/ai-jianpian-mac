@@ -58,7 +58,7 @@ final class CutReview: ObservableObject {
             try? await Task.sleep(for: .milliseconds(650))
             guard !Task.isCancelled, let model, model.project == p else { return }
             let lines = model.captionBlocks.filter { !$0.text.isEmpty }.sorted { $0.start < $1.start }
-            inspect(p, lines)
+            inspect(p, lines) { model.media.transcript($0) }
             if let issue = ExportSafety.mediaIssue(p, media:model.media, settings:ExportSettings()) {
                 flag(.qa,issue.start,issue.detail)
                 coverage[.qa] = "素材或字幕不完整，未进行画面抽检"
@@ -140,7 +140,7 @@ final class CutReview: ObservableObject {
     func flag(_ role: Role, _ t: Double, _ msg: String) {
         notes.append(Note(role: role, time: max(0,t), message: msg))
     }
-    func inspect(_ p: Project, _ lines: [CaptionBlock]) {
+    func inspect(_ p: Project, _ lines: [CaptionBlock], transcript: (UUID) -> Transcript? = { _ in nil }) {
         let videos = p.clips.filter { $0.kind == .video && p.track($0.trackID)?.hidden == false }.sorted { $0.start < $1.start }
         let audible = p.clips.filter { c in
             guard c.kind == .audio, let track = p.track(c.trackID), p.isAudible(track) else { return false }
@@ -164,7 +164,14 @@ final class CutReview: ObservableObject {
         coverage[.proof] = lines.isEmpty ? "没有可核对的字幕" : "检查了 \(lines.count) 条字幕的时间和数字叠字风险"
         coverage[.director] = "仅检查开头和结尾时间，语义待核"
         coverage[.viewer] = "仅检查字幕空档，吸引力待核"
-        if let first = lines.first, first.start > 3 { flag(.director,0,"前三秒没有字幕，确认是否尽早切入主题") }
+        let speech = CaptionSpeechAudit.check(p, lines:lines, transcript:transcript)
+        if speech.checked > 0 {
+            coverage[.proof] = "已核对 \(lines.count) 条字幕与 \(speech.checked) 个原声字词，疑似缺字 \(speech.gaps.count) 处"
+            for gap in speech.gaps {
+                flag(.proof, gap.start, "原声「" + gap.text.prefix(24) + "」缺少对应字幕，请回听核对")
+            }
+        }
+        if let first = lines.first, first.start > 3, !speech.gaps.contains(where:{ $0.start < first.start }) { flag(.director,0,"前三秒没有字幕，确认是否尽早切入主题") }
         if let last = lines.last, p.duration-last.end > 3 { flag(.director,last.end,"结尾有超过三秒无字幕，核对是否多留片尾") }
         for row in Dictionary(grouping:lines, by: \.row).values {
             for (a,b) in zip(row,row.dropFirst()) where a.end - b.start > 1/p.fps {

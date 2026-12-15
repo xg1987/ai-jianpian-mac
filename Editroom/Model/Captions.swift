@@ -96,6 +96,8 @@ struct CaptionBlock: Hashable, Identifiable {
         var source: Double
         /// The words in the file it stands for (more than one when a retyped caption has new words).
         var covers: [Double]
+        /// Original timeline ranges for a merged correction with one timed token per Han character.
+        var hanTimes: [Range<Double>]?
     }
 
     /// The clip it comes from and its first word's time in the file: steady through trims and moves.
@@ -110,6 +112,12 @@ struct CaptionBlock: Hashable, Identifiable {
     var end: Double
     var words: [Word]
     var translation: String?
+    /// An edit on a partially used phrase must not replace its complete source correction.
+    var clippedMerge = false
+    var occurrenceKey: String {
+        let tail = words.last?.covers.last ?? words.last?.source ?? 0
+        return localKey + "#" + String(Int((tail * 1000).rounded()))
+    }
 
     var text: String {
         var text = ""
@@ -290,6 +298,13 @@ extension Project {
     /// Recognition is explicit: deleted words in these source ranges may be shown again.
     /// Empty continuation records belong to a retyped phrase and must stay merged.
     mutating func restoreDeletedCaptionWords(for selected: Set<UUID>, transcripts: [UUID: Transcript]) {
+        // A cleared occurrence is local to this clip, unlike a deleted source word.
+        if let overrides = captions?.dividedText {
+            let prefixes = selected.map { $0.uuidString + "@" }
+            captions?.dividedText = overrides.filter { key, value in
+                !value.isEmpty || !key.contains("#") || !prefixes.contains(where: key.hasPrefix)
+            }
+        }
         guard var fixes = captionFixes else { return }
         for (assetID, transcript) in transcripts {
             guard var entries = fixes[assetID] else { continue }
@@ -386,8 +401,19 @@ extension Project {
             else { captions?.manual?[idx].text = text }
             return
         }
-        var new = text.split(whereSeparator: \.isWhitespace).map(String.init)
         let said = block.covered
+        // Source fixes are shared by every use of a recording. A repeated hook or a
+        // fragment of a joined correction needs its own override, keyed by both ends.
+        let repeated = captionedClips.contains { c in
+            c.id != block.clipID && c.assetID == block.assetID &&
+                said.contains { $0 >= c.sourceStart && $0 < c.sourceStart + c.sourceLength }
+        }
+        if block.clippedMerge || repeated || captions?.dividedText?[block.occurrenceKey] != nil {
+            if captions?.dividedText == nil { captions?.dividedText = [:] }
+            captions?.dividedText?[block.occurrenceKey] = text.trimmingCharacters(in:.whitespacesAndNewlines)
+            return
+        }
+        var new = text.split(whereSeparator: \.isWhitespace).map(String.init)
         if new.count == 1, text.contains(where: ChineseCaptions.isHan), block.words.count == said.count,
            text.count == block.words.reduce(0, { $0 + $1.text.count }) {
             var remaining = text[...]
@@ -458,7 +484,8 @@ enum CaptionLayout {
             out[i].end = max(out[i].start + 0.05, out[i + 1].start)
         }
         guard let track = project.captions,
-              track.divisions?.isEmpty == false || track.displayStarts?.isEmpty == false || track.displayLengths?.isEmpty == false else { return out }
+              track.divisions?.isEmpty == false || track.dividedText?.isEmpty == false ||
+              track.displayStarts?.isEmpty == false || track.displayLengths?.isEmpty == false else { return out }
         var visible = out.flatMap { divided($0, track: track, limit: project.duration) }
         // An erased split piece leaves real space before the next visible caption.
         for i in visible.indices.dropLast() where visible[i + 1].start > visible[i].start {
@@ -469,7 +496,7 @@ enum CaptionLayout {
 
     // A blade cut in an audio item keeps its caption phrasing while the two halves still
     // play contiguous source audio. An actual gap, move or change of speed ends the run.
-    private static func continuousSources(_ clips: [Clip]) -> [Clip] {
+    static func continuousSources(_ clips: [Clip]) -> [Clip] {
         guard clips.contains(where: { $0.captionGroup != nil }) else { return clips }
         let groups = Dictionary(grouping: clips, by: { $0.captionGroup ?? $0.id })
         return groups.values.flatMap { fragments -> [Clip] in
@@ -506,9 +533,11 @@ enum CaptionLayout {
         if let length = track.displayLengths?[key], length.isFinite, length > 0, limit > block.start {
             block.end = min(limit, block.start + length)
         }
-        if let text = track.dividedText?[key] {
+        if let text = track.dividedText?[block.occurrenceKey] ?? track.dividedText?[key] {
             guard !text.isEmpty, var word = block.words.first else { return [] }
             word.text = text
+            word.covers = block.covered
+            word.hanTimes = nil
             word.start = block.start
             word.end = block.end
             block.words = [word]
@@ -525,6 +554,9 @@ enum CaptionLayout {
             let (a, b) = splitText(first.text, fraction: fraction)
             left.words[0].text = a
             right.words[0].text = b
+            // A manual split has its own timing. Neither half owns the full timing map.
+            left.words[0].hanTimes = nil
+            right.words[0].hanTimes = nil
         } else {
             // Preserve ASR word boundaries. A cut in a pause falls between the spoken words.
             let index = (1..<block.words.count).min { a, b in
@@ -550,7 +582,7 @@ enum CaptionLayout {
 
     /// A run of talking cut into even phrases: as many as keep each within `maxChars` and `maxSeconds`,
     /// each cut at the word nearest an even share (a little nearer after a comma).
-    private static func phrases(_ run: [CaptionBlock.Word], chinese: Bool) -> [[CaptionBlock.Word]] {
+    private static func phrases(_ run: [CaptionBlock.Word], chinese: Bool, recovered: Bool) -> [[CaptionBlock.Word]] {
         guard let first = run.first, let last = run.last else { return [] }
         // Characters up to the end of each word.
         var ends: [Int] = []
@@ -561,7 +593,12 @@ enum CaptionLayout {
         }
         let charLimit = chinese ? chineseMaxChars : maxChars
         let byChars = Int((Double(total) / Double(charLimit)).rounded(.up))
-        let byTime = Int(((last.end - first.start) / maxSeconds).rounded(.up))
+        // In a recovered phrase, a separate trailing comma can span a long silence.
+        // Hold the subtitle through it without splitting a short spoken phrase in two.
+        let speechEnd = recovered ? run.last { word in
+            word.text.contains { !$0.isPunctuation && !$0.isWhitespace }
+        }?.end ?? last.end : last.end
+        let byTime = Int(((speechEnd - first.start) / maxSeconds).rounded(.up))
         let n = min(run.count, max(1, byChars, byTime))
         guard n > 1 else { return [run] }
         let allowed = chinese ? ChineseCaptions.boundaries(run) : []
@@ -611,6 +648,38 @@ enum CaptionLayout {
         return out
     }
 
+    // A correction lives at the first source word. If a cut crosses it, showing the
+    // whole correction would leak words from outside the cut; dropping its continuations
+    // would erase the hook. Expand only the boundary group, never the complete occurrence.
+    private static func clippedWords(_ words: [Transcript.Word], range: Range<Int>,
+                                     fix: (Int) -> CaptionFix?) -> [Int:String] {
+        guard !range.isEmpty else { return [:] }
+        var pieces: [Int:String] = [:]
+        for edge in [range.lowerBound, range.upperBound] where edge < words.count && fix(edge)?.merged == true {
+            var head = edge, end = edge + 1
+            while head > 0 && fix(head)?.merged == true { head -= 1 }
+            while end < words.count && fix(end)?.merged == true { end += 1 }
+            let leader = fix(head)
+            // An explicit deletion is different from an empty continuation.
+            if leader?.text.isEmpty == true && leader?.merged != true { continue }
+            let visible = (head..<end).clamped(to:range)
+            for i in visible { pieces[i] = words[i].text }
+            // Keep one-for-one Chinese corrections (including added punctuation).
+            // For a rewrite without a reliable mapping, use the original timed words.
+            guard let text = leader?.text, text.contains(where:ChineseCaptions.isHan) else { continue }
+            let corrected = text.filter { !$0.isPunctuation && !$0.isWhitespace }
+            let original = words[head..<end].map { $0.text.filter { !$0.isPunctuation && !$0.isWhitespace } }
+            guard original.reduce(0, { $0 + $1.count }) == corrected.count else { continue }
+            var rest = corrected[...]
+            for (offset, source) in original.enumerated() where !source.isEmpty {
+                let index = head + offset
+                if visible.contains(index) { pieces[index] = String(rest.prefix(source.count)) }
+                rest = rest.dropFirst(source.count)
+            }
+        }
+        return pieces
+    }
+
     private static func blocks(for clip: Clip, asset: MediaAsset, words: [Transcript.Word], refine: Bool, fixes: [CaptionFix]) -> [CaptionBlock] {
         let s0 = clip.sourceStart, s1 = s0 + clip.sourceLength
         let at = { (s: Double) in min(clip.end, max(clip.start, clip.start + clip.timelineSpan(from: s0, to: s))) }
@@ -618,12 +687,26 @@ enum CaptionLayout {
         // joined to the one before lends it its time.
         var entries: [CaptionBlock.Word] = []
         var previous: Double?
-        for w in words {
+        func included(_ w: Transcript.Word) -> Bool {
             let mid = (w.start + w.end) / 2
-            guard mid >= s0, mid < s1 else { continue }
+            return mid >= s0 && mid < s1
+        }
+        guard let first = words.firstIndex(where:included), let last = words.lastIndex(where:included) else { return [] }
+        let range = first..<(last+1)
+        func correction(_ i:Int) -> CaptionFix? {
+            fixes.first { abs($0.start - words[i].start) < 0.0005 }
+        }
+        let pieces = clippedWords(words, range:range, fix:correction)
+        let partial = Set(pieces.keys.map { words[$0].start })
+        var timedHan: [Double:Range<Double>] = [:]
+        for i in range where included(words[i]) {
+            let w = words[i]
             defer { previous = w.start }
-            let fix = fixes.first { abs($0.start - w.start) < 0.0005 }
+            let fix = pieces[i] == nil ? correction(i) : nil
             let a = at(max(w.start, s0)), b = at(min(w.end, s1))
+            if fix != nil, b > a, w.text.count == 1, w.text.contains(where:ChineseCaptions.isHan) {
+                timedHan[w.start] = a..<b
+            }
             if fix?.merged == true {
                 if let p = previous, let last = entries.last, last.covers.last == p {
                     entries[entries.count - 1].end = max(last.end, b)
@@ -631,9 +714,17 @@ enum CaptionLayout {
                 }
                 continue
             }
-            let text = fix?.text ?? w.text
+            let text = pieces[i] ?? fix?.text ?? w.text
             guard !text.trimmingCharacters(in: .whitespaces).isEmpty, b > a else { continue }
             entries.append(CaptionBlock.Word(start: a, end: b, text: text, source: w.start, covers: [w.start]))
+        }
+        // Keep a whole correction as one editable block. The renderer still needs the
+        // real boundaries when punctuation splits it into successive on-screen lines.
+        for i in entries.indices where entries[i].covers.count > 1 {
+            let text = entries[i].text.filter { !$0.isPunctuation && !$0.isWhitespace }
+            guard !text.isEmpty, text.allSatisfy(ChineseCaptions.isHan) else { continue }
+            let timings = entries[i].covers.compactMap { timedHan[$0] }
+            if timings.count == text.count { entries[i].hanTimes = timings }
         }
         // A retyped word with several words in it: they share its time, by length.
         var heard: [CaptionBlock.Word] = []
@@ -672,7 +763,7 @@ enum CaptionLayout {
             var run = run
             let chinese = refine && run.contains { $0.text.contains(where: ChineseCaptions.isHan) }
             if chinese { ChineseCaptions.correct(&run, protected: protected) }
-            return phrases(run, chinese: chinese)
+            return phrases(run, chinese: chinese, recovered: run.contains { partial.contains($0.source) })
         }
 
         var out: [CaptionBlock] = []
@@ -681,7 +772,8 @@ enum CaptionLayout {
             // Held a moment after the last word, never into the next caption or past the clip.
             let next = i + 1 < groups.count ? groups[i + 1][0].start : clip.end
             let end = min(next, clip.end, max(last.end + 0.25, first.start + 0.6))
-            out.append(CaptionBlock(clipID: clip.id, assetID: asset.id, start: first.start, end: max(end, last.end), words: g))
+            out.append(CaptionBlock(clipID: clip.id, assetID: asset.id, start: first.start, end: max(end, last.end), words: g,
+                                    clippedMerge: g.contains { partial.contains($0.source) }))
         }
         return out
     }

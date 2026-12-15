@@ -2591,7 +2591,7 @@ final class EditorModel: ObservableObject {
 
     /// The captions as they show: each captioned clip's words, in short phrases where they're said.
     var captionBlocks: [CaptionBlock] {
-        guard project.captions != nil else { return [] }
+        guard project.captions != nil || project.savedCaptionTracks?.isEmpty == false else { return [] }
         var h = Hasher()
         h.combine(project.savedCaptionTracks)
         if project.savedCaptionTracks != nil { h.combine(project.clips) }
