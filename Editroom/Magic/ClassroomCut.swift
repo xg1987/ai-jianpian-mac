@@ -211,7 +211,8 @@ enum ClassroomCut {
             try await protectSpeechOpening(&project, model: model)
         }
         if !omitted(["字幕"]) {
-            var style = PersonalLibrary.shared.defaultStyle ?? base.captions?.style ?? CaptionStyle.classroomDefault
+            let learnedStyle = base.clips.isEmpty ? ClassroomDefaults.current?.style : nil
+            var style = learnedStyle ?? PersonalLibrary.shared.defaultStyle ?? base.captions?.style ?? CaptionStyle.classroomDefault
             if style.fontName?.isEmpty != false { style.fontName = EditorTypeface.font(ofSize: style.size).fontName }
             project.addCaptions(speech, initialStyle: style)
             // Leave explicit style requests to the editing tools.
@@ -294,7 +295,8 @@ enum ClassroomCut {
             }
         }
         if !originalOnly, !omitted(["配乐","背景音乐","背景音","音乐"]), !containsRecording(beds) {
-            let chosen = beds.first { request.contains($0.displayName) } ?? beds.first { $0.displayName == "良宵引" } ?? beds.first
+            let preferredBed = ClassroomDefaults.current?.bed
+            let chosen = beds.first { request.contains($0.displayName) } ?? beds.first { $0.name == preferredBed } ?? beds.first { $0.displayName == "良宵引" } ?? beds.first
             // Honor a bed already placed by the editor, including a recording from outside the personal library.
             let supplied = project.clips.contains { c in
                 c.kind == .audio && project.asset(c.assetID)?.kind == .audio && c.duration >= min(8, end * 0.8)

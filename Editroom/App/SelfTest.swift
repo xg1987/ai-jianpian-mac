@@ -25,6 +25,17 @@ enum SelfTest {
                         guard let time = pick.time(in:doc.reviewSentences),
                               doc.excerpt(for:pick,asset:archive.assetID)?.time == time else { exit(3) }
                     }
+                    let related = CourseTopicIndex(["亲子沟通误区","时间","事业","财富","亲子沟通方法"]).related(0...0)
+                    guard related == [4],SelectionFeedback.adjustment("示例",history:["a":SelectionFeedback(angle:"示例",vote:1)]) > 0 else { exit(4) }
+                    if args.contains("--viewer-test"), let pick = sorted.first {
+                        let speech = (pick.first...pick.last).map { pick.originalText(at:$0,in:doc.reviewSentences) }
+                        let visual = await CourseVisualSample.summary(URL(fileURLWithPath:args[i+2]),time:pick.time(in:doc.reviewSentences)!)
+                        guard !visual.isEmpty else { exit(5) }
+                        log(visual)
+                        let report = try await CourseTopics.shared.viewerReport(lines:speech,signals:visual)
+                        guard report.supported(by:speech.joined()) else { exit(6) }
+                        log("viewer: \(report.score) quote: \(report.quote) risk: \(report.risk)")
+                    }
                     log("Course score: \(picks.count) ranges, \(values.count) scored, \(values); excerpt handoff passed")
                     exit(0)
                 } catch { log(error.localizedDescription); exit(1) }

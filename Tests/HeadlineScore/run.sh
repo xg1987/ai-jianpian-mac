@@ -21,6 +21,8 @@ precondition(!HeadlinePlan.valid(mismatch,source:mismatch.quote+"卖农资属水
 print("Mismatched quote rejected")
 let timeClaim = HeadlinePlan.Pick(title:"餐饮老板为何今年难做\n餐饮行业好不好干",quote:"所以说为什么餐饮行业现在不好干呢",reason:"时间",scores:HeadlinePlan.limits)
 precondition(!HeadlinePlan.valid(timeClaim,source:timeClaim.quote))
+let unsupported = HeadlinePlan.Pick(title:"行业不好干有原因\n误以为属火才苦",quote:words,reason:"测试",scores:HeadlinePlan.limits)
+precondition(!HeadlinePlan.valid(unsupported,source:words))
 let choices = ["你也以为餐饮属火？","餐饮到底属什么？","餐饮老板困惑吗？","餐饮属火还是属水？","如何判断餐饮五行？"]
 var entries = zip(HeadlinePlan.angles,choices).enumerated().map { i, pair in
     HeadlinePlan.Pick(title:pair.1+"\n老师为何说属水？",quote:words,reason:"依据",scores:[15+i,20,15,15,15,10],angle:pair.0)
@@ -31,7 +33,14 @@ precondition(best.count == 5 && best.first?.total == 100 && Set(best.compactMap(
 let old = HeadlinePlan.Pick(title:title,quote:words,reason:"旧版",scores:HeadlinePlan.limits)
 let decoded = try JSONDecoder().decode(HeadlinePlan.Pick.self,from:JSONEncoder().encode(old))
 precondition(decoded.angle == nil && HeadlinePlan.winners([decoded],source:words).isEmpty)
-print("5 categories, top score, legacy decode passed")
+let quote = "餐饮属水。大家都觉得这个餐饮属火不对，属水。餐饮老板肯定属水，他是靠翻台率"
+let mismatchQuote = "所以说为什么餐饮行业现在不好干呢？如果说餐饮行业属火，现在餐饮行业会好干的，因为火运嘛。"
+let bad = HeadlinePlan.Pick(title:"火运好干为何不行\n餐饮本相其实是水",quote:mismatchQuote,reason:"对比",scores:HeadlinePlan.limits,angle:HeadlinePlan.angles[1])
+precondition(!HeadlinePlan.valid(bad,source:quote+mismatchQuote))
+let exact = HeadlinePlan.Pick(title:HeadlinePlan.contrast(quote).first!,quote:quote,reason:"反差",scores:HeadlinePlan.limits,angle:HeadlinePlan.angles[0])
+let tied = HeadlinePlan.Pick(title:"餐饮五行怎么看？\n餐饮老板如何判断",quote:quote,reason:"疑问",scores:HeadlinePlan.limits,angle:HeadlinePlan.angles[1])
+precondition(HeadlinePlan.winners([tied,exact],source:quote).first == exact)
+print("5 categories, top score, direct contrast, legacy decode passed")
 SWIFT
 } > "$testfile/main.swift"
 swift "$testfile/main.swift"

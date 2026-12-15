@@ -1,4 +1,5 @@
 import AppKit
+import Vision
 import UniformTypeIdentifiers
 import SwiftUI
 
@@ -13,6 +14,7 @@ final class CourseReadingDocument {
     let text: String
     let headings: [NSRange]
     let topics: [String]
+    lazy var topicIndex = CourseTopicIndex(topics)
     let words: [Passage]
     let sentences: [Passage]
     let reviewSentences: [CourseReviewSentence]
@@ -237,7 +239,27 @@ private struct CourseSourceReader: View {
     @State private var selected: CourseExcerpt?
     @State private var recommendedOnly = false
     @State private var includeCompleted = false
-    @State private var scoreOrder = false
+    @State private var scoreOrder = 0
+    @State private var viewerScores = [String:ViewerReport]()
+    @AppStorage("courseSelectionFeedbackV1") private var feedback = Data()
+    private var history:[String:SelectionFeedback] {
+        (try? JSONDecoder().decode([String:SelectionFeedback].self,from:feedback)) ?? [:]
+    }
+    private func ordered(_ choices:[CourseRecommendation], doc:CourseReadingDocument) -> [CourseRecommendation] {
+        if scoreOrder == 0 { return choices }
+        if scoreOrder == 1 { return CourseSelectionScore.sorted(choices,in:doc.reviewSentences) }
+        let saved = history
+        let scores = choices.map { pick -> Int in
+            guard let score = CourseSelectionScore.evaluate(pick,in:doc.reviewSentences),
+                  let time = pick.time(in:doc.reviewSentences) else { return -100 }
+            let vote = saved[sourceKey + ":" + CourseTopics.rangeKey(time)]?.vote ?? 0
+            let prior = viewerScores[sourceKey + ":" + CourseTopics.rangeKey(time)]?.score ?? score.total
+            let length = time.upperBound-time.lowerBound
+            let timing = ClassroomDefaults.current.map { abs($0.seconds-length) <= 10 ? 4 : 0 } ?? 0
+            return (prior + score.total)/2 + SelectionFeedback.adjustment(score.angle,history:saved) + vote*10 + timing
+        }
+        return choices.indices.sorted { scores[$0] > scores[$1] }.map { choices[$0] }
+    }
     @AppStorage("magicEnabled") private var magicEnabled = true
     @State private var exportFailure: String?
     @State private var offline = false
@@ -315,8 +337,9 @@ private struct CourseSourceReader: View {
                 if recommendedOnly {
                     HStack {
                         Picker("排序", selection: $scoreOrder) {
-                            Text("AI 优先").tag(false)
-                            Text("评分优先").tag(true)
+                            Text("AI").tag(0)
+                            Text("评分").tag(1)
+                            Text("偏好").tag(2)
                         }.labelsHidden().pickerStyle(.segmented).frame(maxWidth:190)
                         Spacer()
                         if let existing = topics.recommendations[asset.url], !topics.isGenerating(asset.url),
@@ -476,7 +499,8 @@ private struct CourseSourceReader: View {
 
     @ViewBuilder private func recommendationList(_ doc: CourseReadingDocument) -> some View {
         let available = includeCompleted ? (allPicks ?? []) : picks
-        let visible = scoreOrder ? CourseSelectionScore.sorted(available,in:doc.reviewSentences) : available
+        let visible = ordered(available,doc:doc)
+        let records = history
         if visible.isEmpty {
             VStack(spacing: 9) {
                 if topics.isGenerating(asset.url) {
@@ -541,6 +565,15 @@ private struct CourseSourceReader: View {
                             }
                             .buttonStyle(.plain).accessibilityLabel(pick.title)
                             .accessibilityValue(pick.reason).accessibilityAddTraits(chosen ? .isSelected : [])
+                            if let score = CourseSelectionScore.evaluate(pick,in:doc.reviewSentences) {
+                                let token = sourceKey + ":" + key
+                                CourseInsight(pick:pick,doc:doc,asset:asset,waveform:model.media.waveforms[asset.id],
+                                              angle:score.angle,record:records[token],report:$viewerScores[token],replay:{ t in if !offline { model.audition(asset,from:t) } }) { entry in
+                                    var updated = history
+                                    updated[token] = entry
+                                    if let data = try? JSONEncoder().encode(updated) { feedback = data }
+                                }.id(token + pick.title).disabled(sourceKey.isEmpty)
+                            }
                             if let files {
                                 HStack {
                                     if let url = files.project, FileManager.default.fileExists(atPath: url.path) {
@@ -750,5 +783,174 @@ private struct CourseReadingText: NSViewRepresentable {
         } else {
             view.scrollRangeToVisible(NSRange(location: 0, length: 0))
         }
+    }
+}
+
+struct SelectionFeedback: Codable {
+    var angle: String
+    var vote = 0
+    var views = 0
+    var likes = 0
+    var completion: Double?
+    var signal: Double {
+        guard views > 0, let completion else { return Double(vote) }
+        let weight = min(1,Double(views)/500)
+        return Double(vote) + weight * ((completion-50)/100 + min(0.5,Double(likes)/Double(views)*5))
+    }
+    static func adjustment(_ angle:String, history:[String:Self]) -> Int {
+        let entries = history.values.filter { $0.angle == angle }
+        let total = entries.reduce(0.0) { $0 + $1.signal }
+        return Int((10 * tanh(total / 3)).rounded())
+    }
+}
+
+private struct SelectionFeedbackForm: View {
+    @Environment(\.dismiss) private var dismiss
+    let angle:String
+    let save:(SelectionFeedback?) -> Void
+    @State var record:SelectionFeedback
+    @State var percent:String
+    var body: some View {
+        VStack(alignment:.leading,spacing:14) {
+            Text("选题偏好与发布反馈").font(.headline)
+            Text(angle + " · 仅保存在这台 Mac，影响偏好排序").font(.caption)
+            Picker("偏好",selection:$record.vote) {
+                Text("少推荐").tag(-1)
+                Text("中立").tag(0)
+                Text("喜欢").tag(1)
+            }.pickerStyle(.segmented)
+            TextField("播放量",value:$record.views,format:.number)
+            TextField("点赞数",value:$record.likes,format:.number)
+            TextField("完播率 %（可留空）",text:$percent)
+            let valid = record.views >= 0 && record.likes >= 0 && record.likes <= record.views &&
+                (percent.isEmpty || (record.views > 0 && (0...100).contains(Double(percent) ?? -1)))
+            if !valid { Text("请检查播放量、点赞数和 0–100 的完播率").foregroundStyle(.orange) }
+            HStack {
+                Button("清除此条反馈") { save(nil); dismiss() }
+                Spacer()
+                Button("取消") { dismiss() }
+                Button("保存") {
+                    record.completion = Double(percent)
+                    save(record)
+                    dismiss()
+                }.disabled(!valid)
+            }
+        }.padding(20).frame(width:390)
+    }
+}
+
+private struct CourseInsight: View {
+    let pick: CourseRecommendation
+    let doc: CourseReadingDocument
+    let asset:MediaAsset
+    let waveform:Waveform?
+    let angle:String
+    let record:SelectionFeedback?
+    @Binding var report:ViewerReport?
+    let replay:(Double)->Void
+    let save:(SelectionFeedback?) -> Void
+    @State private var editing = false
+    @State private var working = false
+    @State private var task:Task<Void,Never>?
+    @State private var status = ""
+    var body: some View {
+        VStack(alignment:.leading,spacing:5) {
+            HStack {
+                Button(working ? "停止复评" : "AI 观众复评") {
+                    if working { task?.cancel() } else { review() }
+                }
+                Button(record == nil ? "偏好与数据" : "编辑反馈") { editing = true }
+                    .sheet(isPresented:$editing) {
+                        SelectionFeedbackForm(angle:angle,save:save,record:record ?? SelectionFeedback(angle:angle),percent:record?.completion.map { String($0) } ?? "")
+                    }
+                if let report { Text("AI 复评 \(report.score) 分").bold().foregroundStyle(Theme.accent) }
+            }
+            if let i = doc.topicIndex.related(pick.paragraph...pick.paragraph).first,
+               let sentence = doc.reviewSentences.first(where: { $0.paragraph == i }) {
+                Button("关联段落 · " + CourseReadingDocument.clock(sentence.start) + " " + doc.topics[i]) {
+                    replay(sentence.start)
+                }.lineLimit(1)
+            }
+            if !status.isEmpty { Text(status).foregroundStyle(Theme.textDim) }
+            if let report {
+                Text("受众 · "+report.audience)
+                Text("开场 · "+report.opening)
+                Text("可能划走 · "+report.risk)
+                Text("收藏理由 · "+report.takeaway)
+                Text("原话「"+report.quote+"」").foregroundStyle(Theme.textDim)
+            }
+        }.font(.caption).frame(maxWidth:.infinity,alignment:.leading).padding(.horizontal,8)
+        .onDisappear { task?.cancel() }
+    }
+    private func review() {
+        let sentences = doc.reviewSentences
+        guard let time = pick.time(in:sentences) else { return }
+        let lines = (pick.first...pick.last).map { pick.originalText(at:$0,in:sentences) }
+        let text = lines.joined()
+        working = true
+        report = nil
+        status = "正在采样原片…"
+        task = Task { @MainActor in
+            defer { working = false }
+            let duration = time.upperBound-time.lowerBound
+            let pauses = (pick.first..<pick.last).filter { sentences[$0+1].start-sentences[$0].end > 0.8 }.count
+            var notes = [String(format:"约 %.1f 字/秒 · %d 处长停顿",Double(text.filter { $0.isLetter }.count)/duration,pauses)]
+            if let wf = waveform, wf.peaksPerSecond > 0 {
+                let from = max(0,Int(time.lowerBound*wf.peaksPerSecond))
+                let to = min(wf.rms.count,Int(time.upperBound*wf.peaksPerSecond))
+                if from < to {
+                    let levels = wf.rms[from..<to].filter { $0 > 0.001 }.sorted()
+                    if levels.count > 10 {
+                        let swing = 20*log10(levels[levels.count*9/10]/levels[levels.count/10])
+                        notes.append(String(format:"音量起伏 %.1f dB",swing))
+                    }
+                }
+            }
+            let video = await CourseVisualSample.summary(asset.url,time:time)
+            if !video.isEmpty { notes.append(video) }
+            let signals = notes.joined(separator:" · ")
+            status = signals + " · 复评中"
+            do {
+                try Task.checkCancellation()
+                let result = try await CourseTopics.shared.viewerReport(lines:lines,signals:signals)
+                try Task.checkCancellation()
+                report = result
+                status = signals
+            } catch { status = Task.isCancelled ? "已停止" : signals + " · 复评未通过，请重试" }
+        }
+    }
+}
+
+enum CourseVisualSample {
+    static func summary(_ url:URL,time:ClosedRange<Double>) async -> String {
+        var frames = 0, faces = 0, groups = 0, hands = 0, handSamples = 0
+        var openings = [CGFloat]()
+        for n in 0..<5 {
+            if Task.isCancelled { return "" }
+            let t = time.lowerBound + (Double(n)+0.5)*(time.upperBound-time.lowerBound)/5
+            guard let seed = try? await TeacherTracker.seed(url,time:t) else { continue }
+            frames += 1
+            if !seed.faces.isEmpty { faces += 1 }
+            if seed.faces.count > 1 { groups += 1 }
+            let handsRequest = VNDetectHumanHandPoseRequest()
+            let faceRequest = VNDetectFaceLandmarksRequest()
+            do {
+                try VNImageRequestHandler(cgImage:seed.image).perform([handsRequest,faceRequest])
+                handSamples += 1
+                if handsRequest.results?.contains(where:{ $0.confidence > 0.5 }) == true { hands += 1 }
+                if let observations = faceRequest.results, observations.count == 1,
+                   let lips = observations.first?.landmarks?.innerLips?.normalizedPoints, lips.count >= 3 {
+                    let y = lips.map(\.y)
+                    openings.append((y.max() ?? 0) - (y.min() ?? 0))
+                }
+            } catch { continue }
+        }
+        guard frames > 0 else { return "" }
+        var result = "有人脸 \(faces)/\(frames) 帧 · 多人 \(groups) 帧"
+        if handSamples > 0 { result += " · 手部 \(hands)/\(handSamples) 帧" }
+        if openings.count >= 3, let lo = openings.min(), let hi = openings.max() {
+            result += hi-lo > 0.035 ? " · 口型有变化" : " · 口型变化小"
+        }
+        return result
     }
 }

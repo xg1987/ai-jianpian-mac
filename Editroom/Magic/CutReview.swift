@@ -90,6 +90,18 @@ final class CutReview: ObservableObject {
                 }
             }
         }
+        // Only shorten display tails, never spoken words, manual cues or deliberate overrides.
+        if project.captions?.hidden == false, project.captions?.manual?.isEmpty != false,
+           project.savedCaptionTracks?.isEmpty != false {
+            for (a,b) in zip(lines,lines.dropFirst()) where a.passID == nil && b.passID == nil && a.row == b.row {
+                guard let clip = project.clip(a.clipID), !project.isLocked(clip.trackID),
+                      project.captions?.displayLengths?[a.localKey] == nil,
+                      let spokenEnd = a.words.last?.end, spokenEnd <= b.start,
+                      a.end - b.start > 1/project.fps, b.start-a.start >= 0.4 else { continue }
+                revised.setCaptionLength(a,seconds:b.start-a.start)
+                edits.append("缩短重叠字幕的显示尾部，保留原声")
+            }
+        }
         // Close only a short interval where every track is empty and no subtitle crosses the gap.
         // Keep covers, manual captions, saved caption tracks and range markers intact.
         if !lines.isEmpty, revised.firstFrameCover?.sourceTime == nil,

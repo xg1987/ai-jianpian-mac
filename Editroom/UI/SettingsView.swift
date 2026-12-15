@@ -110,6 +110,7 @@ private struct GeneralSettings: View {
     @AppStorage(MediaLayout.key) private var mediaLayout = MediaLayout.thumbnails
     @AppStorage(EditorModel.autosaveKey) private var autosave = true
     @AppStorage(FCPXMLExporter.enabledKey) private var fcpxmlExport = false
+    @AppStorage(ClassroomDefaults.enabledKey) private var learnExports = false
     @AppStorage(CourseTopics.cloudEnabledKey) private var useCloudTopics = false
     @State private var cacheBytes: Int64 = CacheMaintenance.cacheSizeBytes()
 
@@ -151,6 +152,12 @@ private struct GeneralSettings: View {
             SettingsSection("Transcription") {
                 SpeechLanguageRow()
                 Divider().overlay(Theme.stroke)
+                SettingsRow("沿用上次课堂导出偏好",detail:"在本机记住下次导出的字幕样式、配乐、时长和标题类型，供新片使用。关闭即清除。") {
+                    Toggle("",isOn:$learnExports).labelsHidden().toggleStyle(.switch)
+                        .onChange(of:learnExports) { _,enabled in
+                            if !enabled { UserDefaults.standard.removeObject(forKey:ClassroomDefaults.storageKey) }
+                        }
+                }
                 SettingsRow("整课讲稿云端精选", detail: "开启后优先使用已配置 API 密钥的云端大模型筛选爆款选题，否则默认使用本机模型（不弹出钥匙串请求）。") {
                     Toggle("", isOn: $useCloudTopics)
                         .toggleStyle(.switch)
