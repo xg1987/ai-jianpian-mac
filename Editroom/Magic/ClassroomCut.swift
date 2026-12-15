@@ -163,7 +163,7 @@ enum ClassroomCut {
         return !final.isEmpty && original.isDisjoint(with: final)
     }
 
-    static func finish(_ input: Project, base: Project, request: String, model: EditorModel, excerpt: CourseExcerpt? = nil, proposedTitle: String? = nil,
+    static func finish(_ input: Project, base: Project, request: String, model: EditorModel, excerpt: CourseExcerpt? = nil, proposedTitle: String? = nil, headlineEditor: OnlineEditor? = nil,
                        status: (String) -> Void) async throws -> Outcome {
         var project = input
         project.classroomBackground = true
@@ -261,7 +261,7 @@ enum ClassroomCut {
             let keepTitle = ["保留标题","保留原题","不改标题","不要改标题","标题不变","标题别改"].contains(where:request.contains)
             if explicit == nil && !keepTitle && (base.firstFrameCover == nil || !sameSelection || base.clips.isEmpty) && !blocks.isEmpty {
                 do {
-                    plan = try await HeadlinePlan.generate(HeadlinePlan.transcript(blocks),seed:proposedTitle ?? excerpt?.topic,progress:status)
+                    plan = try await HeadlinePlan.generate(HeadlinePlan.transcript(blocks),seed:proposedTitle ?? excerpt?.topic,editor:headlineEditor,progress:status)
                 } catch {
                     try Task.checkCancellation()
                     warnings.append("未取得核验通过的 90 分标题，未自动替换封面")

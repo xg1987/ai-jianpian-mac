@@ -19,6 +19,17 @@ for total in [80,83,89,90,91,100] {
 let mismatch = HeadlinePlan.Pick(title:"卖农资为何属水不属木？\n流通买卖与制造本不同",quote:"老师，我是做医疗器械的，那我不应该属金吗？",reason:"反差",scores:HeadlinePlan.limits)
 precondition(!HeadlinePlan.valid(mismatch,source:mismatch.quote+"卖农资属水不属木"))
 print("Mismatched quote rejected")
+let choices = ["你也以为餐饮属火？","餐饮到底属什么？","餐饮老板困惑吗？","餐饮属火还是属水？","如何判断餐饮五行？"]
+var entries = zip(HeadlinePlan.angles,choices).enumerated().map { i, pair in
+    HeadlinePlan.Pick(title:pair.1+"\n老师为何说属水？",quote:words,reason:"依据",scores:[15+i,20,15,15,15,10],angle:pair.0)
+}
+entries.append(.init(title:"餐饮五行有何误区？\n老师为何说属水？",quote:words,reason:"反差",scores:HeadlinePlan.limits,angle:HeadlinePlan.angles[0]))
+let best = HeadlinePlan.winners(entries,source:words)
+precondition(best.count == 5 && best.first?.total == 100 && Set(best.compactMap(\.angle)).count == 5)
+let old = HeadlinePlan.Pick(title:title,quote:words,reason:"旧版",scores:HeadlinePlan.limits)
+let decoded = try JSONDecoder().decode(HeadlinePlan.Pick.self,from:JSONEncoder().encode(old))
+precondition(decoded.angle == nil && HeadlinePlan.winners([decoded],source:words).isEmpty)
+print("5 categories, top score, legacy decode passed")
 SWIFT
 } > "$testfile/main.swift"
 swift "$testfile/main.swift"

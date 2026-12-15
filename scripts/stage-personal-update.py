@@ -91,6 +91,8 @@ with tempfile.TemporaryDirectory(dir=folder) as work:
     if version == "0.1.36":
         ET.SubElement(item, "description").text = "智能剪辑沿用课堂人物调色、固定封面和已保存的字幕字体，自动铺配乐与提示音。片头保留发音前的自然间隙，播放器会预读原声再起播。"
 
+    if version == "1.4.34":
+        ET.SubElement(item, "description").text = "标题策划新增反常识、悬念好奇、痛点共鸣、认知冲突、价值获得五类，每类择优展示一个通过原话核验的 90 分以上标题（含 90 分）。新作品优先采用最高分。API Key 模式使用所选在线模型，其他模式使用本机千问。"
     if version == "1.4.33":
         ET.SubElement(item, "description").text = "AI 标题策划与智能剪辑仅推荐通过原话核验且达到 90 分的标题。最多生成三轮，展示至多五个。过滤旧低分候选，无合格标题时不采用未评分备用标题。"
     if version == "1.4.32":

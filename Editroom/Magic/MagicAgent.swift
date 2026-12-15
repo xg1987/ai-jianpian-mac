@@ -1008,7 +1008,7 @@ final class MagicAgent: ObservableObject {
             finishing = Task { @MainActor in
                 do {
                     let finishingRequest = draft.courseExcerpt == nil ? request : "严格按选段剪成短片。\n" + request
-                    let result = try await ClassroomCut.finish(draft.project, base: draft.base, request: finishingRequest, model: model, excerpt: draft.courseExcerpt, proposedTitle: draft.proposedCoverTitle) { self.status = $0 }
+                    let result = try await ClassroomCut.finish(draft.project, base: draft.base, request: finishingRequest, model: model, excerpt: draft.courseExcerpt, proposedTitle: draft.proposedCoverTitle, headlineEditor: self.onlineEditor(for:kind)) { self.status = $0 }
                     try Task.checkCancellation()
                     guard self.draft === draft, !stopped else { return }
                     if let excerpt = draft.courseExcerpt, !excerpt.containsSpeech(in: result.project) {

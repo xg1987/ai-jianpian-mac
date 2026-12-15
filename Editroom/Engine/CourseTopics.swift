@@ -360,7 +360,7 @@ final class CourseTopics: ObservableObject {
         }
     }
 
-    func reply(instruction: String, prompt: String, schema: [String: Any], with provider: Provider, temperature: Double = 0.1, outputTokens: Int = 450) async throws -> Data {
+    func reply(instruction: String, prompt: String, schema: [String: Any], with provider: Provider, temperature: Double = 0.1, outputTokens: Int = 450, headline: Bool = false) async throws -> Data {
         let answer: String
         switch provider {
         case .apple:
@@ -373,7 +373,7 @@ final class CourseTopics: ObservableObject {
             #endif
         case .qwen(let base):
             let body: [String: Any] = ["model": modelName, "system": instruction, "prompt": prompt, "stream": false, "think": false,
-                                       "format": schema, "options": ["temperature": temperature, "num_predict": outputTokens, "num_ctx": 4096], "keep_alive": "2m"]
+                                       "format": schema, "options": ["temperature": temperature, "num_predict": outputTokens, "num_ctx": headline ? max(4096, min(32768, prompt.utf8.count + outputTokens + 1024)) : 4096], "keep_alive": "2m"]
             var request = URLRequest(url: base.appendingPathComponent("api/generate"))
             request.httpMethod = "POST"
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -438,6 +438,7 @@ final class CourseTopics: ObservableObject {
                 answer = text
             } catch {
                 if Task.isCancelled { throw error }
+                if headline { throw MCPToolError("所选在线助手未返回有效标题，请检查模型配置或切换本机剪辑") }
                 let fallback: Provider = usesApple ? .apple : .qwen(try await runtime.endpoint())
                 return try await reply(instruction: instruction, prompt: prompt, schema: schema,
                                        with: fallback, temperature: temperature, outputTokens: outputTokens)
