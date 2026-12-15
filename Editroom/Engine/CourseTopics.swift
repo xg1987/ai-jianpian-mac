@@ -167,7 +167,7 @@ final class CourseTopics: ObservableObject {
 
     // Portable metadata contains only a digest and time ranges. Never carry local URLs,
     // account details, reports or voting history to another Mac.
-    private struct Markers: Codable {
+    private struct Markers: Codable, Equatable {
         var source: String
         var completed: Set<String>
         var restored: Set<String>
@@ -185,7 +185,7 @@ final class CourseTopics: ObservableObject {
                     do {
                         if FileManager.default.fileExists(atPath:url.path) {
                             let previous = try JSONDecoder().decode(Markers.self,from:Data(contentsOf:url))
-                            guard previous.source == snapshot.source else { continue }
+                            guard previous.source == snapshot.source, previous != snapshot else { continue }
                         }
                         try data.write(to:url,options:.atomic)
                     } catch { NSLog("Could not write course marker: %@",error.localizedDescription) }

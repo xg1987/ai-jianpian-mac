@@ -19,6 +19,7 @@ enum ContinuityTests {
                   good.parts.last!.text.hasSuffix("懂比爱更重要"),"cause, callback or ending lost")
         try check(good.bridge?.text.contains("尊重孩子") == true,"missing lead context")
         print("LEAD candidate",good.bridge!.start,good.bridge!.end,good.bridge!.text)
+        try check(good.omittedText(before:2).contains("尊重孩子") && !good.omittedText(before:2).contains("点头了"),"skip transcript boundaries")
         let edit = CourseStoryPlan.Repair(prefix:"嗯",delay:0.9)
         guard let fixed = good.repaired(edit,in:script) else { throw ProjectFileIssue("rejected verified timing") }
         try check(fixed.words.count == script.words.count+1 &&
@@ -81,7 +82,7 @@ enum ContinuityTests {
     static func dialogueTests() throws {
         let question = "这位学生应该选中考还是选专业特长？因为学生有音乐基础。你最喜欢做什么？"
         let result = "后来学生准备中考时选择了音乐，所以要尊重学生，理解比安排更重要。"
-        func candidate(_ prompt:String, _ answer:String, _ middle:String, _ end:String, gap:Double = 2) -> CourseStoryPlan? {
+        func candidate(_ prompt:String, _ answer:String, _ middle:String, _ end:String, gap:Double = 2, following:String = "") -> CourseStoryPlan? {
             var words = [Transcript.Word]()
             var t = 0.1
             for (line,delay) in [("前一段。",0.0),(prompt,1.0),(answer,gap),(middle,1.0),(end,0.4)] {
@@ -90,6 +91,9 @@ enum ContinuityTests {
                     words.append(.init(start:t,end:t+0.25,text:String(c)))
                     t += 0.25
                 }
+            }
+            if !following.isEmpty {
+                words.append(.init(start:t+0.2,end:t+1.2,text:following))
             }
             let script = Transcript(words:words,language:"zh_CN")
             let selected = CourseExcerpt(assetID:UUID(),time:0...(t+0.1),text:script.text,topic:nil)
@@ -100,6 +104,11 @@ enum ContinuityTests {
         guard let direct = candidate(question,answer,middle,result) else { throw ProjectFileIssue("missing direct answer") }
         try check(direct.reply == "弹钢琴" && direct.parts[1].text == "我最喜欢弹钢琴" &&
                   direct.title == "中考还是专业特长？\n理解比安排更重要" && direct.bridge == nil,"direct answer evidence")
+        for next in ["但是她又改口了","啊，是吧？可是","其实我说错了","刚才说反了","这只是反例"] {
+            try check(candidate(question,answer,middle,result,following:next) == nil,"out-of-range reversal "+next)
+        }
+        try check(candidate(question,answer,middle,result,following:"休息一下。")?.parts == direct.parts,"unrelated follow-up")
+        print("PASS five post-selection reversals and a neutral continuation")
         let echo = "你喜欢什么？弹钢琴。弹钢琴啊，音乐嘛。"
         try check(candidate(question,echo,middle,result)?.reply == "弹钢琴","choice plus echo")
         try check(candidate(question,answer,middle,result,gap:15) == nil,"stale response")
@@ -118,6 +127,11 @@ enum ContinuityTests {
         }
         try check(candidate(question+question,answer,middle,result) == nil,"multiple questions")
         try check(candidate(question.replacingOccurrences(of:"因为",with:"接着"),answer,middle,result) == nil,"no cause")
+        try check(candidate(question.replacingOccurrences(of:"你最喜欢做什么",with:"你想学什么"),answer,middle,result) != nil,"short question")
+        for phrase in ["换个孩子","下一个学生","大家一起回答","第二个同学","替他回答","异口同声"] {
+            try check(candidate(question,answer,phrase+"。",result) == nil,"alternate speaker "+phrase)
+        }
+        print("PASS brief question and six additional group or speaker conflicts")
         print("PASS direct and echoed choice questions; 28 unsafe variants rejected including changes of speaker, alternative answer, uncertainty, cut endings and contradiction")
     }
 

@@ -92,6 +92,8 @@ with tempfile.TemporaryDirectory(dir=folder) as work:
     if version == "0.1.36":
         ET.SubElement(item, "description").text = "智能剪辑沿用课堂人物调色、固定封面和已保存的字幕字体，自动铺配乐与提示音。片头保留发音前的自然间隙，播放器会预读原声再起播。"
 
+    if version == "1.4.40":
+        ET.SubElement(item, "description").text = "课堂讲稿支持补入上文和本机问答试剪。逐段复听问题、轻声回答、结果和跳剪，确认后再生成。可在试剪字幕中补字、校准首字时间，保留原声。审片新增指代、换人、跨段、片尾转折和标题回应提示。涨粉试剪和引流策划分开显示。修复重复打开讲稿时重写未变选段记录的问题。"
     if version == "1.4.39":
         ET.SubElement(item, "description").text = "智能剪辑的审片报告新增「陌生观众」。本机 AI 从企业老板、普通女性、家长和国学初学者四个视角模拟初看反应，点原句可定位到成片。新增开场铺垫、课堂互动、重复原声和片尾回应检查。模拟反馈仅供剪辑参考，不代表视频号实际数据。"
     if version == "1.4.38":

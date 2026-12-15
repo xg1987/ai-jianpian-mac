@@ -39,7 +39,7 @@ struct CourseStoryPreview: View {
                 Button("−") { edit.delay = max(0,(edit.delay*10).rounded()-1)/10 }.disabled(edit.delay == 0)
                 Text(String(format:"首字延后 %.1f 秒",edit.delay)).monospacedDigit()
                 Button("+") { edit.delay = ((edit.delay*10).rounded()+1)/10 }
-                    .disabled(edit.delay+0.1 > min(3,word.end-word.start-0.10)).trialTarget("延后")
+                    .disabled(((edit.delay*10).rounded()+1)/10 > min(3,word.end-word.start-0.10)).trialTarget("延后")
                 Button("重置") { edit = .init() }.trialTarget("重置")
             }
             if !plan.valid(edit) {
@@ -79,6 +79,13 @@ struct CourseStoryPreview: View {
                     listen((gap >= 30 ? "长跳剪 · " : "")+String(format:"回听跳过的 %.1f 秒",gap),
                            "跳剪\(i)",index:i+2,from:from,to:part.start)
                         .foregroundStyle(Theme.accent)
+                }
+                if i > 0 {
+                    let omitted = story.omittedText(before:i)
+                    DisclosureGroup("查看省略的转写") {
+                        Text(omitted.isEmpty ? "没有对应转写，仍可能有轻声回答，请听原声。" : omitted)
+                            .fixedSize(horizontal:false,vertical:true).textSelection(.enabled)
+                    }.foregroundStyle(Theme.textDim)
                 }
                 HStack {
                     let label = ["试听问题","试听回答","试听结果"][i]

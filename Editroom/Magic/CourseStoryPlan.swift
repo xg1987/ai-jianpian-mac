@@ -14,11 +14,22 @@ struct CourseStoryPlan: Equatable {
     let reply: String
     // Include omitted text in the identity so a new transcript invalidates approval.
     private let reviewedWords: [Transcript.Word]
+    // Context beyond the selection can veto a cut but must never become new media.
+    private let followingWords: [Transcript.Word]
     let answerWord: Transcript.Word
     let bridge: Part?
     var answerLabel: String { parts[1].text.hasPrefix("我") ? parts[1].text : reply }
     var closeUp: ClosedRange<Double> {
         max(parts[1].start,answerWord.start-0.8)...parts[1].end
+    }
+
+    func omittedText(before index: Int) -> String {
+        guard index > 0, parts.indices.contains(index) else { return "" }
+        let start = parts[index-1].end, end = parts[index].start
+        return reviewedWords.filter { word in
+            let mid = (word.start+word.end)/2
+            return mid >= start && mid < end
+        }.map(\.text).joined()
     }
 
     struct Repair: Equatable {
@@ -87,7 +98,7 @@ struct CourseStoryPlan: Equatable {
               words[second-1].end - words[first].start <= 9.75 else { return nil }
         let left = text.substring(with:q.range(at:2)), right = text.substring(with:q.range(at:3))
         guard left != right, (left+right).count <= 8,
-              let ask = matches(#"^(?:宝贝|同学|孩子|你)[^。？！]{1,22}(?:兴趣|爱好|特长|喜欢什么|想学什么|喜欢做什么)[？?]"#,from:NSMaxRange(q.range)).first,
+              let ask = matches(#"^(?:宝贝|同学|孩子|你)[^。？！]{0,22}(?:兴趣|爱好|特长|喜欢什么|想学什么|喜欢做什么)[？?]"#,from:NSMaxRange(q.range)).first,
               let resume = offsets[NSMaxRange(ask.range)], resume < words.count,
               (1.2...10).contains(words[resume].start - words[resume-1].end) else { return nil }
         // Repeated short answer plus teacher acknowledgement. ASR often combines speakers.
@@ -118,7 +129,8 @@ struct CourseStoryPlan: Equatable {
         let stopSignals = [
             "下一个孩子","下一位","换一个","另一个","别的孩子","下一个案例","换个例子",
             "不同的孩子","换一位","再来一位","第二位","另外一位","下一个同学",
-            "换人","换个同学","其他同学","另外一个","另外一个学生","轮到","家长代答","代他回答","替她回答","另一个人",
+            "换人","换个同学","其他同学","另外一个","轮到","代答","代他回答","代她回答","替她回答","替他回答",
+            "换个孩子","换一名","第二个孩子","第二个同学","下一个学生","另一个人","刚才那位","旁边的同学","异口同声","大家一起回答",
             "听不清","不确定","说不准","没听清","可能不是","没有选择","没选","没有决定","并非","不是她","不是他",
             "刚才说错","更正","改口","纠正一下","说反了","并不是","不是这个意思","收回",
             "恰恰相反","反例","反面例子","举个相反","不愿意","拒绝","不想","不喜欢",
@@ -137,7 +149,12 @@ struct CourseStoryPlan: Equatable {
         let echoed = topics.filter { $0.contains(where:reply.contains) }
         guard callback.contains(reply) ||
                 (echoed.count == 1 && echoed[0].contains(where:callback.contains)) else { return nil }
-        let tail = text.substring(from:NSMaxRange(outcome.range))
+        let following = Array(transcript.words.lazy.filter {
+            $0.end > span.upperBound && $0.start < span.upperBound + 6
+        }.prefix(30))
+        let tail = text.substring(from:NSMaxRange(outcome.range)) + following.map(\.text).joined()
+        let continuation = String(tail.filter { $0.isLetter || $0.isNumber }.prefix(22))
+        guard continuation.range(of:#"^(?:啊|嗯|是吧|对吧|那个|其实|刚才)*(?:但是|可是|然而|不过|并非|我说错|说反了|说错了|我要更正|更正一下|开玩笑|这只是反例|她又改口|他又改口|不是这个意思)"#,options:.regularExpression) == nil else { return nil }
         guard tail.range(of:#"^[，,。！？]*(?:但是|而是|可是|不过|其实不是|才怪|不对|并非|吗|的|吧|呢)"#, options:.regularExpression) == nil else { return nil }
         let conclusion = text.substring(with:outcome.range(at:1))
         guard !["某","未知","听不清","无法辨认"].contains(where:conclusion.contains),
@@ -182,7 +199,7 @@ struct CourseStoryPlan: Equatable {
             let candidate = part(a,b,lead:0,tail:0)
             if candidate.start >= sections[1].end && candidate.end <= sections[2].start { bridge = candidate }
         }
-        return Self(source:excerpt.assetID,parts:sections,title:title,reply:reply,reviewedWords:words,
+        return Self(source:excerpt.assetID,parts:sections,title:title,reply:reply,reviewedWords:words,followingWords:following,
                     answerWord:words[answerIndex],bridge:bridge,spellingFix:fix,punctuation:punctuation)
     }
 }
