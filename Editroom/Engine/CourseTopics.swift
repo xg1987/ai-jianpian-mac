@@ -373,7 +373,7 @@ final class CourseTopics: ObservableObject {
             #endif
         case .qwen(let base):
             let body: [String: Any] = ["model": modelName, "system": instruction, "prompt": prompt, "stream": false, "think": false,
-                                       "format": schema, "options": ["temperature": temperature, "num_predict": outputTokens, "num_ctx": headline ? max(4096, min(32768, prompt.utf8.count + outputTokens + 1024)) : 4096], "keep_alive": "2m"]
+                                       "format": schema, "options": ["temperature": temperature, "num_predict": outputTokens, "num_ctx": headline ? (prompt.utf8.count > 5000 ? 32768 : 8192) : 4096], "keep_alive": "2m"]
             var request = URLRequest(url: base.appendingPathComponent("api/generate"))
             request.httpMethod = "POST"
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
