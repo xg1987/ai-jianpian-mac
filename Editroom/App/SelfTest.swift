@@ -9,6 +9,28 @@ import VideoToolbox
 enum SelfTest {
     nonisolated static func runIfRequested() {
         let args = CommandLine.arguments
+        if args.contains("--selftest"), let i = args.firstIndex(of:"--course-score"), args.count > i+1 {
+            Task { @MainActor in
+                do {
+                    let archive = try JSONDecoder().decode(CourseReadingArchive.self,from:Data(contentsOf:URL(fileURLWithPath:args[i+1])))
+                    let doc = CourseReadingDocument(archive.transcript,topics:archive.topics)
+                    let picks = archive.currentRecommendations ?? []
+                    let sorted = CourseSelectionScore.sorted(picks,in:doc.reviewSentences)
+                    let values = sorted.compactMap { CourseSelectionScore.evaluate($0,in:doc.reviewSentences)?.total }
+                    guard !values.isEmpty, values == values.sorted(by:>), values.allSatisfy({ (0...100).contains($0) }),
+                          values.count == picks.filter({ !$0.isSourceAlternative }).count,
+                          sorted.sorted(by: { $0.id < $1.id }) == picks.sorted(by: { $0.id < $1.id }),
+                          CourseSelectionScore.target(seconds:5400) == 20 else { exit(2) }
+                    for pick in sorted {
+                        guard let time = pick.time(in:doc.reviewSentences),
+                              doc.excerpt(for:pick,asset:archive.assetID)?.time == time else { exit(3) }
+                    }
+                    log("Course score: \(picks.count) ranges, \(values.count) scored, \(values); excerpt handoff passed")
+                    exit(0)
+                } catch { log(error.localizedDescription); exit(1) }
+            }
+            return
+        }
         if args.contains("--selftest"), let i = args.firstIndex(of:"--headline-plan"), args.count > i+1 {
             Task { @MainActor in
                 do {

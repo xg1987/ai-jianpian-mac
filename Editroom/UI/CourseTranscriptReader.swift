@@ -3,7 +3,7 @@ import UniformTypeIdentifiers
 import SwiftUI
 
 /// A reading copy of a source transcript. Text ranges and times both refer to the original recording.
-private final class CourseReadingDocument {
+final class CourseReadingDocument {
     struct Passage {
         let range: NSRange
         let start: Double
@@ -237,6 +237,7 @@ private struct CourseSourceReader: View {
     @State private var selected: CourseExcerpt?
     @State private var recommendedOnly = false
     @State private var includeCompleted = false
+    @State private var scoreOrder = false
     @AppStorage("magicEnabled") private var magicEnabled = true
     @State private var exportFailure: String?
     @State private var offline = false
@@ -312,6 +313,27 @@ private struct CourseSourceReader: View {
                 .padding(.horizontal, 16).padding(.vertical, 9)
                 Hairline()
                 if recommendedOnly {
+                    HStack {
+                        Picker("排序", selection: $scoreOrder) {
+                            Text("AI 优先").tag(false)
+                            Text("评分优先").tag(true)
+                        }.labelsHidden().pickerStyle(.segmented).frame(maxWidth:190)
+                        Spacer()
+                        if let existing = topics.recommendations[asset.url], !topics.isGenerating(asset.url),
+                           let start = document.reviewSentences.first?.start, let end = document.reviewSentences.last?.end,
+                           end-start >= 5400, existing.filter({ !$0.isSourceAlternative }).count < 20 {
+                            Button("补选到 20 条") {
+                                topics.generate(document.paragraphs, sentences:document.reviewSentences, source:asset.url,
+                                                file:model.fileURL, reading:courseReading, supplement:true)
+                            }.font(.caption).help("保留已有推荐，复核其余段落。内容不足时可能少于 20 条。")
+                        }
+                    }
+                    .padding(.horizontal,16)
+                    HStack {
+                        Text("本机规则评分 · 仅供参考").font(.caption).foregroundStyle(Theme.textDim)
+                        Spacer()
+                        Text("待剪 \(picks.filter { !$0.isSourceAlternative }.count) · 原话备选 \(picks.filter { $0.isSourceAlternative }.count)").font(.caption).foregroundStyle(Theme.textDim)
+                    }.padding(.horizontal,16).padding(.vertical,6)
                     recommendationList(document)
                 } else {
                     CourseReadingText(document: document, play: { if !offline { model.audition(asset, from: $0) } },
@@ -453,7 +475,8 @@ private struct CourseSourceReader: View {
     }
 
     @ViewBuilder private func recommendationList(_ doc: CourseReadingDocument) -> some View {
-        let visible = includeCompleted ? (allPicks ?? []) : picks
+        let available = includeCompleted ? (allPicks ?? []) : picks
+        let visible = scoreOrder ? CourseSelectionScore.sorted(available,in:doc.reviewSentences) : available
         if visible.isEmpty {
             VStack(spacing: 9) {
                 if topics.isGenerating(asset.url) {
@@ -493,6 +516,17 @@ private struct CourseSourceReader: View {
                                         Spacer(minLength: 1)
                                         if chosen { Image(systemName: "checkmark.circle.fill").foregroundStyle(Theme.accent) }
                                     }.font(.system(size: 11, weight: .semibold)).foregroundStyle(Theme.textDim)
+                                    if let score = CourseSelectionScore.evaluate(pick,in:doc.reviewSentences) {
+                                        HStack {
+                                            Text(pick.badge + " · " + score.angle)
+                                            Spacer()
+                                            Text("\(Int((time.upperBound-time.lowerBound).rounded())) 秒")
+                                            Text("\(score.total) 分").bold().foregroundStyle(Theme.accent)
+                                        }.font(.system(size:13,weight:.medium))
+                                        Text(score.detail).font(.caption).foregroundStyle(Theme.textDim).fixedSize(horizontal:false,vertical:true)
+                                    } else {
+                                        Text("原话备选 · 未评分").font(.caption).foregroundStyle(Theme.textDim)
+                                    }
                                     Text(pick.title).font(.system(size: 16, weight: .semibold))
                                     (Text(pick.isSourceAlternative ? "原话依据　" : "推荐理由　").fontWeight(.semibold) + Text(pick.reason))
                                         .font(.system(size: 14)).lineSpacing(3)

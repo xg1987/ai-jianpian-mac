@@ -175,7 +175,7 @@ final class CourseTopics: ObservableObject {
         SHA256.hash(data: Data(value.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 
-    func generate(_ paragraphs: [String], sentences: [CourseReviewSentence] = [], source: URL, file: URL? = nil, reading: CourseReadingArchive? = nil) {
+    func generate(_ paragraphs: [String], sentences: [CourseReviewSentence] = [], source: URL, file: URL? = nil, reading: CourseReadingArchive? = nil, supplement: Bool = false) {
         guard !paragraphs.isEmpty else { return }
         let textKey = Self.digest(paragraphs.joined(separator: "\u{1f}"))
         let timingKey = Self.digest(sentences.map { "\($0.paragraph)/\($0.start)/\($0.end)" }.joined(separator: "|"))
@@ -201,6 +201,7 @@ final class CourseTopics: ObservableObject {
             values.allSatisfy { $0.isValid(in: sentences) } && Set(values.map(\.id)).count == values.count
         }
         let picks = [reading?.currentRecommendations, cachedPicks].compactMap { $0 }.first(where: valid).map(CourseRecommendation.editorialOrder)
+        let retained = supplement ? recommendations[source].flatMap { valid($0) ? $0 : nil } ?? picks : nil
         var previous: [CourseRecommendation]?
         if picks == nil {
             for revision in [5, 4] {
@@ -212,11 +213,11 @@ final class CourseTopics: ObservableObject {
             }
         }
         provisional[source] = nil
-        recommendations[source] = picks
+        recommendations[source] = retained ?? picks
         titles[source] = labels
         saveCompanions(source, labels)
         let missing = labels.indices.filter { labels[$0].isEmpty }
-        guard !missing.isEmpty || (!sentences.isEmpty && picks == nil) else {
+        guard !missing.isEmpty || (!sentences.isEmpty && (picks == nil || retained != nil)) else {
             status[source] = nil; jobs[source] = nil; companions[source] = nil; return
         }
         let cloud = onlineProvider()
@@ -258,8 +259,8 @@ final class CourseTopics: ObservableObject {
                     try JSONEncoder().encode(labels).write(to: file, options: .atomic)
                     status[source] = .init("正在整理段落主题", titled + start + batch.count, of: paragraphs.count, unit: "段")
                 }
-                if !sentences.isEmpty, picks == nil {
-                    let result = try await shortlist(titles: labels, sentences: sentences, with: provider, previous: previous) { message, verified in
+                if !sentences.isEmpty, picks == nil || retained != nil {
+                    let result = try await shortlist(titles: labels, sentences: sentences, with: provider, previous: previous, retained:retained) { message, verified in
                         guard self.jobs[source] == key else { throw CancellationError() }
                         if self.provisional[source] != verified { self.provisional[source] = verified }
                         self.status[source] = message
