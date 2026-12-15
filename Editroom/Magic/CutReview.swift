@@ -13,6 +13,7 @@ final class CutReview: ObservableObject {
         let time: Double
         let message: String
     }
+    @Published private(set) var audience: AudienceReview?
     @Published var stage = ""
     @Published var notes: [Note] = []
     @Published var coverage: [Role:String] = [:]
@@ -37,6 +38,7 @@ final class CutReview: ObservableObject {
         job = nil
         checked = nil
         stage = "剪辑已变更"
+        audience = nil
         notes = []
         coverage = [:]
         reductions = [:]
@@ -72,9 +74,11 @@ final class CutReview: ObservableObject {
             guard !Task.isCancelled else { return }
             await frames(p, model)
             guard !Task.isCancelled else { return }
+            guard p == model.project else { return }
+            if automatic, round < 3, applyVerifiedFixes(p, lines: lines, model: model, round: round) { return }
+            // Review the final revision once, after any verified technical fixes.
             await semantics(lines)
             guard !Task.isCancelled, p == model.project else { return }
-            if automatic, round < 3, applyVerifiedFixes(p, lines: lines, model: model, round: round) { return }
             checked = p
             job = nil
             let incomplete = coverage[.director]?.contains("待核") == true || coverage[.viewer]?.contains("待核") == true
@@ -164,6 +168,7 @@ final class CutReview: ObservableObject {
         coverage[.proof] = lines.isEmpty ? "没有可核对的字幕" : "检查了 \(lines.count) 条字幕的时间和数字叠字风险"
         coverage[.director] = "仅检查开头和结尾时间，语义待核"
         coverage[.viewer] = "仅检查字幕空档，吸引力待核"
+        audience = AudienceReview(project:p, captions:lines, transcript:transcript)
         let speech = CaptionSpeechAudit.check(p, lines:lines, transcript:transcript)
         if speech.checked > 0 {
             coverage[.proof] = "已核对 \(lines.count) 条字幕与 \(speech.checked) 个原声字词，疑似缺字 \(speech.gaps.count) 处"
@@ -299,6 +304,17 @@ final class CutReview: ObservableObject {
         stage = "本机 AI · 复核开头、结尾和原话"
         guard let endpoint = try? await runtime.endpoint(), !Task.isCancelled else { return }
         let topics = CourseTopics(runtime:runtime)
+        if var review = audience, !review.lines.isEmpty {
+            stage = "陌生观众 · 模拟四种视角"
+            if let data = try? await topics.reply(instruction:AudienceReview.instruction, prompt:review.prompt,
+                                                  schema:review.schema, with:.qwen(endpoint), temperature:0, outputTokens:1250) {
+                guard !Task.isCancelled else { return }
+                review.apply(data)
+                audience = review
+            }
+            guard !Task.isCancelled else { return }
+            stage = "本机 AI · 复核开头、结尾和原话"
+        }
         var selection = Set(lines.indices.prefix(12) + lines.indices.suffix(10))
         if lines.count <= 36 {
             selection = Set(lines.indices)
@@ -358,52 +374,82 @@ struct CutReviewBar: View {
             } label: {
                 Label(review.stage.isEmpty ? "六角色审片" : review.stage,systemImage:"checklist")
                     .lineLimit(1)
-            }.popover(isPresented:$show) {
-                VStack(alignment:.leading,spacing:12) {
-                    Text("六角色审片").font(.headline)
-                    Text(review.stage).foregroundStyle(.secondary)
-                    if !review.applied.isEmpty {
-                        Text(review.applied.joined(separator: " · ")).font(.caption)
-                        if review.canRestoreInitial {
-                            Button("恢复初剪") { review.restoreInitial(model) }
-                        }
-                    }
-                    ScrollView {
-                        VStack(alignment:.leading,spacing:12) {
-                            ForEach(CutReview.Role.allCases,id:\.self) { role in
-                                Text(role.rawValue).bold()
-                                Text(review.coverage[role] ?? "待检查").font(.caption).foregroundStyle(.secondary)
-                                ForEach(review.notes.filter { $0.role == role }) { note in
-                                    Button {
-                                        model.pause()
-                                        model.returnToEditedPreview()
-                                        model.seek(to:note.time)
-                                        show = false
-                                    } label: {
-                                        HStack(alignment:.top) {
-                                            Text(String(format:"%02d:%02d",Int(note.time)/60,Int(note.time)%60)).monospacedDigit().foregroundStyle(.orange)
-                                            Text(note.message).multilineTextAlignment(.leading).fixedSize(horizontal:false,vertical:true)
-                                        }
-                                    }.buttonStyle(.plain)
-                                }
-                                Divider()
-                            }
-                        }
-                    }
-                    HStack {
-                        if !review.reductions.isEmpty && review.ready {
-                            Button("降低配乐并复核") { review.repair(model) }.buttonStyle(.borderedProminent)
-                        }
-                        if review.ready || !review.active {
-                            Button("重新审片") { review.start(model) }
-                        } else {
-                            Button("停止") { review.invalidate(); review.stage = "审片已停止" }
-                        }
-                        Spacer()
-                        Button("关闭") { show = false }
-                    }
-                }.padding().frame(width:370,height:480)
+            }
+            .help("查看六角色审片与陌生观众反馈")
+            .popover(isPresented:$show) {
+                CutReviewPanel(model:model, review:review) { show = false }
             }
         }
+    }
+}
+
+struct CutReviewPanel: View {
+    @ObservedObject var model: EditorModel
+    @ObservedObject var review: CutReview
+    var close: () -> Void
+    @State private var audiencePage = false
+
+    private func jump(_ time: Double) {
+        guard review.active, model.project.duration > 0 else { return }
+        model.pause()
+        model.returnToEditedPreview()
+        model.seek(to:time)
+        close()
+    }
+
+    var body: some View {
+        VStack(alignment:.leading,spacing:12) {
+            Picker("审片视角", selection:$audiencePage) {
+                Text("六角色审片").tag(false)
+                Text("陌生观众").tag(true)
+            }.labelsHidden().pickerStyle(.segmented)
+            if audiencePage, review.ready, let report = review.audience, !report.lines.isEmpty {
+                Text("本机 AI 已模拟 \(report.aiCount)/4 种视角 · 剪辑复核 \(report.checks.count) 处")
+                    .foregroundStyle(.secondary)
+            } else {
+                Text(review.stage).foregroundStyle(.secondary)
+            }
+            if !review.applied.isEmpty {
+                Text(review.applied.joined(separator: " · ")).font(.caption)
+                if review.canRestoreInitial {
+                    Button("恢复初剪") { review.restoreInitial(model) }
+                }
+            }
+            if audiencePage {
+                AudienceReviewView(report:review.audience, running:review.active && !review.ready, go:jump)
+            } else {
+                ScrollView {
+                    VStack(alignment:.leading,spacing:12) {
+                        ForEach(CutReview.Role.allCases,id:\.self) { role in
+                            Text(role.rawValue).bold()
+                            Text(review.coverage[role] ?? "待检查").font(.caption).foregroundStyle(.secondary)
+                            ForEach(review.notes.filter { $0.role == role }) { note in
+                                Button {
+                                    jump(note.time)
+                                } label: {
+                                    HStack(alignment:.top) {
+                                        Text(String(format:"%02d:%02d",Int(note.time)/60,Int(note.time)%60)).monospacedDigit().foregroundStyle(.orange)
+                                        Text(note.message).multilineTextAlignment(.leading).fixedSize(horizontal:false,vertical:true)
+                                    }
+                                }.buttonStyle(.plain)
+                            }
+                            Divider()
+                        }
+                    }
+                }
+            }
+            HStack {
+                if !review.reductions.isEmpty && review.ready {
+                    Button("降低配乐并复核") { review.repair(model) }.buttonStyle(.borderedProminent)
+                }
+                if review.ready || !review.active {
+                    Button("重新审片") { review.start(model) }
+                } else {
+                    Button("停止") { review.invalidate(); review.stage = "审片已停止" }
+                }
+                Spacer()
+                Button("关闭", action:close)
+            }
+        }.padding().frame(width:440,height:550)
     }
 }

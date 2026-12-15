@@ -9,6 +9,16 @@ import VideoToolbox
 enum SelfTest {
     nonisolated static func runIfRequested() {
         let args = CommandLine.arguments
+        if args.contains("--selftest"), let i = args.firstIndex(of:"--audience-review"), args.count > i+1 {
+            Task { @MainActor in
+                do {
+                    try await AudienceReviewSelfTest.run(URL(fileURLWithPath:args[i+1]), requireAI:args.contains("--require-ai"))
+                    log("Audience review passed")
+                    exit(0)
+                } catch { log("Audience review failed: \(error.localizedDescription)"); exit(1) }
+            }
+            return
+        }
         if args.contains("--selftest"), let i = args.firstIndex(of:"--caption-boundaries") {
             Task { @MainActor in
                 do {
