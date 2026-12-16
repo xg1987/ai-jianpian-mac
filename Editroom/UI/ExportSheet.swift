@@ -55,6 +55,16 @@ struct ExportSheet: View {
                 .foregroundStyle(SheetStyle.text)
                 .padding(.bottom, 16)
 
+            if isVideo, model.project.classroomBackground == true {
+                if model.project.firstFrameCover?.headlineReview != nil {
+                    Label("封面使用字幕原话，标题待确认。可返回「标题策划」修改。", systemImage:"exclamationmark.triangle")
+                        .font(.caption).foregroundStyle(.orange).padding(.bottom,10)
+                } else if HeadlinePlan.key(model.project.firstFrameCover?.title ?? "").isEmpty {
+                    Label("课堂封面暂无标题。如需添加，请返回「标题策划」。", systemImage:"info.circle")
+                        .font(.caption).foregroundStyle(.orange).padding(.bottom,10)
+                }
+            }
+
             HStack(alignment: .center, spacing: 20) {
                 form.frame(width: 284)
                 Rectangle().fill(SheetStyle.divider).frame(width: 1)

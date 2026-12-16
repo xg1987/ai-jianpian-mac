@@ -41,7 +41,8 @@ struct MagicRequestForm: View {
             if hasEdit {
                 HStack {
                     CutReviewBar(model: model, review: model.cutReview)
-                    if model.project.firstFrameCover?.classroomPlate != nil {
+                    if model.project.firstFrameCover?.classroomPlate != nil ||
+                        (model.project.firstFrameCover == nil && ClassroomCut.canSetHeading(model.project)) {
                         HeadlineButton(model:model).id(ObjectIdentifier(model)).fixedSize()
                     }
                 }

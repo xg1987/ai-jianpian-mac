@@ -426,7 +426,7 @@ enum CompositionBuilder {
         }
         let fullInstruction = TimelineInstruction(timeRange: range, layers: layers, trackIDs: requiredTracks, canvas: fullCanvas, offset: offset,
                                                   classroomPlate: plate, whiteMatte: whiteMatte || plate != nil, captions: captions, cover: includeVideo ? project.firstFrameCover.flatMap { saved in
-                                                      guard let picture = CIImage(data: saved.picture) else { return nil }
+                                                      guard saved.usesLiveFirstFrame != true, let picture = CIImage(data: saved.picture) else { return nil }
                                                       guard saved.pictureMatchesPreview != true, saved.classroomPlate != nil else { return picture }
                                                       let area = ClassroomLayout.window(picture.extent.size)
                                                       let video = picture.cropped(to: area)

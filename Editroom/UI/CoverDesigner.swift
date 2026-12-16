@@ -5,6 +5,10 @@ import AVFoundation
 
 struct FirstFrameCover: Codable, Equatable {
     var headlinePlan: HeadlinePlan?
+    var headlineReview: String?
+    // A title plate does not require a frozen still. If the decoder could not
+    // sample a frame, let the compositor show the moving picture from frame 0.
+    var usesLiveFirstFrame: Bool?
     var id = UUID()
     var sourceTime: Double?
     var excludesCaptions: Bool?
@@ -209,12 +213,14 @@ extension FirstFrameCover {
         let style = titleStyle ?? .classroomDefault
         func render(_ target: NSBitmapImageRep, plate: Bool = false) -> Data? {
             CoverArtwork.jpeg(image, canvas: CGSize(width: target.pixelsWide, height: target.pixelsHigh),
-                              title: newTitle, template: template, style: style, classroom: true, plateOnly: plate)
+                              title: newTitle, template: template, style: style, classroom: true, plateOnly: plate || usesLiveFirstFrame == true)
         }
         guard let picture = render(full), let thumbnail = render(small), let plate = render(full, plate: true) else { return nil }
         var updated = self
         updated.id = UUID()
         updated.title = newTitle
+        updated.headlineReview = nil
+        updated.headlinePlan = nil
         updated.titleStyle = style
         updated.picture = picture
         updated.thumbnail = thumbnail
@@ -229,17 +235,40 @@ extension FirstFrameCover {
         clean.savedCaptionTracks = nil
         clean.removeCaptionTrack()
         clean.classroomBackground = true
-        guard let generator = model.frameGenerator(for: clean, maxDimension: 4096),
-              let cg = try? await generator.image(at: CompositionBuilder.time(time)).image,
-              let base = CoverArtwork.sample(cg, classroom: true), let image = NSImage(data: base) else { return nil }
+        let generator = model.frameGenerator(for: clean, maxDimension: 4096)
+        // A cut can fall on an undecodable boundary. Stay inside the first clip.
+        let first = clean.clips.filter { $0.kind == .video }.min { $0.start < $1.start }
+        var times = [time]
+        if let first {
+            times += [first.start + min(0.15,first.duration / 3), first.start + first.duration / 2]
+        }
+        var frame: (Double,Data,NSImage)?
+        for t in times {
+            if Task.isCancelled { return nil }
+            if let generator, let cg = try? await generator.image(at: CompositionBuilder.time(t)).image,
+               let base = CoverArtwork.sample(cg,classroom:true), let image = NSImage(data:base) {
+                frame = (t,base,image)
+                break
+            }
+        }
+        let live = frame == nil
+        if live {
+            guard !Task.isCancelled, first != nil,
+                  let url = Bundle.main.url(forResource:"ClassroomGold",withExtension:"png"),
+                  let paper = try? Data(contentsOf:url), let preview = NSImage(data:paper) else { return nil }
+            // This reference provides the colour space only; the paper centre
+            // must never replace the first video frame.
+            frame = (time,paper,preview)
+        }
+        guard let (sampleTime,base,image) = frame else { return nil }
         let size = CGSize(width: project.width, height: project.height)
         let ratio = 96 / max(size.width, size.height)
         let thumb = CGSize(width: max(1,(size.width*ratio).rounded()), height: max(1,(size.height*ratio).rounded()))
         func render(_ canvas: CGSize, plate: Bool = false) -> Data? {
-            CoverArtwork.jpeg(image, canvas: canvas, title: title, template: template, style: style, classroom: true, plateOnly: plate)
+            CoverArtwork.jpeg(image, canvas: canvas, title: title, template: template, style: style, classroom: true, plateOnly: plate || live)
         }
         guard let picture = render(size), let small = render(thumb), let plate = render(size, plate: true) else { return nil }
-        return FirstFrameCover(sourceTime: time, excludesCaptions: true, base: base, title: title, template: template,
+        return FirstFrameCover(usesLiveFirstFrame: live ? true : nil, sourceTime: sampleTime, excludesCaptions: true, base: base, title: title, template: template,
                                picture: picture, thumbnail: small, classroomPlate: plate, titleStyle: style,
                                edgeFilled: true, pictureMatchesPreview: true)
     }

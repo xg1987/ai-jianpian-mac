@@ -1,0 +1,172 @@
+#!/bin/bash
+# Exercise the actual router, plan, validator and CLI process path without using accounts.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+d=$(mktemp -d)
+trap 'rm -rf "$d"' EXIT
+cat > "$d/mock" <<'MOCK'
+#!/bin/bash
+set -eu
+case "$*" in
+  *"--model fail"*) exit 17 ;;
+  *"--model wait"*) exec /bin/sleep 5 ;;
+  *"--model test-"*) ;;
+  *) exit 2 ;;
+esac
+case "$(cat)" in
+  *"独立审稿人"*) echo '{"ratings":[{"id":0,"line":0,"reason":"反差","hook":25,"empathy":20,"curiosity":15,"contrast":15,"truth":15,"clarity":10}]}' ;;
+  *"课堂短视频标题策划"*) echo '{"反常识型":[{"first":"你也以为餐饮属火？","second":"老师为何说属水？"}]}' ;;
+  *) exit 3 ;;
+esac
+MOCK
+chmod 700 "$d/mock"
+{
+cat <<'SWIFT'
+import Foundation
+struct CaptionBlock { let text:String }
+struct ClassroomDefaults { static var current:Self? { nil }; let angle:String }
+struct MCPToolError: LocalizedError {
+    var errorDescription:String?
+    init(_ message:String) { errorDescription = message }
+}
+enum OnlineEditor:String {
+    case openai, gemini, qwen, deepseek, doubao, grok
+    var name:String { rawValue }
+    var modelID:String { "test-" + rawValue }
+    var savedBase:String { "https://example.invalid" }
+    var hasKey:Bool { true }
+    func endpoint(for base:String) throws -> URL { URL(string:base)! }
+    func key() throws -> String { "stub" }
+}
+@MainActor final class AgentConnect {
+    static let shared = AgentConnect()
+    let codexCLI = URL(fileURLWithPath:CommandLine.arguments[1])
+    var claudeCLI:URL? { codexCLI }
+    var geminiCLI:URL? { codexCLI }
+}
+@MainActor final class MagicAgent {
+    static var environment:[String:String] { ["PATH":"/usr/bin:/bin"] }
+    var chatGPTConnection = ChatGPTConnection.codex
+    var geminiConnection = GeminiConnection.cli
+    func model(for kind:Kind) -> String { "test-" + kind.rawValue }
+    func effort(for kind:Kind) -> String { kind == .gemini ? "" : "high" }
+SWIFT
+sed -n '/    enum Kind:/,/^    }/p; /    enum ChatGPTConnection:/,/^    }/p; /    enum GeminiConnection:/,/^    }/p; /    func onlineEditor(for kind:/,/^    }/p' Editroom/Magic/MagicAgent.swift
+echo '}'
+cat Editroom/Magic/HeadlineRoute.swift
+sed '/^struct HeadlineButton/,$d' Editroom/Magic/HeadlinePlanner.swift
+cat <<'SWIFT'
+@MainActor final class CourseTopicRuntime {
+    static var starts = 0
+    func endpoint() async throws -> URL { Self.starts += 1; return URL(fileURLWithPath:"/") }
+    func stop() {}
+}
+@MainActor struct CourseTopics {
+    let runtime:CourseTopicRuntime
+    static var calls:[String] = []
+    static var testMode = ""
+SWIFT
+sed -n '/^    enum Provider /p' Editroom/Engine/CourseTopics.swift
+cat <<'SWIFT'
+    func reply(instruction:String,prompt:String,schema:[String:Any],with provider:Provider,temperature:Double,outputTokens:Int,headline:Bool) async throws -> Data {
+        precondition(headline)
+        switch provider {
+        case let .headlineCLI(c):
+            Self.calls.append(c.model)
+            return Data(try await c.reply(instruction:instruction,prompt:prompt,schema:schema).utf8)
+        case .online(_,let id,_,_): Self.calls.append(id)
+        case .qwen: Self.calls.append("local")
+        case .apple: fatalError()
+        }
+        if Self.testMode == "timeout" { throw URLError(.timedOut) }
+        if Self.testMode == "malformed" { return Data("{".utf8) }
+        if Self.testMode == "invalid-rating" && instruction.contains("独立审稿人") {
+            return Data(#"{"ratings":[]}"#.utf8)
+        }
+        if Self.testMode == "untrue", instruction.contains("独立审稿人") {
+            return Data(#"{"ratings":[{"id":0,"line":0,"reason":"事实不符","hook":25,"empathy":20,"curiosity":15,"contrast":15,"truth":14,"clarity":10}]}"#.utf8)
+        }
+        if let score = Int(Self.testMode), instruction.contains("独立审稿人") {
+            return Data("{\"ratings\":[{\"id\":0,\"line\":0,\"reason\":\"反差\",\"hook\":\(score-75),\"empathy\":20,\"curiosity\":15,\"contrast\":15,\"truth\":15,\"clarity\":10}]}".utf8)
+        }
+        if instruction.contains("独立审稿人") {
+            return Data(#"{"ratings":[{"id":0,"line":0,"reason":"反差","hook":25,"empathy":20,"curiosity":15,"contrast":15,"truth":15,"clarity":10}]}"#.utf8)
+        }
+        return Data("{}".utf8)
+    }
+}
+@main struct Test {
+    @MainActor static func main() async throws {
+        let agent = MagicAgent()
+        let source = "大家都觉得这个餐饮属火，不对属水。因为火运嘛。"
+        func check(_ route:HeadlineRoute, _ id:String) async throws {
+            CourseTopics.calls = []
+            let plan = try await HeadlinePlan.generate(source,seed:nil,route:route) { _ in }
+            precondition(CourseTopics.calls == [id,id], "\(route) \(CourseTopics.calls)")
+            precondition(plan.generatedBy == route.identity && plan.picks.first?.total == 100)
+            print("PASS generation and review", route.identity)
+        }
+        let pinned = agent.headlineRoute(for:.chatgpt)
+        precondition(HeadlineRoute.command(.init(kind:.chatgpt,executable:nil,model:"none",effort:"")).configuredOrLocal.isLocal)
+        precondition(HeadlineRoute.api(.openai,"","").configuredOrLocal.isLocal)
+        try await check(pinned.configuredOrLocal,"test-chatgpt")
+        try await check(agent.headlineRoute(for:.claude),"test-claude")
+        try await check(agent.headlineRoute(for:.gemini),"test-gemini")
+        agent.chatGPTConnection = .apiKey
+        agent.geminiConnection = .apiKey
+        for kind in MagicAgent.Kind.allCases where kind != .claude {
+            try await check(agent.headlineRoute(for:kind),kind == .chatgpt ? "test-openai" : "test-" + kind.rawValue)
+        }
+        guard case .command(let c) = pinned else { fatalError() }
+        for mode in ["fail","wait"] {
+            let cmd = HeadlineCommand(kind:c.kind,executable:c.executable,model:mode,effort:"high")
+            let t = Task { try await HeadlinePlan.generate(source,seed:nil,route:.command(cmd)) { _ in } }
+            if mode == "wait" { try await Task.sleep(for:.milliseconds(200)); t.cancel() }
+            do { _ = try await t.value; fatalError() }
+            catch is CancellationError { precondition(mode == "wait") }
+            catch { precondition(mode == "fail" && error.localizedDescription.contains("17")) }
+        }
+        let proposal = HeadlinePlan.contrast(source)[0]
+        let api = agent.headlineRoute(for:.chatgpt)
+        for (mode,reason) in [("timeout","超时"),("malformed","格式"),("invalid-rating","格式"),("89","89"),("untrue","真实性"),("90","")] {
+            CourseTopics.testMode = mode
+            CourseTopics.calls = []
+            let decision = try await HeadlinePlan.resolve(source,proposal:proposal,previous:nil,route:api) { _ in }
+            precondition(!decision.title.isEmpty && CourseTopics.calls.allSatisfy { $0 == "test-openai" })
+            if mode == "90" {
+                precondition(!decision.provisional && decision.title == proposal && decision.notice == nil)
+                precondition(decision.plan?.picks.first?.total == 90 && CourseTopics.calls.count == 1)
+            } else {
+                precondition(decision.provisional && decision.plan == nil && decision.notice?.contains(reason) == true, "\(mode) \(String(describing:decision.notice))")
+                precondition(source.contains(decision.title.replacingOccurrences(of:"\n",with:"")))
+            }
+            print("PASS",mode,decision.notice ?? "original proposal accepted")
+        }
+        let stop = Task { try await HeadlinePlan.resolve(source,proposal:nil,previous:nil,route:.command(.init(kind:c.kind,executable:c.executable,model:"wait",effort:""))) { _ in } }
+        try await Task.sleep(for:.milliseconds(200))
+        stop.cancel()
+        do { _ = try await stop.value; fatalError("Cancelled request created a draft") }
+        catch is CancellationError {}
+        CourseTopics.testMode = "timeout"
+        let keep = try await HeadlinePlan.resolve(source,proposal:nil,previous:"手工标题",route:api,refresh:true) { _ in }
+        precondition(keep.title == "手工标题" && !keep.provisional)
+        let short = try await HeadlinePlan.resolve("先听孩子说完",proposal:nil,previous:nil,route:api) { _ in }
+        precondition(short.provisional && short.title == "先听孩子说完")
+        let missing = try await HeadlinePlan.resolve("",proposal:"不存在的观点",previous:nil,route:api) { _ in }
+        precondition(missing.title.isEmpty && missing.notice?.contains("手动") == true)
+        let sentence = "为什么同样努力结果却不同？"
+        let formatted = HeadlinePlan.excerptTitle(sentence,proposal:nil)!
+        precondition(formatted.contains("努力") && formatted.replacingOccurrences(of:"\n",with:"") == sentence)
+        let lines = "大家好\n为什么要学会倾听？\n不同话题"
+        precondition(HeadlinePlan.excerptTitle(lines,proposal:"大家好\n不同话题") == "为什么要学会倾听？")
+        CourseTopics.testMode = ""
+        precondition(CourseTopicRuntime.starts == 0)
+        try await check(agent.headlineRoute(for:nil),"local")
+        precondition(CourseTopicRuntime.starts == 1)
+        print("PASS pinned model, failure, cancellation, local fallback")
+    }
+}
+SWIFT
+} > "$d/Test.swift"
+swiftc -parse-as-library "$d/Test.swift" -o "$d/test"
+"$d/test" "$d/mock"
