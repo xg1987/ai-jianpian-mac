@@ -86,6 +86,10 @@ enum ClassroomCut {
         var summary: String
     }
 
+    static func canSetHeading(_ project: Project) -> Bool {
+        project.classroomBackground == true && (project.firstFrameCover != nil || project.clips.contains { $0.kind == .video })
+    }
+
     private static func coveringHeadings(in p: Project) -> [Clip] {
         let videos = p.clips.filter { $0.kind == .video }
         guard let first = videos.map(\.start).min(), let end = videos.map(\.end).max() else { return [] }
@@ -121,7 +125,7 @@ enum ClassroomCut {
         let alsoEditing = ["剪成", "剪辑", "重剪", "剪掉", "删除", "剪短", "字幕", "音乐", "配乐", "音量", "调色", "转场", "并且", "同时", "顺便", "然后", "再剪", "再加", "加一段", "换镜头", "换素材", "换画面", "换视频"]
         let negatedOrQuestion = ["不要改标题", "不改标题", "不用改标题", "标题别改", "先别改", "不要更新", "先别更新", "备选", "只给建议", "只列", "的原因", "为什么", "吗"]
         guard !(alsoEditing + negatedOrQuestion).contains(where: words.contains) else { return false }
-        return words == "标题" || ["改", "换", "更新", "刷新", "起", "拟", "生成", "写", "想", "设", "标题为", "标题用", "标题叫", "标题是", "标题：", "标题:"].contains(where: words.contains)
+        return words == "标题" || ["补", "加", "改", "换", "更新", "刷新", "起", "拟", "生成", "写", "想", "设", "标题为", "标题用", "标题叫", "标题是", "标题：", "标题:"].contains(where: words.contains)
     }
 
     /// An explicit title edit reuses the saved photograph and is one undoable document edit.
@@ -143,12 +147,13 @@ enum ClassroomCut {
             }
             result.firstFrameCover = cover
         }
+        result.firstFrameCover?.headlineReview = nil
         return result
     }
 
     static func applyNamedHeading(_ request: String, model: EditorModel) -> Bool {
         let base = model.project
-        guard base.classroomBackground == true, base.firstFrameCover != nil, isHeadingRequest(request),
+        guard canSetHeading(base), isHeadingRequest(request),
               let title = specifiedHeading(in: request) else { return false }
         let file = model.fileURL
         Task { @MainActor in
@@ -193,7 +198,7 @@ enum ClassroomCut {
         return !final.isEmpty && original.isDisjoint(with: final)
     }
 
-    static func finish(_ input: Project, base: Project, request: String, model: EditorModel, excerpt: CourseExcerpt? = nil, proposedTitle: String? = nil, headlineEditor: OnlineEditor? = nil, story: CourseStoryPlan? = nil, repair: CourseStoryPlan.Repair = .init(),
+    static func finish(_ input: Project, base: Project, request: String, model: EditorModel, excerpt: CourseExcerpt? = nil, proposedTitle: String? = nil, headlineRoute: HeadlineRoute = .local, story: CourseStoryPlan? = nil, repair: CourseStoryPlan.Repair = .init(),
                        status: (String) -> Void) async throws -> Outcome {
         guard !assessmentOnly(request) else { throw MCPToolError("本次只分析，未修改时间线。") }
         var project = input
@@ -339,29 +344,49 @@ enum ClassroomCut {
             let previous = project.firstFrameCover
             let sameSelection = excerpt == nil || (excerpt?.assetID == base.courseSelection?.assetID && excerpt?.time == base.courseSelection?.time)
             let explicit = story?.title ?? specifiedHeading(in: request)
-            var plan: HeadlinePlan?
             let keepTitle = protectsTitle(request)
-            if explicit == nil && !keepTitle && (proposedTitle != nil || base.firstFrameCover == nil || !sameSelection || base.clips.isEmpty) && !blocks.isEmpty {
-                do {
-                    plan = try await HeadlinePlan.generate(HeadlinePlan.transcript(blocks),seed:proposedTitle ?? excerpt?.topic,editor:headlineEditor,progress:status)
-                } catch {
-                    try Task.checkCancellation()
-                    warnings.append("未取得核验通过的 90 分标题，未自动替换封面")
-                }
+            let original = (keepTitle || sameSelection) ? base.firstFrameCover?.title : nil
+            let empty = HeadlinePlan.key(original ?? "").isEmpty
+            var decision: HeadlinePlan.Decision?
+            if explicit == nil && !keepTitle && (proposedTitle != nil || empty || !sameSelection || base.clips.isEmpty) {
+                let words = HeadlinePlan.transcript(blocks)
+                decision = try await HeadlinePlan.resolve(words, proposal:proposedTitle ?? heading?.text.string ?? excerpt?.topic,
+                                                          previous:original, route:headlineRoute, progress:status)
+                if let notice = decision?.notice { warnings.append(notice) }
             }
             try Task.checkCancellation()
-            let selected = plan?.picks.first?.title
-            let candidates = [explicit, selected, (keepTitle || sameSelection) ? base.firstFrameCover?.title : nil]
-            let title = candidates.compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }.first { !$0.isEmpty } ?? ""
+            let title = (explicit ?? decision?.title ?? original ?? "").trimmingCharacters(in:.whitespacesAndNewlines)
             let reference = base.firstFrameCover?.titleStyle
             let style = reference?.fixedClassroomHeading == true ? reference! : CoverTitleStyle.classroomDefault
-            if !sameSelection || previous == nil || previous?.title != title || previous?.classroomPlate == nil || previous?.titleStyle != style {
-                if !title.isEmpty, let cover = await FirstFrameCover.classroom(for: clean, title: title, at: first.start + (story == nil ? 0 : min(1.5,first.duration/2)), model: model, style: style) {
-                    project.firstFrameCover = cover
+            if !title.isEmpty {
+                let needsCover = !sameSelection || previous == nil || previous?.title != title ||
+                    previous?.classroomPlate == nil || previous?.titleStyle != style
+                if needsCover {
+                    let time = first.start + (story == nil ? 0 : min(1.5,first.duration/2))
+                    var rendered = await FirstFrameCover.classroom(for:clean,title:title,at:time,model:model,style:style)
+                    try Task.checkCancellation()
+                    if sameSelection, rendered == nil || rendered?.usesLiveFirstFrame == true,
+                       let restored = base.firstFrameCover?.replacingClassroomTitle(title) { rendered = restored }
+                    if let rendered {
+                        if rendered.usesLiveFirstFrame == true { warnings.append("未取得封面静帧，标题已叠加在原视频上") }
+                        project.firstFrameCover = rendered
+                    } else {
+                        warnings.append("已取得标题《" + title + "》，封面取帧失败，请检查原视频后重试")
+                    }
+                }
+                if project.firstFrameCover?.title == title, project.firstFrameCover?.classroomPlate != nil {
                     if let heading { project.clips.removeAll { $0.id == heading.id } }
-                } else { warnings.append("课堂封面未生成") }
-            } else if let heading { project.clips.removeAll { $0.id == heading.id } }
-            if let plan { project.firstFrameCover?.headlinePlan = plan }
+                    if let plan = decision?.plan {
+                        project.firstFrameCover?.headlinePlan = plan
+                        project.firstFrameCover?.headlineReview = nil
+                    } else if decision?.provisional == true {
+                        project.firstFrameCover?.headlineReview = decision?.notice
+                    } else if explicit == nil, sameSelection, title == original {
+                        project.firstFrameCover?.headlineReview = base.firstFrameCover?.headlineReview
+                        project.firstFrameCover?.headlinePlan = base.firstFrameCover?.headlinePlan
+                    }
+                }
+            }
         }
         status("正在铺配乐和提示音")
         let library = PersonalLibrary.shared
