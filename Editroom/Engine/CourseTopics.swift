@@ -486,7 +486,7 @@ final class CourseTopics: ObservableObject {
         }
     }
 
-    enum Provider { case apple, qwen(URL), online(OnlineEditor, String, URL, String) }
+    enum Provider { case apple, qwen(URL), online(OnlineEditor, String, URL, String), headlineCLI(HeadlineCommand) }
     enum TopicError: LocalizedError {
         case noModel, badResponse
         var errorDescription: String? {
@@ -559,6 +559,8 @@ final class CourseTopics: ObservableObject {
             #else
             throw TopicError.noModel
             #endif
+        case .headlineCLI(let command):
+            answer = try await command.reply(instruction:instruction, prompt:prompt, schema:schema)
         case .qwen(let base):
             let body: [String: Any] = ["model": modelName, "system": instruction, "prompt": prompt, "stream": false, "think": false,
                                        "format": schema, "options": ["temperature": temperature, "num_predict": outputTokens, "num_ctx": headline ? (prompt.utf8.count > 5000 ? 32768 : 8192) : 4096], "keep_alive": "2m"]
@@ -567,9 +569,15 @@ final class CourseTopics: ObservableObject {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.httpBody = try JSONSerialization.data(withJSONObject: body, options: [.sortedKeys])
             let (data, http) = try await session.data(for: request)
-            guard (http as? HTTPURLResponse)?.statusCode == 200,
-                  let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let response = object["response"] as? String else { throw TopicError.badResponse }
+            guard (http as? HTTPURLResponse)?.statusCode == 200 else {
+                if headline { throw MCPToolError("本机千问请求失败，请检查模型服务。") }
+                throw TopicError.badResponse
+            }
+            guard let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+                  let response = object["response"] as? String else {
+                if headline { throw MCPToolError("本机千问返回格式不正确，请重试。") }
+                throw TopicError.badResponse
+            }
             answer = response
         case .online(let editor, let modelID, let endpoint, let key):
             do {
@@ -602,6 +610,14 @@ final class CourseTopics: ObservableObject {
                 }
                 request.httpBody = try JSONSerialization.data(withJSONObject: body, options: [.sortedKeys])
                 let (data, http) = try await session.data(for: request)
+                if headline, let code = (http as? HTTPURLResponse)?.statusCode, !(200..<300).contains(code) {
+                    switch code {
+                    case 401,403: throw MCPToolError("认证失败，请检查 API Key 和模型权限。")
+                    case 408,504: throw URLError(.timedOut)
+                    case 429: throw MCPToolError("请求过于频繁或额度不足，请稍后重试。")
+                    default: throw MCPToolError("模型服务返回 HTTP \(code)，请检查配置。")
+                    }
+                }
                 guard let status = (http as? HTTPURLResponse)?.statusCode, (200..<300).contains(status),
                       let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
                     throw TopicError.badResponse
@@ -626,7 +642,10 @@ final class CourseTopics: ObservableObject {
                 answer = text
             } catch {
                 if Task.isCancelled { throw error }
-                if headline { throw MCPToolError("所选在线助手未返回有效标题，请检查模型配置或切换本机剪辑") }
+                if headline {
+                    if error is URLError || error is MCPToolError || error is CancellationError { throw error }
+                    throw MCPToolError("模型返回格式不正确，请重试。")
+                }
                 let fallback: Provider = usesApple ? .apple : .qwen(try await runtime.endpoint())
                 return try await reply(instruction: instruction, prompt: prompt, schema: schema,
                                        with: fallback, temperature: temperature, outputTokens: outputTokens)
@@ -636,7 +655,10 @@ final class CourseTopics: ObservableObject {
             guard let start = answer.firstIndex(of:"["), let end = answer.lastIndex(of:"]"), start < end else { throw TopicError.badResponse }
             return Data(answer[start...end].utf8)
         }
-        guard let first = answer.firstIndex(of: "{"), let last = answer.lastIndex(of: "}"), first <= last else { throw TopicError.badResponse }
+        guard let first = answer.firstIndex(of: "{"), let last = answer.lastIndex(of: "}"), first <= last else {
+            if headline { throw MCPToolError("返回格式不正确，未找到标题 JSON。") }
+            throw TopicError.badResponse
+        }
         return Data(answer[first...last].utf8)
     }
 }
