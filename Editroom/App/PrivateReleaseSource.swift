@@ -85,6 +85,10 @@ class ReleaseRedirects: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
 }
 
 actor PrivateReleaseSource {
+    struct FeedInfo: Equatable, Sendable {
+        let build: Int
+        let version: String
+    }
     private struct Asset: Decodable { let id: Int; let name: String; let size: Int }
     private struct Release: Decodable { let assets: [Asset] }
     private let session: URLSession = {
@@ -98,23 +102,25 @@ actor PrivateReleaseSource {
     private var archives: [String: ReleaseArchive] = [:]
     private var downloads: [String: Task<Data, Error>] = [:]
 
-    private var prepared: (data: Data, time: ContinuousClock.Instant)?
+    private var prepared: (data: Data, info: FeedInfo?, time: ContinuousClock.Instant)?
 
-    func prepareCheck(token: String? = nil) async throws {
-        let data = try await feed(token: token)
+    @discardableResult
+    func prepareCheck(token: String? = nil) async throws -> FeedInfo? {
+        let (data, info) = try await feed(token: token)
         if let token { try UpdateAccess.save(token) }
-        prepared = (data, .now)
+        prepared = (data, info, .now)
+        return info
     }
 
     func feedForSparkle() async throws -> Data {
-        if let prepared, prepared.time.duration(to: .now) < .seconds(15) {
+        if let prepared, prepared.time.duration(to: .now) < .seconds(20) {
             self.prepared = nil
             return prepared.data
         }
-        return try await feed()
+        return try await feed().0
     }
 
-    private func feed(token: String? = nil) async throws -> Data {
+    private func feed(token: String? = nil) async throws -> (Data, FeedInfo?) {
         let release = try JSONDecoder().decode(Release.self, from: try await fetch("latest", token: token))
         guard let manifest = release.assets.first(where: { $0.name == "appcast.xml" }),
               manifest.size > 0, manifest.size <= 1024 * 1024 else { throw UpdateAccessError.invalidRelease }
@@ -130,7 +136,20 @@ actor PrivateReleaseSource {
               Int(enclosure.attribute(forName: "length")?.stringValue ?? "") == zip.size, zip.size > 0
         else { throw UpdateAccessError.invalidRelease }
         archives[name] = ReleaseArchive(id: zip.id, size: zip.size, signature: signature)
-        return xml
+        return (xml, Self.parseFeedInfo(from: document))
+    }
+
+    nonisolated static func parseFeedInfo(from document: XMLDocument) -> FeedInfo? {
+        guard let item = (try? document.nodes(forXPath: "/rss/channel/item"))?.first as? XMLElement else { return nil }
+        let sparkle = "http://www.andymatuschak.org/xml-namespaces/sparkle"
+        let buildText = item.elements(forLocalName: "version", uri: sparkle).first?.stringValue
+            ?? item.elements(forName: "sparkle:version").first?.stringValue
+        guard let buildText = buildText?.trimmingCharacters(in: .whitespacesAndNewlines),
+              let build = Int(buildText) else { return nil }
+        let short = (item.elements(forLocalName: "shortVersionString", uri: sparkle).first?.stringValue
+            ?? item.elements(forName: "sparkle:shortVersionString").first?.stringValue
+            ?? buildText).trimmingCharacters(in: .whitespacesAndNewlines)
+        return FeedInfo(build: build, version: short)
     }
 
     func archive(_ name: String) async throws -> Data {

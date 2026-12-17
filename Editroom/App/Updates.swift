@@ -76,13 +76,40 @@ final class PersonalUpdateFeed {
 
 }
 
-private final class PersonalFeedDelegate: NSObject, SPUUpdaterDelegate {
+private final class PersonalFeedDelegate: NSObject, SPUUpdaterDelegate, SPUStandardUserDriverDelegate {
     var url: URL?
+    var onUpdateFound: ((Int, String) -> Void)?
+    var onChoice: ((SPUUserUpdateChoice, Int) -> Void)?
+    var onCycleFinished: ((NSError?) -> Void)?
+
     func feedURLString(for updater: SPUUpdater) -> String? { url?.absoluteString }
     func updater(_ updater: SPUUpdater, willDownloadUpdate item: SUAppcastItem, with request: NSMutableURLRequest) {
         // The private feed responds after the remote download and signature check have finished.
         // Remote requests have their own shorter idle timeout and resume from the saved prefix.
         if request.url?.host == "127.0.0.1" { request.timeoutInterval = 60 * 60 }
+    }
+
+    var supportsGentleScheduledUpdateReminders: Bool { true }
+
+    func standardUserDriverShouldHandleShowingScheduledUpdate(_ update: SUAppcastItem, andInImmediateFocus immediateFocus: Bool) -> Bool {
+        true
+    }
+
+    func standardUserDriverWillHandleShowingUpdate(_ handleShowingUpdate: Bool, forUpdate update: SUAppcastItem, state: SPUUserUpdateState) {
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    func updater(_ updater: SPUUpdater, didFindValidUpdate item: SUAppcastItem) {
+        let build = Int(item.versionString) ?? 0
+        onUpdateFound?(build, item.displayVersionString)
+    }
+
+    func updater(_ updater: SPUUpdater, userDidMake choice: SPUUserUpdateChoice, forUpdate updateItem: SUAppcastItem, state: SPUUserUpdateState) {
+        onChoice?(choice, Int(updateItem.versionString) ?? 0)
+    }
+
+    func updater(_ updater: SPUUpdater, didFinishUpdateCycleFor updateCheck: SPUUpdateCheck, error: (any Error)?) {
+        onCycleFinished?(error as NSError?)
     }
 }
 
@@ -90,17 +117,68 @@ private final class PersonalFeedDelegate: NSObject, SPUUpdaterDelegate {
 final class Updates: ObservableObject {
     static let shared = Updates()
     @Published private(set) var canCheck = false
+    @Published private(set) var sessionInProgress = false
+    @Published private(set) var availableVersion: String?
     @Published private(set) var problem: String?
     private let feed = PersonalUpdateFeed()
     private let delegate = PersonalFeedDelegate()
-    private lazy var controller = SPUStandardUpdaterController(startingUpdater: false, updaterDelegate: delegate, userDriverDelegate: nil)
+    private lazy var controller = SPUStandardUpdaterController(startingUpdater: false, updaterDelegate: delegate, userDriverDelegate: delegate)
     private var started = false
     private var checkedAtLaunch = false
     private var lastAutoCheck = Date.distantPast
+    private var autoChecking = false
     private var activeWatch: NSObjectProtocol?
+    private var timerTask: Task<Void, Never>?
+    private var skippedBuild: Int?
+    private var snoozedBuild: Int?
+    private var snoozedUntil = Date.distantPast
+
+    private var currentBuild: Int {
+        Int(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "") ?? 0
+    }
+
+    static func shouldAutoPrompt(remoteBuild: Int, currentBuild: Int, skippedBuild: Int?, sparkSkipped: String?,
+                                 snoozedBuild: Int?, snoozedUntil: Date, now: Date) -> Bool {
+        guard remoteBuild > currentBuild else { return false }
+        if skippedBuild == remoteBuild || sparkSkipped == String(remoteBuild) { return false }
+        if snoozedBuild == remoteBuild && now < snoozedUntil { return false }
+        return true
+    }
+
     func start() {
         guard !started, !CommandLine.arguments.dropFirst().contains(where: { $0.hasPrefix("--") }) else { return }
         started = true
+        UserDefaults.standard.removeObject(forKey: "SUAutomaticallyUpdate")
+        delegate.onUpdateFound = { [weak self] build, display in
+            guard let self, build > self.currentBuild else { return }
+            self.availableVersion = display
+            self.problem = nil
+            NSApp.activate(ignoringOtherApps: true)
+        }
+        delegate.onChoice = { [weak self] choice, build in
+            guard let self, build > 0 else { return }
+            switch choice {
+            case .skip:
+                self.skippedBuild = build
+            case .dismiss:
+                self.snoozedBuild = build
+                self.snoozedUntil = Date().addingTimeInterval(4 * 3600)
+            case .install:
+                self.snoozedBuild = nil
+            @unknown default: break
+            }
+        }
+        delegate.onCycleFinished = { [weak self] error in
+            guard let self else { return }
+            guard let error else { return }
+            // Ignore Sparkle's normal "already up to date" (SUNoUpdateError = 1001) or user cancel (SUInstallationCanceledError = 4007).
+            if error.domain == SUSparkleErrorDomain && error.code == 1001 {
+                self.availableVersion = nil
+                return
+            }
+            if error.domain == SUSparkleErrorDomain && error.code == 4007 { return }
+            self.problem = error.localizedDescription
+        }
         feed.archiveProblem = { [weak self] message in
             Task { @MainActor in self?.problem = message }
         }
@@ -114,11 +192,14 @@ final class Updates: ObservableObject {
                     case .success(let url):
                         self.delegate.url = url
                         self.controller.startUpdater()
+                        self.controller.updater.automaticallyDownloadsUpdates = false
                         if self.controller.updater.updateCheckInterval > 300 {
                             self.controller.updater.updateCheckInterval = 300
                         }
                         self.controller.updater.publisher(for: \.canCheckForUpdates).receive(on: RunLoop.main).assign(to: &self.$canCheck)
+                        self.controller.updater.publisher(for: \.sessionInProgress).receive(on: RunLoop.main).assign(to: &self.$sessionInProgress)
                         self.scheduleLaunchCheck()
+                        self.schedulePeriodicChecks()
                     case .failure(let error): self.problem = error.localizedDescription
                     }
                 }
@@ -135,12 +216,48 @@ final class Updates: ObservableObject {
         }
     }
 
+    private func schedulePeriodicChecks() {
+        timerTask?.cancel()
+        timerTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(300))
+                guard !Task.isCancelled else { return }
+                self?.checkIfDue()
+            }
+        }
+    }
+
     private func checkIfDue(force: Bool = false) {
-        guard canCheck, controller.updater.automaticallyChecksForUpdates, !contacting else { return }
+        guard canCheck, controller.updater.automaticallyChecksForUpdates,
+              !contacting, !autoChecking, !controller.updater.sessionInProgress else { return }
         let now = Date()
         guard force || now.timeIntervalSince(lastAutoCheck) >= 300 else { return }
         lastAutoCheck = now
-        controller.updater.checkForUpdatesInBackground()
+        autoChecking = true
+        Task {
+            defer { self.autoChecking = false }
+            do {
+                guard let remote = try await feed.source.prepareCheck() else { return }
+                guard remote.build > currentBuild else {
+                    availableVersion = nil
+                    return
+                }
+                availableVersion = remote.version
+                problem = nil
+                let sparkSkipped = UserDefaults.standard.string(forKey: "SUSkippedVersion")
+                guard Self.shouldAutoPrompt(remoteBuild: remote.build, currentBuild: currentBuild,
+                                            skippedBuild: skippedBuild, sparkSkipped: sparkSkipped,
+                                            snoozedBuild: snoozedBuild, snoozedUntil: snoozedUntil, now: Date()) else { return }
+                guard !contacting, !controller.updater.sessionInProgress else { return }
+                NSApp.activate(ignoringOtherApps: true)
+                controller.updater.checkForUpdates()
+            } catch UpdateAccessError.authorization {
+                // Keep quiet in background checks unless user opens Update settings, avoiding unexpected modal prompts.
+                problem = UpdateAccessError.authorization.errorDescription
+            } catch {
+                problem = error.localizedDescription
+            }
+        }
     }
     var automatic: Bool {
         get { controller.updater.automaticallyChecksForUpdates }
@@ -150,6 +267,12 @@ final class Updates: ObservableObject {
 
     func check() {
         guard canCheck, !contacting else { return }
+        if controller.updater.sessionInProgress {
+            NSApp.activate(ignoringOtherApps: true)
+            controller.updater.checkForUpdates()
+            return
+        }
+        snoozedBuild = nil
         checkOnline()
     }
 
@@ -177,12 +300,20 @@ final class Updates: ObservableObject {
 
     private func checkOnline(token: String? = nil) {
         guard canCheck, !contacting else { return }
+        if controller.updater.sessionInProgress {
+            NSApp.activate(ignoringOtherApps: true)
+            controller.updater.checkForUpdates()
+            return
+        }
         contacting = true
         problem = nil
         Task {
             do {
-                try await feed.source.prepareCheck(token: token)
+                if let remote = try await feed.source.prepareCheck(token: token), remote.build > currentBuild {
+                    availableVersion = remote.version
+                }
                 contacting = false
+                NSApp.activate(ignoringOtherApps: true)
                 controller.updater.checkForUpdates()
             } catch {
                 contacting = false

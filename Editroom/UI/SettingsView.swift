@@ -892,13 +892,16 @@ private struct UpdateSettings: View {
             Card(title: "本机版本") {
                 Row(name: "软件版本", value: "\(EditorBrand.version) (\(build))")
                 Row(name: "基于", value: "Editroom 1.2.2 · MIT")
-                Toggle("自动检查更新", isOn: Binding(get: { updates.automatic }, set: { updates.automatic = $0 }))
+                Toggle("发现新版本时自动弹窗提醒", isOn: Binding(get: { updates.automatic }, set: { updates.automatic = $0 }))
+                if let available = updates.availableVersion {
+                    Text("发现新版本 \(available)，点击「立即升级…」可弹出更新窗口。").font(.caption).foregroundStyle(Theme.accent)
+                }
                 HStack {
-                    PillButton(title: updates.contacting ? "正在联网检查…" : "检查更新…", prominent: true) { updates.check() }.disabled(!updates.canCheck || updates.contacting)
+                    PillButton(title: updates.contacting ? "正在联网检查…" : (updates.sessionInProgress ? "显示更新窗口" : (updates.availableVersion != nil ? "立即升级…" : "检查更新…")), prominent: true) { updates.check() }.disabled(!updates.canCheck || updates.contacting)
                     PillButton(title: "配置更新访问", prominent: false) { updates.configureAccess() }.disabled(updates.contacting)
                     PillButton(title: "查看发布页", prominent: false) { NSWorkspace.shared.open(UpdateAccess.releasePage) }
                 }
-                if let message = updates.problem { Text(message) }
+                if let message = updates.problem { Text(message).font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true) }
             }
             Spacer()
         }

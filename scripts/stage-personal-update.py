@@ -92,6 +92,8 @@ with tempfile.TemporaryDirectory(dir=folder) as work:
     if version == "0.1.36":
         ET.SubElement(item, "description").text = "智能剪辑沿用课堂人物调色、固定封面和已保存的字幕字体，自动铺配乐与提示音。片头保留发音前的自然间隙，播放器会预读原声再起播。"
 
+    if version == "1.4.43":
+        ET.SubElement(item, "description").text = "彻底修复更新不自动弹窗的问题：禁用 Sparkle 静默后台等待退出模式（SUAllowsAutomaticUpdates=false），发现新版本后立即在前台主动弹出官方升级提示窗（启动 3 秒、切回前台及每 5 分钟自动检测，不再需要手动点击）；修复点击「检查更新…」撞上后台会话时的无反应 Bug，并在设置界面直观显示可升级版本及聚焦窗口状态。"
     if version == "1.4.42":
         ET.SubElement(item, "description").text = "大幅优化智能剪辑聪明度与标题表现力：松绑标题策划对口语连接词与网感表达的过度拦截（阈值调优至 80 分并扩充审稿容忍度），避免好标题被退回字幕原话硬切；恢复口播/课堂短片“黄金前 3 秒强钩子”剪辑策略并消除 Prompt 前后矛盾；修复 Codex 模型清单优先选择全量模型并过滤 ultra 高耗档，修复 DeepSeek 默认模型名称（deepseek-chat）与 Gemini CLI 未登录拦截及 auto 参数报错；移除审片对停顿空隙的后台静默删除，并加快软件自动更新检查至每 5 分钟及切回软件时触发。"
     if version == "1.4.41":

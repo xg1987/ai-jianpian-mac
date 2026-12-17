@@ -122,6 +122,26 @@ enum OnlineEditingSelfTest {
               MagicAgent.shared.models(for: .claude).allSatisfy({ !$0.blurb.contains("Best") && !$0.blurb.contains("Fast") }) else {
             throw OnlineEditError("Gemini 最新模型或中文标签校验失败")
         }
+
+        let xml = """
+        <?xml version="1.0" encoding="utf-8"?>
+        <rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0">
+        <channel><item><sparkle:version>92</sparkle:version><sparkle:shortVersionString>1.4.43</sparkle:shortVersionString></item></channel>
+        </rss>
+        """
+        let doc = try XMLDocument(data: Data(xml.utf8), options: [.nodeLoadExternalEntitiesNever])
+        guard let info = PrivateReleaseSource.parseFeedInfo(from: doc), info == .init(build: 92, version: "1.4.43") else {
+            throw OnlineEditError("appcast 版本解析失败")
+        }
+        let now = Date()
+        guard Updates.shouldAutoPrompt(remoteBuild: 92, currentBuild: 91, skippedBuild: nil, sparkSkipped: nil, snoozedBuild: nil, snoozedUntil: .distantPast, now: now),
+              !Updates.shouldAutoPrompt(remoteBuild: 91, currentBuild: 91, skippedBuild: nil, sparkSkipped: nil, snoozedBuild: nil, snoozedUntil: .distantPast, now: now),
+              !Updates.shouldAutoPrompt(remoteBuild: 92, currentBuild: 91, skippedBuild: 92, sparkSkipped: nil, snoozedBuild: nil, snoozedUntil: .distantPast, now: now),
+              !Updates.shouldAutoPrompt(remoteBuild: 92, currentBuild: 91, skippedBuild: nil, sparkSkipped: "92", snoozedBuild: nil, snoozedUntil: .distantPast, now: now),
+              !Updates.shouldAutoPrompt(remoteBuild: 92, currentBuild: 91, skippedBuild: nil, sparkSkipped: nil, snoozedBuild: 92, snoozedUntil: now.addingTimeInterval(600), now: now),
+              Updates.shouldAutoPrompt(remoteBuild: 93, currentBuild: 91, skippedBuild: 92, sparkSkipped: "92", snoozedBuild: 92, snoozedUntil: now.addingTimeInterval(600), now: now) else {
+            throw OnlineEditError("自动弹窗更新条件判断异常")
+        }
     }
 
     private static func wait(_ condition: () -> Bool) async throws {
