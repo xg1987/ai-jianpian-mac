@@ -118,7 +118,7 @@ final class MagicAgent: ObservableObject {
         switch kind {
         case .claude: return c.states[.claude] == .connected || c.states[.claudeCode] == .connected
         case .chatgpt: return c.states[.chatgpt] == .connected
-        case .gemini: return c.geminiCLI != nil && c.geminiMcpConnected
+        case .gemini: return c.geminiCLI != nil && c.geminiMcpConnected && c.geminiSignedIn
         default: return false
         }
     }
@@ -189,17 +189,27 @@ final class MagicAgent: ObservableObject {
               let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let entries = root["models"] as? [[String: Any]] else { return nil }
         var seen = Set<String>()
-        return entries.compactMap { entry in
+        let parsed: [ModelOption] = entries.compactMap { entry in
             guard entry["visibility"] as? String == "list",
                   let id = entry["slug"] as? String, !id.isEmpty, seen.insert(id).inserted else { return nil }
             let name = entry["display_name"] as? String ?? id
             let levels = entry["supported_reasoning_levels"] as? [[String: Any]] ?? []
             var unique = Set<String>()
+            // Exclude "ultra" multi-agent delegation so normal edits stay fast and affordable.
             let efforts = levels.compactMap { $0["effort"] as? String }
-                .filter { !$0.isEmpty && unique.insert($0).inserted }
-            let preferred = entry["default_reasoning_level"] as? String ?? ""
-            return ModelOption(id: id, name: name.isEmpty ? id : name, efforts: efforts,
-                               defaultEffort: efforts.contains(preferred) ? preferred : efforts.first ?? "")
+                .filter { !$0.isEmpty && $0 != "ultra" && unique.insert($0).inserted }
+            let rawPreferred = entry["default_reasoning_level"] as? String ?? ""
+            let preferred = ["high", "medium", rawPreferred].first { efforts.contains($0) }
+            let safeDefault = (rawPreferred != "ultra" && rawPreferred != "persistent" && efforts.contains(rawPreferred))
+                ? rawPreferred
+                : (preferred ?? efforts.first ?? "")
+            return ModelOption(id: id, name: name.isEmpty ? id : name, efforts: efforts, defaultEffort: safeDefault)
+        }
+        // Prefer full-capability models ahead of lightweight mini/nano variants by default.
+        return parsed.sorted { a, b in
+            let aLight = a.id.localizedCaseInsensitiveContains("mini") || a.id.localizedCaseInsensitiveContains("nano")
+            let bLight = b.id.localizedCaseInsensitiveContains("mini") || b.id.localizedCaseInsensitiveContains("nano")
+            return !aLight && bLight
         }
     }
 
@@ -294,7 +304,7 @@ final class MagicAgent: ObservableObject {
         if p.classroomBackground == true {
             lines.append("""
             For a completed spoken classroom short, optimize for short-video click-through rate (CTR) and retention while staying faithful to the speaker's actual topic.
-            Opening hook & pacing: unless the user asks for strict chronological order or exact timecodes, trim only obvious greetings ("大家好", "今天我们"), retakes, and genuinely long dead-air pauses (> 0.8s)—do NOT chop normal 0.3–0.7s breathing pauses into jarring 2-second jump cuts. In the first 3 seconds introduce a concrete subject or problem. Make the stakes clear within 10 seconds, without cutting a thought in half. Open on a complete question or premise. Do not lift a later conclusion by default. Keep a question with its answer, a reference with its named subject, and a contrast with its resolution. Omit classroom drawing instructions only when the remaining speech names what is being discussed. Retain a concrete example and close on the speaker's actual takeaway. Both lines of the cover must be answered by this cut. If the context is outside the allowed excerpt, report the missing evidence and narrow the title. Never invent a bridge or expand the interval.
+            Opening hook & pacing: unless the user asks for strict chronological order, exact timecodes, or untouched cut points, trim obvious greetings ("大家好", "今天我们"), retakes, and genuinely long dead-air pauses (> 0.8s)—do NOT chop normal 0.3–0.7s breathing pauses into jarring 2-second jump cuts. If the passage's punchiest golden quote, pain-point question, or counter-intuitive conclusion appears later in the excerpt, you may place that self-contained 2–5 second hook first as the "golden 3-second opening", then continue smoothly into the story or explanation without dangling pronouns. Make the stakes clear within 10 seconds without cutting a sentence in half. Keep a question with its answer, a reference with its named subject, and a contrast with its resolution. Omit classroom drawing instructions only when the remaining speech names what is being discussed. Retain a concrete example and close on the speaker's actual takeaway. Stay strictly within the allowed source interval—never invent a bridge or expand the interval.
             Cover headline (set_cover_title): write a high-CTR two-line Chinese headline (6 to 11 characters including punctuation per line, separated by a newline).
             STRICT RULES FOR COVER HEADLINE:
             - NEVER write flat diary/narrative summaries like "去黑龙江看极光 / 她其实想调五行", "自己身体不好 / 这段讲作息", or "老师分析命盘 / 讲了个故事".
@@ -352,7 +362,7 @@ final class MagicAgent: ObservableObject {
         about -20 dB unless someone is talking and it matters. Without music: keep the clips' sound and cut where \
         the action or sound makes a natural break. If most of the footage is vertical and the timeline is empty, \
         set_sequence to 1080 by 1920 first.
-        5. To make an edit shorter or keep people watching: start with a self-contained premise and preserve the reasoning through the last complete sentence, cut slow starts, filler words, and weak ends of shots, drop repeated shots, and close every gap (delete_clips with ripple, or move clips).
+        5. To make an edit shorter or keep people watching: open on the strongest self-contained hook or golden quote in the first 3 seconds while preserving complete sentences and conclusions, cut slow starts, filler words, and weak ends of shots, drop repeated shots, and close every gap (delete_clips with ripple, or move clips).
         6. Speed: set_speed speeds a clip up (4 to 20 times for a timelapse) or slows it down. Turn a sped-up \
         clip's own sound right down (set_audio gain_db -60) unless they asked to keep it. set_speed_ramp eases \
         the speed within a clip: a slow-motion moment on the best part of an action (look at the frames to find \
@@ -761,7 +771,7 @@ final class MagicAgent: ObservableObject {
                 try? data.write(to: geminiDir.appendingPathComponent("settings.json"), options: .atomic)
             }
             p.arguments = ["-p", brief, "--output-format", "stream-json", "--yolo", "--allowed-mcp-server-names", "editroom"]
-            if !command.model.isEmpty { p.arguments! += ["-m", command.model] }
+            if !command.model.isEmpty, command.model != "auto" { p.arguments! += ["-m", command.model] }
         default: return
         }
         p.environment = Self.environment

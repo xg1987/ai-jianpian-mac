@@ -128,14 +128,14 @@ cat <<'SWIFT'
         }
         let proposal = HeadlinePlan.contrast(source)[0]
         let api = agent.headlineRoute(for:.chatgpt)
-        for (mode,reason) in [("timeout","超时"),("malformed","格式"),("invalid-rating","格式"),("89","89"),("untrue","真实性"),("90","")] {
+        for (mode,reason) in [("timeout","超时"),("malformed","格式"),("invalid-rating","格式"),("79","79"),("untrue","真实性"),("80","")] {
             CourseTopics.testMode = mode
             CourseTopics.calls = []
             let decision = try await HeadlinePlan.resolve(source,proposal:proposal,previous:nil,route:api) { _ in }
             precondition(!decision.title.isEmpty && CourseTopics.calls.allSatisfy { $0 == "test-openai" })
-            if mode == "90" {
+            if mode == "80" {
                 precondition(!decision.provisional && decision.title == proposal && decision.notice == nil)
-                precondition(decision.plan?.picks.first?.total == 90 && CourseTopics.calls.count == 1)
+                precondition(decision.plan?.picks.first?.total == 80 && CourseTopics.calls.count == 1)
             } else {
                 precondition(decision.provisional && decision.plan == nil && decision.notice?.contains(reason) == true, "\(mode) \(String(describing:decision.notice))")
                 precondition(source.contains(decision.title.replacingOccurrences(of:"\n",with:"")))

@@ -100,6 +100,23 @@ enum OnlineEditingSelfTest {
         let savedConn = MagicAgent.shared.geminiConnection
         MagicAgent.shared.geminiConnection = .cli
         defer { MagicAgent.shared.geminiConnection = savedConn }
+        let savedMcpEnabled = MCPServer.shared.enabled
+        MCPServer.shared.enabled = true
+        defer { MCPServer.shared.enabled = savedMcpEnabled }
+
+        try Data(#"{"mcpServers":{"ai_jianpian_mac":{"command":"/bin/sh","args":["/tmp/x"]}}}"#.utf8)
+            .write(to: tempHome.appendingPathComponent(".gemini/settings.json"))
+        if AgentConnect.shared.geminiCLI != nil {
+            try Data(#"{"active":null,"old":["user@gmail.com"]}"#.utf8).write(to: accounts)
+            guard !MagicAgent.shared.connected(.gemini) else {
+                throw OnlineEditError("active:null 时 connected(.gemini) 仍误判为 true")
+            }
+            try Data(#"{"active":"user@company.com","old":[]}"#.utf8).write(to: accounts)
+            guard MagicAgent.shared.connected(.gemini) else {
+                throw OnlineEditError("active 有效且已配置 MCP 时 connected(.gemini) 为 false")
+            }
+        }
+
         let geminiModels = MagicAgent.shared.models(for: .gemini)
         guard geminiModels.first?.id == "gemini-3.5-flash",
               MagicAgent.shared.models(for: .claude).allSatisfy({ !$0.blurb.contains("Best") && !$0.blurb.contains("Fast") }) else {

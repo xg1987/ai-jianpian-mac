@@ -10,10 +10,10 @@ trap 'rm -rf "$testfile"' EXIT
 }
 let words = "大家都觉得这个餐饮属火，不对属水。因为火运嘛。"
 let title = HeadlinePlan.contrast(words).first!
-for total in [80,83,89,90,91,100] {
+for total in [75,78,79,80,85,100] {
     let pick = HeadlinePlan.Pick(title:title,quote:words,reason:"反差",scores:[total-75,20,15,15,15,10])
     let allowed = HeadlinePlan.valid(pick,source:words)
-    precondition(allowed == (total >= 90))
+    precondition(allowed == (total >= 80))
     print(total, allowed)
 }
 let mismatch = HeadlinePlan.Pick(title:"卖农资为何属水不属木？\n流通买卖与制造本不同",quote:"老师，我是做医疗器械的，那我不应该属金吗？",reason:"反差",scores:HeadlinePlan.limits)
@@ -28,7 +28,7 @@ var entries = zip(HeadlinePlan.angles,choices).enumerated().map { i, pair in
     HeadlinePlan.Pick(title:pair.1+"\n老师为何说属水？",quote:words,reason:"依据",scores:[15+i,20,15,15,15,10],angle:pair.0)
 }
 entries.append(.init(title:"餐饮五行有何误区？\n老师为何说属水？",quote:words,reason:"反差",scores:HeadlinePlan.limits,angle:HeadlinePlan.angles[0]))
-for title in ["餐饮老板困惑吗？\n老师为何说属水？", "你也以为餐饮属水？\n为什么老师说属火？", "餐饮老板的烦恼\n从小没人喜欢他", "餐饮属火还是水？\n餐饮老板已离婚"] {
+for title in ["餐饮老板彻夜失眠\n老师为何说属水？", "你也以为餐饮属水？\n为什么老师说属火？", "餐饮老板的烦恼\n从小没人喜欢他", "餐饮属火还是水？\n餐饮老板已离婚"] {
     let fake = HeadlinePlan.Pick(title:title,quote:words,reason:"反差",scores:HeadlinePlan.limits,angle:HeadlinePlan.angles[0])
     precondition(HeadlinePlan.winners([fake],source:words).isEmpty,title)
 }
@@ -44,7 +44,13 @@ precondition(!HeadlinePlan.valid(bad,source:quote+mismatchQuote))
 let exact = HeadlinePlan.Pick(title:HeadlinePlan.contrast(quote).first!,quote:quote,reason:"反差",scores:HeadlinePlan.limits,angle:HeadlinePlan.angles[0])
 let tied = HeadlinePlan.Pick(title:"餐饮五行怎么看？\n餐饮老板如何判断",quote:quote,reason:"疑问",scores:HeadlinePlan.limits,angle:HeadlinePlan.angles[1])
 precondition(HeadlinePlan.winners([tied,exact],source:quote).first == exact)
-print("5 categories, top score, direct contrast, legacy decode passed")
+let viralSource = "看个极光干嘛我也是身弱的那明年是燥火年我要去趟东北通过地脉导引之气平衡东北冬天水的资源非常丰富"
+let viralPick = HeadlinePlan.Pick(title:"身弱怕明年火太旺？\n去极寒之地补水绝了",quote:viralSource,reason:"痛点对比",scores:[22,18,13,13,15,9],angle:HeadlinePlan.angles[0])
+precondition(HeadlinePlan.valid(viralPick,source:viralSource))
+let hookSource = "为什么很多人总觉得特别累没有精神，其实关键不在你缺什么，先别乱补，精力全耗在这几件小事里。"
+let hookPick = HeadlinePlan.Pick(title:"总觉得累没精神？\n先别补！可能耗在这",quote:hookSource,reason:"悬念痛点",scores:[22,18,13,12,15,9],angle:HeadlinePlan.angles[2])
+precondition(HeadlinePlan.valid(hookPick,source:hookSource))
+print("5 categories, top score, direct contrast, viral headlines, legacy decode passed")
 SWIFT
 } > "$testfile/main.swift"
 swift "$testfile/main.swift"

@@ -86,7 +86,7 @@ struct HeadlineCommand: Equatable {
                     "--approval-mode", "plan", "--allowed-mcp-server-names", "none", "-e", "none"]
         default: throw MCPToolError("未识别的标题助手。")
         }
-        if !model.isEmpty { args += ["--model", model] }
+        if !model.isEmpty, model != "auto" { args += ["--model", model] }
         if kind == .chatgpt { args.append("-") }
         return args
     }
@@ -101,11 +101,12 @@ struct HeadlineCommand: Equatable {
         let dir = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory:true)
         try fm.createDirectory(at:dir, withIntermediateDirectories:false, attributes:[.posixPermissions:0o700])
         defer { try? fm.removeItem(at:dir) }
-        let input = dir.appendingPathComponent("stdin"), output = dir.appendingPathComponent("stdout")
+        let input = dir.appendingPathComponent("stdin"), output = dir.appendingPathComponent("stdout"), errFile = dir.appendingPathComponent("stderr")
         try Data(request.utf8).write(to:input)
         try Data().write(to:output)
-        let reader = try FileHandle(forReadingFrom:input), writer = try FileHandle(forWritingTo:output)
-        defer { try? reader.close(); try? writer.close() }
+        try Data().write(to:errFile)
+        let reader = try FileHandle(forReadingFrom:input), writer = try FileHandle(forWritingTo:output), errWriter = try FileHandle(forWritingTo:errFile)
+        defer { try? reader.close(); try? writer.close(); try? errWriter.close() }
         // Unlink the input before the child starts. Only stdin needs access.
         try fm.removeItem(at:input)
         let child = Process()
@@ -115,7 +116,7 @@ struct HeadlineCommand: Equatable {
         child.currentDirectoryURL = dir
         child.standardInput = reader
         child.standardOutput = writer
-        child.standardError = FileHandle.nullDevice
+        child.standardError = errWriter
         try Task.checkCancellation()
         try child.run()
         let deadline = ContinuousClock.now.advanced(by:timeout)
@@ -130,7 +131,9 @@ struct HeadlineCommand: Equatable {
         }
         try Task.checkCancellation()
         guard child.terminationStatus == 0 else {
-            throw MCPToolError("\(kind.name) 标题调用失败（退出码 \(child.terminationStatus)），请检查登录和额度。")
+            let errText = ((try? String(contentsOf: errFile, encoding: .utf8)) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let detail = errText.isEmpty ? "请检查登录和额度。" : String(errText.suffix(180))
+            throw MCPToolError("\(kind.name) 标题调用失败（退出码 \(child.terminationStatus)）：\(detail)")
         }
         let answer = try String(contentsOf:output, encoding:.utf8)
         guard answer.contains("{"), answer.contains("}") else { throw MCPToolError("\(kind.name) 未返回标题 JSON，请重试。") }

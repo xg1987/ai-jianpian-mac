@@ -75,7 +75,7 @@ final class CutReview: ObservableObject {
             await frames(p, model)
             guard !Task.isCancelled else { return }
             guard p == model.project else { return }
-            if automatic, round < 3, applyVerifiedFixes(p, lines: lines, model: model, round: round) { return }
+            if automatic, round < 2, applyVerifiedFixes(p, lines: lines, model: model, round: round) { return }
             // Review the final revision once, after any verified technical fixes.
             await semantics(lines)
             guard !Task.isCancelled, p == model.project else { return }
@@ -116,25 +116,7 @@ final class CutReview: ObservableObject {
                 edits.append("缩短重叠字幕的显示尾部，保留原声")
             }
         }
-        // Close only a short interval where every track is empty and no subtitle crosses the gap.
-        // Keep covers, manual captions, saved caption tracks and range markers intact.
-        if !lines.isEmpty, revised.firstFrameCover?.sourceTime == nil,
-           revised.captions?.manual?.isEmpty != false, revised.savedCaptionTracks?.isEmpty != false,
-           revised.inPoint == nil, revised.outPoint == nil, revised.markerList.isEmpty,
-           !revised.clips.contains(where: { revised.isLocked($0.trackID) }) {
-            let clips = revised.clips.sorted { $0.start < $1.start }
-            var end = 0.0
-            for clip in clips {
-                let gap = clip.start - end
-                if gap >= 0.25, gap <= 1.0,
-                   !lines.contains(where: { $0.start < clip.start && $0.end > end }) {
-                    revised.rippleRemove(from: end, to: clip.start, tracks: Set(clips.map(\.trackID)))
-                    edits.append(String(format: "移除 %.2f 秒空时间线", gap))
-                    break
-                }
-                end = max(end, clip.end)
-            }
-        }
+        // Do not silently ripple-delete pacing pauses from AI cuts; gaps are reported in notes instead.
         guard revised != project else { return false }
         model.mutate { $0 = revised }
         start(model, automatic: round < 3, round: min(3, round + 1), initial: original, changes: edits)

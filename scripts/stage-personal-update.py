@@ -92,6 +92,8 @@ with tempfile.TemporaryDirectory(dir=folder) as work:
     if version == "0.1.36":
         ET.SubElement(item, "description").text = "智能剪辑沿用课堂人物调色、固定封面和已保存的字幕字体，自动铺配乐与提示音。片头保留发音前的自然间隙，播放器会预读原声再起播。"
 
+    if version == "1.4.42":
+        ET.SubElement(item, "description").text = "大幅优化智能剪辑聪明度与标题表现力：松绑标题策划对口语连接词与网感表达的过度拦截（阈值调优至 80 分并扩充审稿容忍度），避免好标题被退回字幕原话硬切；恢复口播/课堂短片“黄金前 3 秒强钩子”剪辑策略并消除 Prompt 前后矛盾；修复 Codex 模型清单优先选择全量模型并过滤 ultra 高耗档，修复 DeepSeek 默认模型名称（deepseek-chat）与 Gemini CLI 未登录拦截及 auto 参数报错；移除审片对停顿空隙的后台静默删除，并加快软件自动更新检查至每 5 分钟及切回软件时触发。"
     if version == "1.4.41":
         ET.SubElement(item, "description").text = "修复课堂剪辑标题缺失。标题创作与评分沿用剪辑时选择的模型，未配置模型时使用本机千问。标题未通过核验时优先保留原标题，否则从字幕提取原话并标为待确认。封面取帧失败时仍可显示标题。支持在「智能剪辑 → 标题策划」中单独补标题，导出前提醒核对。"
     if version == "1.4.40":

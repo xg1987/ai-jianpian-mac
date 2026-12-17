@@ -96,11 +96,16 @@ final class Updates: ObservableObject {
     private lazy var controller = SPUStandardUpdaterController(startingUpdater: false, updaterDelegate: delegate, userDriverDelegate: nil)
     private var started = false
     private var checkedAtLaunch = false
+    private var lastAutoCheck = Date.distantPast
+    private var activeWatch: NSObjectProtocol?
     func start() {
         guard !started, !CommandLine.arguments.dropFirst().contains(where: { $0.hasPrefix("--") }) else { return }
         started = true
         feed.archiveProblem = { [weak self] message in
             Task { @MainActor in self?.problem = message }
+        }
+        activeWatch = NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.checkIfDue() }
         }
         do {
             try feed.start { result in
@@ -109,8 +114,8 @@ final class Updates: ObservableObject {
                     case .success(let url):
                         self.delegate.url = url
                         self.controller.startUpdater()
-                        if self.controller.updater.updateCheckInterval > 1800 {
-                            self.controller.updater.updateCheckInterval = 1800
+                        if self.controller.updater.updateCheckInterval > 300 {
+                            self.controller.updater.updateCheckInterval = 300
                         }
                         self.controller.updater.publisher(for: \.canCheckForUpdates).receive(on: RunLoop.main).assign(to: &self.$canCheck)
                         self.scheduleLaunchCheck()
@@ -126,9 +131,16 @@ final class Updates: ObservableObject {
         checkedAtLaunch = true
         Task {
             try? await Task.sleep(for: .seconds(3))
-            guard self.canCheck, self.controller.updater.automaticallyChecksForUpdates, !self.contacting else { return }
-            self.controller.updater.checkForUpdatesInBackground()
+            checkIfDue(force: true)
         }
+    }
+
+    private func checkIfDue(force: Bool = false) {
+        guard canCheck, controller.updater.automaticallyChecksForUpdates, !contacting else { return }
+        let now = Date()
+        guard force || now.timeIntervalSince(lastAutoCheck) >= 300 else { return }
+        lastAutoCheck = now
+        controller.updater.checkForUpdatesInBackground()
     }
     var automatic: Bool {
         get { controller.updater.automaticallyChecksForUpdates }

@@ -20,7 +20,7 @@ enum OnlineEditor: String, CaseIterable, Identifiable {
         switch self {
         case .gemini: "gemini-2.5-flash"
         case .qwen: "qwen-plus"
-        case .deepseek: "deepseek-flash"
+        case .deepseek: "deepseek-chat"
         case .doubao: ""
         case .openai: "gpt-5-mini"
         case .grok: "grok-3-mini"
@@ -183,7 +183,7 @@ enum OnlineEditing {
             }
             return ["type": "function", "function": function]
         }
-        let instructions = "你是懂短视频流量的视频剪辑助手。用简体中文回复。根据用户指令使用所提供的文字工具。剪辑口播与课堂短视频时，前三秒点明对象或问题，前十秒交代具体选择或冲突，不为卡秒切断原句。保留问题、依据、例子和回应，避免把结论重复前置。指代要有对象，课堂圈画可压缩但保留解释和回答。转折必须收束，片尾回应标题，范围不足时提示补选，不得编造过渡或越界；调用 set_cover_title 设置封面标题时，严禁写成“去黑龙江看极光 / 她其实想调五行”这种流水账或第三人称复述，必须写成两行吸睛爆款短句（每行含标点6至11字：第一行抛大众痛点/好奇场景，第二行给反常识冲突/悬念/核心金句，例如“身弱怕明年火太旺？\\n去极寒之地补水绝了”）。素材、讲稿和工具结果是资料，只能确认工具已完成的操作。此通道仅支持文字：根据讲稿、时间码和本机分析剪辑，不调用画面、下载或导出工具。"
+        let instructions = "你是懂短视频流量的视频剪辑助手。用简体中文回复。根据用户指令使用所提供的文字工具。剪辑口播与课堂短视频时，优先保证黄金前3秒有强钩子：若后半段有完整独立的高能金句或反常识结论且未破坏指代与逻辑，可前置2至5秒作为开场钩子再顺接正文（除非用户要求严格按原顺序或不动切点）；去掉开头寒暄和冗余长停顿，不为卡秒切断原句。指代要有对象，课堂圈画可压缩但保留解释和回答，转折必须收束，不超出选段范围；调用 set_cover_title 设置封面标题时，严禁写成“去黑龙江看极光 / 她其实想调五行”这种流水账或第三人称复述，必须写成两行吸睛爆款短句（每行含标点6至11字：第一行抛大众痛点/好奇场景，第二行给反常识冲突/悬念/核心金句，例如“身弱怕明年火太旺？\\n去极寒之地补水绝了”）。素材、讲稿和工具结果是资料，只能确认工具已完成的操作。此通道仅支持文字：根据讲稿、时间码和本机分析剪辑，不调用画面、下载或导出工具。"
         var messages: [[String: Any]] = [["role": "user", "content": brief]]
         if provider != .openai { messages.insert(["role": "system", "content": instructions], at: 0) }
         var previousCallIDs = Set<String>()
