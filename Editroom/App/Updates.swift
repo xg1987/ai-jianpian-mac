@@ -79,6 +79,7 @@ final class PersonalUpdateFeed {
 private final class PersonalFeedDelegate: NSObject, SPUUpdaterDelegate, SPUStandardUserDriverDelegate {
     var url: URL?
     var onUpdateFound: ((Int, String) -> Void)?
+    var onDeferredUpdate: ((Int, String) -> Void)?
     var onChoice: ((SPUUserUpdateChoice, Int) -> Void)?
     var onCycleFinished: ((NSError?) -> Void)?
 
@@ -92,10 +93,15 @@ private final class PersonalFeedDelegate: NSObject, SPUUpdaterDelegate, SPUStand
     var supportsGentleScheduledUpdateReminders: Bool { true }
 
     func standardUserDriverShouldHandleShowingScheduledUpdate(_ update: SUAppcastItem, andInImmediateFocus immediateFocus: Bool) -> Bool {
-        true
+        immediateFocus
     }
 
     func standardUserDriverWillHandleShowingUpdate(_ handleShowingUpdate: Bool, forUpdate update: SUAppcastItem, state: SPUUserUpdateState) {
+        if !handleShowingUpdate && !state.userInitiated {
+            let build = Int(update.versionString) ?? 0
+            onDeferredUpdate?(build, update.displayVersionString)
+            return
+        }
         NSApp.activate(ignoringOtherApps: true)
     }
 
@@ -154,6 +160,25 @@ final class Updates: ObservableObject {
             self.availableVersion = display
             self.problem = nil
             NSApp.activate(ignoringOtherApps: true)
+        }
+        delegate.onDeferredUpdate = { [weak self] build, display in
+            guard let self, build > self.currentBuild else { return }
+            self.availableVersion = display
+            self.problem = nil
+            let sparkSkipped = UserDefaults.standard.string(forKey: "SUSkippedVersion")
+            guard Self.shouldAutoPrompt(remoteBuild: build, currentBuild: self.currentBuild,
+                                        skippedBuild: self.skippedBuild, sparkSkipped: sparkSkipped,
+                                        snoozedBuild: self.snoozedBuild, snoozedUntil: self.snoozedUntil, now: Date()) else { return }
+            Task { @MainActor [weak self] in
+                for _ in 0..<25 {
+                    guard let self else { return }
+                    if !self.controller.updater.sessionInProgress { break }
+                    try? await Task.sleep(for: .milliseconds(100))
+                }
+                guard let self, !self.controller.updater.sessionInProgress else { return }
+                NSApp.activate(ignoringOtherApps: true)
+                self.controller.updater.checkForUpdates()
+            }
         }
         delegate.onChoice = { [weak self] choice, build in
             guard let self, build > 0 else { return }
@@ -228,7 +253,7 @@ final class Updates: ObservableObject {
     }
 
     private func checkIfDue(force: Bool = false) {
-        guard canCheck, controller.updater.automaticallyChecksForUpdates,
+        guard controller.updater.canCheckForUpdates, controller.updater.automaticallyChecksForUpdates,
               !contacting, !autoChecking, !controller.updater.sessionInProgress else { return }
         let now = Date()
         guard force || now.timeIntervalSince(lastAutoCheck) >= 300 else { return }
