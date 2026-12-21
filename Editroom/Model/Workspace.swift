@@ -24,7 +24,7 @@ final class Workspace: ObservableObject {
         var slots = persists ? (UserDefaults.standard.stringArray(forKey: Self.tabsKey) ?? [""]) : [""]
         if slots.isEmpty { slots = [""] }
         let front = slots.firstIndex(of: UserDefaults.standard.string(forKey: Self.activeKey) ?? "") ?? 0
-        let models = slots.enumerated().map { EditorModel(slot: $0.element, background: $0.offset != front) }
+        let models = slots.enumerated().map { EditorModel(slot: $0.element, background: $0.offset != front, atLaunch: true) }
         tabs = models
         active = models[front]
         watchActive()
@@ -47,7 +47,7 @@ final class Workspace: ObservableObject {
 
     func select(_ model: EditorModel) {
         guard model !== active, tabs.contains(where: { $0 === model }), !locked else { return }
-        if NSApp.keyWindow?.firstResponder is NSText { NSApp.keyWindow?.makeFirstResponder(nil) }
+        if NSApp?.keyWindow?.firstResponder is NSText { NSApp?.keyWindow?.makeFirstResponder(nil) }
         active.suspend()
         active = model
         model.resume()
@@ -119,16 +119,49 @@ final class Workspace: ObservableObject {
 
     /// Opens a saved project, reusing its tab if it is already open.
     func open(_ url: URL) {
-        if let open = tabs.first(where: { tab in
-            guard let path = tab.openPath else { return false }
-            return ExportSafety.sameFile(url, URL(fileURLWithPath:path))
-        }) { select(open); return }
+        if let open = tab(holding: url) { select(open); return }
         guard !locked else { return }
         do {
             let loaded = try PortableProject.read(url)
-            if !active.isBlank { newTab() }
-            active.open(loaded, from: url)
+            try emptyTab().open(loaded, from: url)
         } catch { active.importError = ProjectFileIssue.opening(url, error: error) }
+    }
+
+    // MARK: For AI apps
+
+    /// Why the tab in front can't be changed right now, if it can't: work playing in it, or a dialog waiting for the person.
+    private var busy: String? {
+        if locked || MagicState.shared.busy { return "Editroom is in the middle of an edit. Try again once it's done." }
+        if NSApp?.modalWindow != nil || active.showExport { return "A dialog is open in Editroom. Ask the person to close it, then try again." }
+        return nil
+    }
+
+    /// Waits for what was open last time to be reopened, then checks that another project can come to the front.
+    func readyToSwitch() async throws {
+        let original = active
+        for _ in 0..<150 {
+            if !active.needsRestore { break }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        guard active === original else { throw MCPToolError("The active project changed. Check get_project first.") }
+        if active.needsRestore { throw MCPToolError("Editroom is still starting. Try again in a moment.") }
+        try checkReady()
+    }
+
+    func checkReady() throws {
+        if let busy { throw MCPToolError(busy) }
+    }
+
+    /// An empty tab in front: the one there if nothing's in it, else a new one. What was in front stays open in its tab.
+    func emptyTab() throws -> EditorModel {
+        if !active.isBlank || active.isDirty || active.loadingProject { newTab() }
+        guard active.isBlank, !active.isDirty, !active.loadingProject else { throw MCPToolError(busy ?? "Couldn't open a new tab.") }
+        return active
+    }
+
+    /// The tab a project file is open in, however its path is written.
+    func tab(holding url: URL) -> EditorModel? {
+        tabs.first { tab in tab.openPath.map { ExportSafety.sameFile(URL(fileURLWithPath: $0), url) } == true }
     }
 
     /// Files opened from Finder or dropped on the Dock icon. Projects open in tabs; media goes into the tab in
@@ -177,7 +210,7 @@ final class Workspace: ObservableObject {
 
     /// ⌘W: closes the window in front (Settings, About), or with the editor in front, its tab.
     func closeActive() {
-        if let window = NSApp.keyWindow, window.identifier?.rawValue.hasPrefix("main") != true {
+        if let window = NSApp?.keyWindow, window.identifier?.rawValue.hasPrefix("main") != true {
             // A sheet on the editor (Export) isn't closed this way; anything else in front is.
             if window.sheetParent == nil, window.styleMask.contains(.closable) { window.performClose(nil) }
             return

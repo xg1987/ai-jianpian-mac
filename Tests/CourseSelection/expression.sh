@@ -16,6 +16,9 @@ for name in ("tone","silent","burst"):
             hz = 150 + 10*(second % 8)
             f.writeframes(b''.join(struct.pack("<h",int(level*math.sin(2*math.pi*hz*t/8000))) for t in range(8000)))
 PY
+for rate in 44100 48000; do
+    ffmpeg -loglevel error -i "$d/tone.wav" -ar "$rate" -ac 2 "$d/tone$rate.wav"
+done
 cat > "$d/Test.swift" <<'SWIFT'
 import Foundation
 enum CourseVisualSample {
@@ -23,10 +26,10 @@ enum CourseVisualSample {
 }
 @main struct Check {
     static func main() async {
-        for name in ["tone","silent","burst"] {
+        for name in ["tone","tone44100","tone48000","silent","burst"] {
             let file = URL(fileURLWithPath:CommandLine.arguments[1]).appendingPathComponent(name+".wav")
             let result = await CourseExpression.analyze(file,time:0...31,text:"为什么",pauses:0)
-            if name == "tone" {
+            if name.hasPrefix("tone") {
                 precondition(result.volume != nil && result.pitch != nil && result.detail.contains("4/4"), result.detail)
             } else {
                 precondition(result.volume == nil && result.pitch == nil && result.bonus == 0, result.detail)

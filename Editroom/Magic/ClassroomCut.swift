@@ -6,6 +6,36 @@ import AVFoundation
 enum ClassroomCut {
     private static var excerptTask: Task<Void, Never>?
 
+    // Session rotation includes accepted drafts. Durable preferences still require a successful export.
+    private static var sessionBeds = [String]()
+    private static var lastAccent: String?
+    static func lastEffect(in project: Project, excluding existing: Set<UUID> = []) -> String? {
+        let effects = PersonalLibrary.shared.recordings.filter { $0.group == "特效音" }
+        for clip in project.clips.sorted(by:{ $0.start > $1.start }) where clip.kind == .audio && !existing.contains(clip.id) {
+            guard let track = project.track(clip.trackID), project.isAudible(track),
+                  let asset = project.asset(clip.assetID), asset.kind == .audio else { continue }
+            if let effect = effects.first(where:{ $0.name == asset.name }) { return effect.id }
+        }
+        return nil
+    }
+
+    static func noteAppliedAudio(_ project:Project, replacing old:Project) {
+        let library = PersonalLibrary.shared.recordings
+        let existing = Set(old.clips.map(\.id))
+        let names = project.clips.filter { $0.kind == .audio && !existing.contains($0.id) }.sorted { $0.start < $1.start }
+            .compactMap { project.asset($0.assetID)?.name }
+        if let name = names.first(where:{ name in library.contains { $0.isNarrationMusic && $0.name == name } }),
+           name != sessionBeds.last {
+            sessionBeds = Array((sessionBeds + [name]).suffix(5))
+        }
+        lastAccent = lastEffect(in:project, excluding:existing) ?? lastAccent
+    }
+
+    static func clearRotation() {
+        sessionBeds.removeAll()
+        lastAccent = nil
+    }
+
     static func stopExcerpt() {
         guard let task = excerptTask else { return }
         task.cancel()
@@ -216,8 +246,9 @@ enum ClassroomCut {
             project.firstFrameCover = base.firstFrameCover
         }
         var warnings = [String]()
+        let commands = commandWords(request)
         func omitted(_ names: [String]) -> Bool {
-            names.contains { name in ["不要", "不用", "不加", "不需要", "去掉", "关闭", "取消", "不添加", "无"].contains { request.contains($0 + name) } }
+            ClassroomSound.omitted(names, in:commands)
         }
         // A creative cut inherits the classroom mix. Leave the operator's existing edits alone.
         let customMix = ["音量", "分贝", "淡入", "淡出"].contains(where: request.contains)
@@ -392,7 +423,7 @@ enum ClassroomCut {
         let library = PersonalLibrary.shared
         let beds = library.recordings.filter(\.isNarrationMusic)
         let effects = library.recordings.filter { $0.group == "特效音" }
-        let originalOnly = request.contains("只要原声") || request.contains("只保留原声")
+        let originalOnly = ["只要原声","只保留原声","仅保留原声","只用原声","仅用原声","纯原声"].contains(where: commands.contains)
         func containsRecording(_ choices: [PersonalLibrary.Recording]) -> Bool {
             project.clips.contains { c in
                 guard c.kind == .audio, let asset = project.asset(c.assetID), asset.kind == .audio else { return false }
@@ -400,21 +431,45 @@ enum ClassroomCut {
                 return choices.contains { asset.name == $0.name || filename == $0.name || filename == $0.id }
             }
         }
-        if !originalOnly, !omitted(["配乐","背景音乐","背景音","音乐"]), !containsRecording(beds) {
-            let preferredBed = ClassroomDefaults.current?.bed
-            let chosen = beds.first { request.contains($0.displayName) } ?? beds.first { $0.name == preferredBed } ?? beds.first { $0.displayName == "良宵引" } ?? beds.first
-            // Honor a bed already placed by the editor, including a recording from outside the personal library.
+        let text = HeadlinePlan.transcript(blocks)
+        let plan = project.firstFrameCover?.headlinePlan
+        let hint = plan?.source == text ? plan?.sound : nil
+        let mood = hint?.mood ?? ClassroomSound.mood(text.isEmpty ? (excerpt?.text ?? request) : text)
+        let voiceIDs = project.defaultCaptionTargets
+        let narration = project.clips.filter { voiceIDs.contains($0.id) && $0.kind == .audio }
+        let primary = narration.max { $0.duration < $1.duration }?.trackID
+        let voiceTrack = !customMix && Set(narration.map(\.trackID)).count == 1 ? primary : nil
+        let learned = ClassroomDefaults.current
+        let samples = learned == nil ? [] : ClassroomDefaults.samples
+        var newBed: UUID?
+        if !originalOnly, !omitted(["配乐","背景音乐","背景音","音乐","BGM"]), !containsRecording(beds) {
             let supplied = project.clips.contains { c in
                 c.kind == .audio && project.asset(c.assetID)?.kind == .audio && c.duration >= min(8, end * 0.8)
             }
             if !supplied {
-                if let chosen, let asset = try? await asset(for: chosen, in: &project, model: model) {
-                    add(asset, to: &project, from: 0, until: end, gain: -18, loop: true)
-                } else { warnings.append("口播曲库没有可读取的配乐") }
+                var recent = Array(samples.compactMap { $0.settings.bed }.suffix(5))
+                for name in sessionBeds {
+                    recent.removeAll { $0 == name }
+                    recent.append(name)
+                }
+                let ordered = ClassroomSound.beds(beds.map(\.name), request:request,mood:mood,
+                    seed:text + (project.firstFrameCover?.title ?? request),recent:recent,favorite:learned?.bed)
+                for name in ordered {
+                    try Task.checkCancellation()
+                    guard let choice = beds.first(where:{ $0.name == name }),
+                          let track = try? await asset(for:choice,in:&project,model:model),
+                          track.duration >= 1 / project.fps else { continue }
+                    newBed = add(track,to:&project,from:0,until:end,gain:-18,loop:true)
+                    if let newBed, let voiceTrack, let i = project.audioTracks.firstIndex(where:{ $0.id == newBed }) {
+                        project.audioTracks[i].duckUnder = voiceTrack
+                        project.audioTracks[i].duckDB = -5
+                    }
+                    if newBed != nil { break }
+                }
+                if newBed == nil { warnings.append("未找到可读取的指定配乐或口播曲目") }
             }
         }
         if !customMix {
-            let voiceIDs = project.defaultCaptionTargets
             var voice = project
             voice.clips.removeAll { !voiceIDs.contains($0.id) }
             let mixes = project.clips.filter { c in
@@ -434,18 +489,36 @@ enum ClassroomCut {
                                             duration: CompositionBuilder.time(min(30, mix.sourceLength)))
                     let music = await Task.detached { LoudnessMeter.measure(AVURLAsset(url: url), mix: nil, range: range) }.value
                     if let music {
-                        let target = min(-30, max(-39, voiceLevel - 18))
-                        project.clips[index].gainDB = max(-48, min(6, target - music.lufs, -13 - music.truePeakDB))
+                        project.clips[index].gainDB = ClassroomSound.bedGain(voice:voiceLevel,music:music.lufs,
+                            peak:music.truePeakDB,ducked:voiceTrack != nil && mix.trackID == newBed)
                     }
                 }
             }
         }
-        if !originalOnly, !omitted(["提示音","音效","特效音"]), !containsRecording(effects) {
-            let chosen = effects.first { request.contains($0.displayName) } ?? effects.first { $0.id == "bell" }
-            if let chosen, let asset = try? await asset(for: chosen, in: &project, model: model) {
-                let cue = blocks.last(where: { $0.start <= end - asset.duration })?.start ?? end * 0.8
-                add(asset, to: &project, from: min(cue, max(0,end-asset.duration)), until: end, gain: -11, loop: false)
-            } else { warnings.append("提示音文件无法读取") }
+        let suppliedAccent = project.clips.contains { c in
+            c.kind == .audio && project.asset(c.assetID)?.kind == .audio && c.duration < min(8, end * 0.8)
+                && c.trackID != newBed && !beds.contains { $0.name == project.asset(c.assetID)?.name }
+        }
+        if !originalOnly, !suppliedAccent, !omitted(["提示音","音效","特效音","特效声","声音特效"]), !containsRecording(effects) {
+            let named = effects.first { ClassroomSound.audioRequest(request).contains($0.displayName) }
+            // Titles are reviewed line by line. A two-line subtitle still has one start time.
+            let lines = blocks.flatMap { block in
+                block.text.components(separatedBy:"\n").map { ClassroomSound.Line(start:block.start,end:block.end,text:$0) }
+            }
+            let previous = lastAccent ?? samples.reversed().compactMap(\.accent).first
+            let cues = ClassroomSound.cues(lines,duration:end,hint:hint,explicit:named?.id,lastEffect:previous)
+            for cue in cues {
+                try Task.checkCancellation()
+                guard let choice = effects.first(where:{ $0.id == cue.effect }),
+                      let sound = try? await asset(for:choice,in:&project,model:model) else {
+                    warnings.append("提示音文件无法读取")
+                    continue
+                }
+                let boundary = lines.indices.contains(cue.index) ? lines[cue.index].start : 0
+                let lead = cue.effect == "sweep" ? min(sound.duration,0.35) : 0.06
+                let at = max(0,min(boundary-lead,end-sound.duration))
+                add(sound,to:&project,from:at,until:end,gain:cue.gain,loop:false)
+            }
         }
         try Task.checkCancellation()
         let audio = project.clips.filter { $0.kind == .audio }.compactMap { project.asset($0.assetID) }
@@ -466,6 +539,10 @@ enum ClassroomCut {
         var summary = project.firstFrameCover.map { "《" + $0.title + "》" } ?? "课堂剪辑"
         summary += String(format: "，%.1f 秒", project.duration) + "，\(blocks.count) 条字幕。"
         if !audibleItems.isEmpty { summary += "已铺入" + audibleItems.joined(separator: "、") + "。" }
+        if newBed != nil {
+            let named = beds.contains { ClassroomSound.audioRequest(request).contains($0.displayName) }
+            summary += named ? "已使用指定配乐。" : "配乐依据：" + (hint == nil ? "本机分析" : "模型建议") + "·" + mood + "。"
+        }
         if !continuityEdits.isEmpty { summary += continuityEdits.joined(separator: "；") + "。" }
         if !warnings.isEmpty { summary += "待核对：" + warnings.joined(separator: "；") + "。" }
         return Outcome(project: project, summary: summary)
@@ -573,8 +650,9 @@ enum ClassroomCut {
         return new
     }
 
-    private static func add(_ asset: MediaAsset, to p: inout Project, from start: Double, until end: Double, gain: Double, loop: Bool) {
-        guard end > start, asset.duration >= 1 / p.fps else { return }
+    @discardableResult
+    private static func add(_ asset: MediaAsset, to p: inout Project, from start: Double, until end: Double, gain: Double, loop: Bool) -> UUID? {
+        guard end > start, asset.duration >= 1 / p.fps else { return nil }
         let used = Set(p.clips.map(\.trackID))
         let track = p.audioTracks.first { !used.contains($0.id) && !$0.locked && !$0.muted && !$0.hidden && $0.duckUnder == nil && $0.gainDB == 0 }?.id ?? p.addTrack(.audio)
         var cursor = start
@@ -583,8 +661,10 @@ enum ClassroomCut {
             var clip = Clip(trackID: track, kind: .audio, assetID: asset.id, start: cursor, duration: length)
             clip.gainDB = gain
             if loop { clip.fadeIn = min(0.5, length/4); clip.fadeOut = min(0.8, length/4) }
+            else { clip.fadeIn = min(0.006,length/4); clip.fadeOut = min(0.06,length/4) }
             p.clips.append(clip)
             cursor += length
         } while loop && end - cursor >= 1 / p.fps
+        return track
     }
 }

@@ -92,6 +92,8 @@ with tempfile.TemporaryDirectory(dir=folder) as work:
     if version == "0.1.36":
         ET.SubElement(item, "description").text = "智能剪辑沿用课堂人物调色、固定封面和已保存的字幕字体，自动铺配乐与提示音。片头保留发音前的自然间隙，播放器会预读原声再起播。"
 
+    if version == "1.4.45":
+        ET.SubElement(item, "description").text = "课堂剪辑会根据内容选择配乐和提示音，减少重复，并参考选片反馈和已录入的发布表现调整推荐。优化长视频拖动预览、音画起播和逐帧裁剪。AI 支持新建、打开、另存工程，剪辑前可预览覆盖范围，批量删除片段可一次撤销。加强原话、标题和导出画面的检查。"
     if version == "1.4.44":
         ET.SubElement(item, "description").text = "进一步加固 Sparkle 自动升级前台弹窗逻辑：拦截后台低优先级延后提醒并立即置顶呼出升级提示窗，消除 KVO 延迟，确保新版上线后所有用户打开或切回软件时无需手动点击即可看到升级弹窗。"
     if version == "1.4.43":

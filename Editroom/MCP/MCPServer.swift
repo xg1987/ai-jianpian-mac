@@ -16,6 +16,23 @@ final class MCPServer: ObservableObject {
         let id: String
         var name: String
         var lastSeen: Date
+        fileprivate var projectID: UUID?
+    }
+
+    // A new document can also be opened in the same tab. Never infer the user's target from its title.
+    func accepts(_ tool:String, from client:Client, in model:EditorModel) -> Bool {
+        if tool == "list_looks" || tool == "new_project" || tool == "open_project" { return true }
+        let live = clients[client.id]?.projectID ?? client.projectID
+        if tool != "get_project", let live, live != model.loadedProjectID { return false }
+        if live != model.loadedProjectID { clients[client.id]?.projectID = model.loadedProjectID }
+        return true
+    }
+
+    // Only one live project operation may be suspended at a time. Draft calls are isolated.
+    fileprivate var switchingProject = false
+
+    func didOpen(_ tab: EditorModel, for client: Client) {
+        clients[client.id]?.projectID = tab.loadedProjectID
     }
 
     @Published private(set) var running = false
@@ -283,6 +300,20 @@ enum MCPHandler {
             guard let model = draft?.model ?? MCPServer.shared.model else {
                 return ok(MCPTools.failure("Editroom isn't ready yet."))
             }
+            let server = MCPServer.shared
+            let opens = draft == nil && (name == "new_project" || name == "open_project")
+            if draft == nil && server.switchingProject {
+                return ok(MCPTools.failure("正在切换工程，请稍后重试。"))
+            }
+            if draft == nil && !opens && name != "get_project" && name != "list_looks"
+                && (model.needsRestore || model.loadingProject || MagicState.shared.busy || MagicShow.isRunning) {
+                return ok(MCPTools.failure("工程正在加载或剪辑中，请稍后重试。"))
+            }
+            if opens { server.switchingProject = true }
+            defer { if opens { server.switchingProject = false } }
+            if draft == nil, let client, !MCPServer.shared.accepts(name,from:client,in:model) {
+                return ok(MCPTools.failure("当前工程已切换，本次操作未执行。请先调用 get_project 核对目标工程。"))
+            }
             // A Magic run's tool calls drive its thinking show.
             if let draft, let show = MagicThinking.current {
                 switch name {
@@ -297,7 +328,7 @@ enum MCPHandler {
                 ? MagicState.shared.begin(activity: describe(name, args, in: model.project)) : nil
             defer {
                 if let activity { MagicState.shared.finish(activity: activity) }
-                let edits: Set<String> = ["add_clip", "add_title", "move_clip", "trim_clip", "split_clip", "delete_clips", "set_speed", "set_speed_ramp", "set_captions",
+                let edits: Set<String> = ["add_clip", "add_title", "move_clip", "trim_clip", "split_clip", "delete_clips", "remove_range", "set_speed", "set_speed_ramp", "set_captions",
                                           "set_grade", "set_audio", "set_transition", "set_sequence", "add_track", "history", "download_media",
                                           "set_marker", "delete_markers", "set_in_out", "set_transform", "set_title_style", "freeze_frame",
                                           "reverse_clip", "detach_audio", "duplicate_clip", "set_track", "add_solid", "set_solid_color"]
@@ -338,6 +369,7 @@ enum MCPHandler {
         func on(_ verb: String, _ what: String?) -> String { what.map { "\(verb) \($0)" } ?? verb }
         switch name {
         case "list_media": return "going through the media"
+        case "remove_range": return "taking out a stretch"
         case "get_project": return "reading the timeline"
         case "list_looks": return "browsing looks"
         case "look_at_media": return on("looking at", asset())

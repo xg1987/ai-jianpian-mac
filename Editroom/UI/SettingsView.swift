@@ -152,10 +152,13 @@ private struct GeneralSettings: View {
             SettingsSection("Transcription") {
                 SpeechLanguageRow()
                 Divider().overlay(Theme.stroke)
-                SettingsRow("持续学习课堂剪辑偏好",detail:"按最近 60 个不同选段的导出记录学习字幕、配乐、时长、选题和标题类型。仅本机，关闭清除学习记录。") {
+                SettingsRow("持续学习课堂剪辑偏好",detail:"已有作品仅参考导出选题。按最近 60 个不同选段的成功导出学习字幕、配乐、时长、选题和标题类型。仅本机，关闭清除学习记录。") {
                     Toggle("",isOn:$learnExports).labelsHidden().toggleStyle(.switch)
                         .onChange(of:learnExports) { _,enabled in
                             if !enabled {
+                                ClassroomCut.clearRotation()
+                                // Retain an empty marker so that a later launch cannot repopulate cleared preferences.
+                                UserDefaults.standard.set(Data(),forKey:ChannelReports.priorAnglesKey)
                                 UserDefaults.standard.removeObject(forKey:ClassroomDefaults.storageKey)
                                 UserDefaults.standard.removeObject(forKey:ClassroomDefaults.samplesKey)
                             }

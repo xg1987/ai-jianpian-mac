@@ -35,9 +35,13 @@ Learner.remember(sample,token:"0")
 precondition(Learner.samples.isEmpty)
 defaults.set(true,forKey:Learner.enabledKey)
 for i in 0...62 { Learner.remember(sample,token:String(i)) }
-for _ in 0..<5 { Learner.remember(Project(duration:300,bed:"B"),token:"62") }
+for _ in 0..<5 { Learner.remember(Project(duration:300,bed:"B"),token:"62",accent:"bell") }
 precondition(Learner.samples.count == 60 && Learner.samples.first?.token == "3")
-precondition(Learner.samples.last?.settings.bed == "B")
+precondition(Learner.samples.last?.settings.bed == "B" && Learner.samples.last?.accent == "bell")
+let archived = try JSONDecoder().decode([Learner.Sample].self,from:defaults.data(forKey:Learner.samplesKey)!)
+precondition(archived.last?.accent == "bell" && archived.first?.accent == nil)
+let oldEntry = try JSONDecoder().decode(Learner.Sample.self,from:Data(#"{"token":"legacy","settings":{"bed":"A","seconds":50}}"#.utf8))
+precondition(oldEntry.accent == nil && oldEntry.settings.bed == "A")
 precondition(Learner.current?.bed == "A" && Learner.current?.seconds == 50)
 precondition(Learner.current?.angle == "提问" && Learner.current?.style == "宋体")
 defaults.set(false,forKey:Learner.enabledKey)

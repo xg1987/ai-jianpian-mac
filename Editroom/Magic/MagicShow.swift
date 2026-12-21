@@ -133,10 +133,9 @@ final class MagicShow: NSObject {
         let done: (CGPoint?) -> Void
     }
 
-    /// Plays some edits, one after another, with one agent's cursor. Calls `done` with where the
-    /// cursor ended up. Waits for any other show to finish first.
-    static func perform(model: EditorModel, edits: [MagicEdit], as performer: Performer) async {
-        while current != nil || MagicState.shared.busy { try? await Task.sleep(nanoseconds: 50_000_000) }
+    /// Start on the same actor turn as the target check. Queuing behind another edit
+    /// could apply stale clip positions to a replacement project in the same tab.
+    static func perform(model: EditorModel, edits: [MagicEdit], as performer: Performer) {
         guard !edits.isEmpty else {
             performer.done(performer.start)
             return
@@ -1540,7 +1539,7 @@ final class MagicShow: NSObject {
         let time = c.sourceStart + c.duration * 0.6
         // Swapped in only once the frame has arrived, so the viewer never goes black.
         model.media.viewerFrame(asset: a.id, time: time) { [weak self] img in
-            guard let self, !self.done else { return }
+            guard let self, !self.done, let img else { return }
             preview.show(a, at: time, image: img)
         }
     }

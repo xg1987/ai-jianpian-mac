@@ -1146,15 +1146,18 @@ struct InspectorView: View {
     }
 
     @ViewBuilder private func textSection(_ c: Clip) -> some View {
+        let id = c.id
         let update: (@escaping (inout TextStyle) -> Void) -> Void = { body in
             model.live { p in
-                if let i = p.index(of: c.id) { body(&p.clips[i].text) }
+                if let i = p.index(of:id) { body(&p.clips[i].text) }
             }
         }
         InspectorSection("Text", menu: sectionMenu("Text", source: c, targets: [c], apply: { t, s in
             t.text.fontName = s.text.fontName; t.text.bold = s.text.bold; t.text.size = s.text.size; t.text.color = s.text.color
         })) {
-            TitleTextBox(text: Binding(get: { c.text.string }, set: { s in update { $0.string = s } }))
+            TitleTextBox(text: Binding(get: { model.project.clip(id)?.text.string ?? "" },
+                                      set: { s in update { $0.string = s } }))
+                .id(id)
             // Rows like the rest of the Inspector: icon, name, then the control on the right.
             titleRow("Font", icon: "textformat") {
                 FontPicker(selection: c.text.fontName) { family in update { $0.fontName = family } }

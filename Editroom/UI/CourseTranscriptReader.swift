@@ -260,6 +260,7 @@ private struct CourseSourceReader: View {
     @State private var expressions = [String:CourseExpression]()
     @State private var expressionStatus = ""
     @AppStorage(ClassroomDefaults.enabledKey) private var learning = false
+    @AppStorage(ChannelReports.priorAnglesKey) private var priorAngles = Data()
     @AppStorage(ClassroomDefaults.samplesKey) private var learnedData = Data()
     @State private var reportsOpen = false
     @State private var viewerScores = [String:ViewerReport]()
@@ -301,6 +302,11 @@ private struct CourseSourceReader: View {
         let profile = ClassroomDefaults.current
         let recent = learning ? ((try? JSONDecoder().decode([ClassroomDefaults.Sample].self,from:learnedData)) ?? []) : []
         let angles = recent.suffix(20).compactMap { $0.selection }
+        let performance = learning ? SelectionFeedback.performance(saved) : [:]
+        let prior = learning && recent.count < 20
+            ? ((try? JSONDecoder().decode([String:String].self,from:priorAngles)) ?? [:]) : [:]
+        let priorCounts = CoursePreferenceScore.earlierCounts(prior,excluding:Set(recent.map(\.token)))
+        let priorTotal = priorCounts.values.reduce(0,+)
         var scores = [Int:CoursePreferenceScore]()
         for pick in choices {
             guard let score = CourseSelectionScore.evaluate(pick,in:doc.reviewSentences),
@@ -308,9 +314,10 @@ private struct CourseSourceReader: View {
             let token = sourceKey + ":" + topics.selectionKey(time,source:sourceKey)
             scores[pick.id] = CoursePreferenceScore(rule:score.total,review:viewerScores[token]?.score,
                 vote:saved[token]?.vote ?? 0,delivery:expressions[token]?.bonus ?? 0,
-                feedback:SelectionFeedback.adjustment(score.angle,history:saved),
+                feedback:SelectionFeedback.adjustment(score.angle,history:saved,excluding:token,performance:performance),
                 length:time.upperBound-time.lowerBound,median:profile?.seconds,
-                similar:angles.filter { $0 == score.angle }.count, sampleCount:recent.count)
+                similar:angles.filter { $0 == score.angle }.count, sampleCount:recent.count,
+                earlier:priorTotal, earlierSimilar:priorCounts[score.angle] ?? 0)
         }
         return scores
     }
@@ -648,6 +655,8 @@ private struct CourseSourceReader: View {
                                 let token = sourceKey + ":" + key
                                 if let rank = scores[pick.id] {
                                     DisclosureGroup("偏好排序 \(rank.total) · 查看依据") {
+                                        Text("前 3 秒原话 · " + CourseSelectionScore.opening(pick,in:doc.reviewSentences))
+                                            .fixedSize(horizontal:false,vertical:true)
                                         Text(rank.detail).fixedSize(horizontal:false,vertical:true)
                                             .frame(maxWidth:.infinity,alignment:.leading)
                                     }.font(.caption)
@@ -895,16 +904,34 @@ struct CoursePreferenceScore {
     let length: Double
     let median: Double?
     let similar, sampleCount: Int
+    var earlier = 0, earlierSimilar = 0
+    static func earlierCounts(_ registered:[String:String], excluding learned:Set<String>) -> [String:Int] {
+        registered.reduce(into:[:]) { counts, entry in
+            if !learned.contains(entry.key) { counts[entry.value,default:0] += 1 }
+        }
+    }
+    // Old registrations do not carry an ordered history, duration or audience evidence.
+    var earlierBonus: Int {
+        guard earlier >= 3, earlierSimilar >= 2, sampleCount < 20 else { return 0 }
+        let share = Double(earlierSimilar) / Double(earlier)
+        return Int((min(2,5 * share) * Double(20 - sampleCount) / 20).rounded())
+    }
 
     var base: Int { (rule + (review ?? rule)) / 2 }
     var timing: Int { median.map { abs($0-length) <= 10 ? 4 : 0 } ?? 0 }
-    var total: Int { base + vote*10 + feedback + timing + delivery + min(5,similar) }
+    // A frequently exported angle is a weak preference, never evidence of audience retention.
+    var familiarity: Int { similar > 10 ? max(-3, 5 - (similar - 10)) : min(5,similar) }
+    var total: Int {
+        guard rule > 0 else { return 0 }
+        return base + vote*10 + feedback + timing + delivery + familiarity + earlierBonus
+    }
     var detail: String {
         let initial = review.map { "规则 \(rule) 与复评 \($0) 取均值 \(base)" } ?? "规则 \(rule)，暂无复评"
         let learned = median.map {
-            "近期 \(sampleCount) 条导出中位时长 \(Int($0.rounded())) 秒，时长加 \(timing)。最近 \(min(20,sampleCount)) 条有 \(similar) 条同类，选题加 \(min(5,similar))。"
-        } ?? "未使用自动学习样本。"
-        return initial + "。本条投票 \(vote*10)，同类评价与发布数据 \(feedback)，表达加 \(delivery)。\n" + learned + "\n偏好分用于排序，不代表完播率。"
+            "近期 \(sampleCount) 条导出中位时长 \(Int($0.rounded())) 秒，时长加 \(timing)。最近 \(min(20,sampleCount)) 条有 \(similar) 条同类，选题调整 \(familiarity)。"
+        } ?? (earlier > 0 ? "尚无新导出的时长样本。" : "未使用自动学习样本。")
+        let prior = earlier > 0 ? "历史导出选题中同类 \(earlierSimilar)/\(earlier) 条，加 \(earlierBonus) 分。" : ""
+        return initial + "。本条投票 \(vote*10)，同类投票与作品表现 \(feedback)，表达加 \(delivery)。\n" + learned + prior + "\n偏好分用于排序，不代表完播率。"
     }
 }
 
@@ -914,15 +941,95 @@ struct SelectionFeedback: Codable {
     var views = 0
     var likes = 0
     var completion: Double?
-    var signal: Double {
-        guard views > 0 else { return Double(vote) }
-        let weight = min(1,Double(views)/500)
-        return Double(vote) + weight * (((completion ?? 50)-50)/100 + min(0.5,Double(likes)/Double(views)*5))
+    // Missing metrics stay nil for legacy reports. Zero is a measured value.
+    var retention3: Double?
+    var comments: Int?
+    var shares: Int?
+    var saves: Int?
+    var account: String?
+
+    private var confidence: Double { min(1, max(0, Double(views) / 500)) }
+    private var metrics: [(String, Double, Double)] {
+        guard views > 0 else { return [] }
+        var result = [(String, Double, Double)]()
+        if let x = retention3, (0...100).contains(x) { result.append(("开场", (x - 50)/50, 0.32)) }
+        if let x = completion, (0...100).contains(x) { result.append(("完播", (x - 50)/50, 0.38)) }
+        for (label,count,weight) in [("点赞",Optional(likes),0.06),("评论",comments,0.05),("转发",shares,0.10),("收藏",saves,0.09)] {
+            if let count, count >= 0 {
+                result.append((label,min(1,Double(count) / Double(views) * 25),weight))
+            }
+        }
+        return result
     }
-    static func adjustment(_ angle:String, history:[String:Self]) -> Int {
-        let entries = history.values.filter { $0.angle == angle }
-        let total = entries.reduce(0.0) { $0 + $1.signal }
-        return Int((10 * tanh(total / 3)).rounded())
+
+    // Compare each available metric only against comparable posts from the same account.
+    // Shrink small samples, cap influence and never treat publishing the same cut twice as two votes.
+    static func performance(_ history:[String:Self]) -> [String:Int] {
+        let posts = history.values.filter { $0.views > 0 && !$0.angle.isEmpty }
+        var groups = [String:(Double,Double)]()
+        for cohort in Dictionary(grouping:posts,by:{ $0.account ?? "" }).values {
+            var baselines = [String:(sum:Double,n:Double)]()
+            for post in cohort {
+                for (name,value,_) in post.metrics {
+                    baselines[name,default:(0,0)].sum += value * post.confidence
+                    baselines[name,default:(0,0)].n += post.confidence
+                }
+            }
+            for post in cohort {
+                let evidence = post.metrics.reduce(0.0) { total,metric in
+                    let (name,value,weight) = metric
+                    let base = baselines[name] ?? (0.0,0.0)
+                    return total + weight * (value - base.0 / (base.1 + 1.0))
+                }
+                groups[post.angle,default:(0,0)].0 += post.confidence * evidence
+                groups[post.angle,default:(0,0)].1 += post.confidence
+            }
+        }
+        return groups.mapValues { Int((10 * tanh(2 * $0.0 / (1 + $0.1))).rounded()) }
+    }
+
+    static func adjustment(_ angle:String, history:[String:Self], excluding:String? = nil, performance scores:[String:Int]? = nil) -> Int {
+        let votes = history.filter { $0.key != excluding && $0.value.angle == angle }.values.reduce(0.0) { $0 + Double($1.vote) }
+        return max(-10, min(10, Int((5 * tanh(votes/3)).rounded()) + ((scores ?? performance(history))[angle] ?? 0)))
+    }
+
+    static func recap(_ history:[String:Self]) -> String {
+        let posts = history.values.filter { $0.views > 0 }
+        guard !posts.isEmpty else { return "尚无已关联的播放数据。导出只代表剪辑偏好。" }
+        let changes = performance(history)
+        let trends = changes.keys.sorted().map { angle in
+            let n = changes[angle] ?? 0
+            return angle + " " + (n > 0 ? "+" : "") + String(n)
+        }
+        let hooks = posts.filter { $0.retention3 != nil }.count
+        var summary = "\(posts.count) 条有播放数据，其中 \(hooks) 条含 3 秒留存。按账号比较同类作品，样本少时降低影响。\n" + trends.joined(separator:" · ")
+        // Only compare paired metrics in the same account. Show a testable idea, not a causal verdict.
+        let usable = posts.filter { $0.views >= 500 && $0.retention3 != nil && $0.completion != nil && !$0.angle.isEmpty }
+        let accounts = Dictionary(grouping:usable,by:{ $0.account ?? "" })
+        var gap = 10.0, suggestion = ""
+        for account in accounts.keys.sorted() {
+            guard let cohort = accounts[account], cohort.count >= 4 else { continue }
+            let grouped = Dictionary(grouping:cohort,by:{ $0.angle })
+            for angle in grouped.keys.sorted() {
+                guard let group = grouped[angle], group.count >= 2, cohort.count - group.count >= 2 else { continue }
+                let others = cohort.filter { $0.angle != angle }
+                func difference(_ metric: (Self) -> Double?) -> Double {
+                    others.compactMap(metric).reduce(0,+) / Double(others.count) -
+                        group.compactMap(metric).reduce(0,+) / Double(group.count)
+                }
+                let early = difference { $0.retention3 }, finish = difference { $0.completion }
+                let loss = max(early,finish)
+                guard loss > gap else { continue }
+                gap = loss
+                let label = account.isEmpty ? "" : account + " · "
+                let test = early >= finish ? "3 秒留存" : "完播率"
+                let change = early >= finish ? "试试从原话中的具体问题开场。" : "试试缩短中段铺垫，提前交代做法。"
+                suggestion = "\n" + label + angle + "（\(group.count) 条）的平均" + test +
+                    "比其他选题低 \(Int(loss.rounded())) 个百分点。" + change
+            }
+        }
+        summary += suggestion
+        return summary
     }
 }
 
@@ -932,6 +1039,16 @@ private struct SelectionFeedbackForm: View {
     let save:(SelectionFeedback?) -> Void
     @State var record:SelectionFeedback
     @State var percent:String
+    @State var retention = ""
+    @State var discussion = ""
+    @State var forwarding = ""
+    @State var favorites = ""
+    private func rateOK(_ text:String) -> Bool {
+        text.isEmpty || (record.views > 0 && (0...100).contains(Double(text) ?? -1))
+    }
+    private func countOK(_ text:String) -> Bool {
+        text.isEmpty || (record.views > 0 && (0...1_000_000_000_000).contains(Int(text) ?? -1))
+    }
     var body: some View {
         VStack(alignment:.leading,spacing:14) {
             Text("选题偏好与发布反馈").font(.headline)
@@ -944,9 +1061,16 @@ private struct SelectionFeedbackForm: View {
             TextField("播放量",value:$record.views,format:.number)
             TextField("点赞数",value:$record.likes,format:.number)
             TextField("完播率 %（可留空）",text:$percent)
+            TextField("3 秒留存率 %（可留空）",text:$retention)
+            HStack {
+                TextField("评论数",text:$discussion)
+                TextField("转发数",text:$forwarding)
+                TextField("收藏数",text:$favorites)
+            }
+            Text("没有的数据请留空，百分比填 0 到 100。").font(.caption)
             let valid = record.views >= 0 && record.likes >= 0 && record.likes <= record.views &&
-                (percent.isEmpty || (record.views > 0 && (0...100).contains(Double(percent) ?? -1)))
-            if !valid { Text("请检查播放量、点赞数和 0–100 的完播率").foregroundStyle(.orange) }
+                rateOK(percent) && rateOK(retention) && countOK(discussion) && countOK(forwarding) && countOK(favorites)
+            if !valid { Text("请核对播放、互动次数和百分比。").foregroundStyle(.orange) }
             HStack {
                 Button("清除此条反馈") { save(nil); dismiss() }
                 Spacer()
@@ -954,6 +1078,10 @@ private struct SelectionFeedbackForm: View {
                 Button("保存") {
                     record.angle = angle
                     record.completion = Double(percent)
+                    record.retention3 = Double(retention)
+                    record.comments = Int(discussion)
+                    record.shares = Int(forwarding)
+                    record.saves = Int(favorites)
                     save(record)
                     dismiss()
                 }.disabled(!valid)
@@ -985,7 +1113,9 @@ private struct CourseInsight: View {
                 }
                 Button(record == nil ? "偏好与数据" : "编辑反馈") { editing = true }
                     .sheet(isPresented:$editing) {
-                        SelectionFeedbackForm(angle:angle,save:save,record:record ?? SelectionFeedback(angle:angle),percent:record?.completion.map { String($0) } ?? "")
+                        SelectionFeedbackForm(angle:angle,save:save,record:record ?? SelectionFeedback(angle:angle),percent:record?.completion.map { String($0) } ?? "",
+                            retention:record?.retention3.map { String($0) } ?? "", discussion:record?.comments.map(String.init) ?? "",
+                            forwarding:record?.shares.map(String.init) ?? "", favorites:record?.saves.map(String.init) ?? "")
                     }
                 if let report { Text("AI 复评 \(report.score) 分").bold().foregroundStyle(Theme.accent) }
             }
@@ -1036,6 +1166,7 @@ private struct CourseInsight: View {
                 let video = await CourseVisualSample.summary(asset.url,time:time)
                 if !video.isEmpty { notes.append(video) }
             }
+            notes.append("前 3 秒原话「" + CourseSelectionScore.opening(pick,in:sentences) + "」")
             let signals = notes.joined(separator:" · ")
             status = signals + " · 复评中"
             do {

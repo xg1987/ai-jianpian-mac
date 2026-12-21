@@ -428,10 +428,11 @@ final class ExportQueue: ObservableObject {
 final class ExportJob {
     struct Cancelled: Error {}
 
-    private let reader: AVAssetReader
+    private var reader: AVAssetReader?
+    private var frames: ExportFrames?
     private let writer: AVAssetWriter
-    private var pairs: [(AVAssetReaderOutput, AVAssetWriterInput)] = []
-    private let duration: Double
+    private var pairs: [(AVAssetReaderOutput?, AVAssetWriterInput)] = []
+    private let endTime: CMTime
     private let url: URL
     /// An HDR project's export: frames are HLG in Rec.2020.
     private var hdr = false
@@ -447,7 +448,10 @@ final class ExportJob {
     }
     var cancelled: Bool {
         get { cancellationLock.withLock { stopRequested } }
-        set { cancellationLock.withLock { stopRequested = newValue } }
+        set {
+            cancellationLock.withLock { stopRequested = newValue }
+            if newValue { frames?.stop() }
+        }
     }
 
     /// Set: the sound goes through a true-peak limiter with this ceiling (dBTP) on its way to the file.
@@ -512,23 +516,15 @@ final class ExportJob {
 
     init(built: BuiltTimeline, settings: ExportSettings, size: CGSize, fps: Double, url: URL, gainDB: Double = 0, limitDB: Double? = nil) throws {
         self.url = url
-        duration = built.duration
+        endTime = built.endTime
         let wav = settings.format == .wav
-        reader = try AVAssetReader(asset: built.composition)
         writer = try AVAssetWriter(outputURL: url, fileType: wav ? .wav : .mp4)
         writer.shouldOptimizeForNetworkUse = true
 
         if !wav {
             // An HDR project: 10-bit HEVC in HLG, Rec.2020 (H.264 can't carry HDR), as an iPhone records it.
             hdr = built.videoComposition.colorTransferFunction == AVVideoTransferFunction_ITU_R_2100_HLG
-            let output = AVAssetReaderVideoCompositionOutput(
-                videoTracks: built.composition.tracks(withMediaType: .video),
-                videoSettings: [kCVPixelBufferPixelFormatTypeKey as String:
-                                    hdr ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange : kCVPixelFormatType_32BGRA])
-            output.videoComposition = built.videoComposition
-            output.alwaysCopiesSampleData = false
-            guard reader.canAdd(output) else { throw NSError(domain: "Editroom", code: 2, userInfo: [NSLocalizedDescriptionKey: "Couldn't set up video rendering."]) }
-            reader.add(output)
+            frames = try ExportFrames(built:built,hdr:hdr)
 
             var compression: [String: Any] = [
                 AVVideoAverageBitRateKey: settings.videoBitrate(size: size, fps: fps),
@@ -558,10 +554,12 @@ final class ExportJob {
             input.expectsMediaDataInRealTime = false
             guard writer.canAdd(input) else { throw NSError(domain: "Editroom", code: 3, userInfo: [NSLocalizedDescriptionKey: "This resolution isn't supported by the encoder."]) }
             writer.add(input)
-            pairs.append((output, input))
+            pairs.append((nil, input))
         }
 
         if built.hasAudio {
+            let reader = try AVAssetReader(asset:built.composition)
+            self.reader = reader
             // Limited sound is read as floats (nothing clipped before the limiter has its say), and handed on as floats.
             let float = limitDB != nil || gainDB != 0
             processing = float
@@ -619,14 +617,18 @@ final class ExportJob {
 
     func run(progress: @escaping (Double) -> Void, completion: @escaping (Error?) -> Void) {
         guard writer.startWriting() else { return completion(writer.error ?? Cancelled()) }
-        guard reader.startReading() else {
+        do {
+            try frames?.start()
+            if let reader, !reader.startReading() { throw reader.error ?? Cancelled() }
+        } catch {
+            frames?.stop()
             writer.cancelWriting()
-            return completion(reader.error ?? Cancelled())
+            return completion(error)
         }
         writer.startSession(atSourceTime: .zero)
 
         let group = DispatchGroup()
-        let total = max(duration, 0.001)
+        let total = max(endTime.seconds, 0.001)
         for (index, pair) in pairs.enumerated() {
             let (output, input) = pair
             let queue = DispatchQueue(label: "editroom.export.\(index)")
@@ -635,27 +637,41 @@ final class ExportJob {
             // The limiter's last moments, once the sound has all been read, still to go in.
             var tail: CMSampleBuffer?
             var tailDone = false
+            // All callbacks for this input run on the same serial queue.
+            var finished = false
+            func finishInput() {
+                guard !finished else { return }
+                finished = true
+                input.markAsFinished()
+                group.leave()
+            }
             group.enter()
             input.requestMediaDataWhenReady(on: queue) { [weak self] in
+                guard !finished else { return }
                 while input.isReadyForMoreMediaData {
-                    guard let self, !self.cancelled else {
-                        input.markAsFinished()
-                        group.leave()
+                    guard let self, !self.cancelled, self.frames?.error == nil,
+                          !self.cancellationLock.withLock({ self.rejectedSample }) else {
+                        finishInput()
                         return
                     }
                     if let t = tail {
                         tail = nil
                         tailDone = true
-                        if !self.append(t, to:input) { input.markAsFinished(); group.leave(); return }
+                        if !self.append(t, to:input) { finishInput(); return }
                         continue
                     }
-                    guard var sample = output.copyNextSampleBuffer() else {
+                    let next: CMSampleBuffer?
+                    if let output {
+                        next = output.copyNextSampleBuffer()
+                    } else {
+                        next = self.frames?.next(cancelled:{ self.cancelled },restarted:{})
+                    }
+                    guard var sample = next, output != nil || sample.presentationTimeStamp < self.endTime else {
                         if limiting, !tailDone, let t = self.limitedTail() {
                             tail = t
                             continue
                         }
-                        input.markAsFinished()
-                        group.leave()
+                        finishInput()
                         return
                     }
                     if limiting {
@@ -675,8 +691,7 @@ final class ExportJob {
                         TimelineCompositor.tag(frame, hdr: self.hdr)
                     }
                     if !self.append(sample, to:input) {
-                        input.markAsFinished()
-                        group.leave()
+                        finishInput()
                         return
                     }
                 }
@@ -684,16 +699,21 @@ final class ExportJob {
         }
 
         group.notify(queue: .global(qos: .userInitiated)) { [self] in
+            frames?.stop()
             if cancelled {
-                reader.cancelReading()
+                reader?.cancelReading()
                 writer.cancelWriting()
                 try? FileManager.default.removeItem(at: url)
                 completion(Cancelled())
             } else if cancellationLock.withLock({ rejectedSample }) {
-                reader.cancelReading()
+                reader?.cancelReading()
                 if writer.status == .writing { writer.cancelWriting() }
                 completion(writer.error ?? ProjectFileIssue("编码器拒绝写入音频或视频帧，原文件已保留。"))
-            } else if reader.status == .failed {
+            } else if let error = frames?.error {
+                reader?.cancelReading()
+                writer.cancelWriting()
+                completion(error)
+            } else if let reader, reader.status == .failed {
                 writer.cancelWriting()
                 completion(reader.error ?? Cancelled())
             } else if writer.status == .failed {

@@ -45,6 +45,46 @@ cat <<'SWIFT'
         precondition(accountHistory[token]?.views == 1500 && accountHistory[token]?.vote == 1)
         let rates = ChannelRow.parse("标题,播放量,点赞,完播率（％）\n甲,3,2,1\n乙,4,1,0.35\n丙,5,0,65％\n丁,5,1,120%")
         precondition(rates.compactMap(\.completion) == [1,0.35,65] && rates.last?.completion == nil)
+        let expanded = ChannelRow.parse("标题,播放量,点赞,3秒留存率,完播率,评论数,分享次数,收藏数\n甲,1000,50,0.9,83%,4,15,17\n乙,1000,50,20%,15%,0,0,0\n缺失,12,0,,,,,")
+        precondition(expanded.count == 3 && expanded[0].retention3 == 90 && expanded[1].retention3 == 20)
+        precondition(expanded[0].shares == 15 && expanded[0].comments == 4 && expanded[0].saves == 17)
+        precondition(expanded[2].retention3 == nil && expanded[2].shares == nil && expanded[1].shares == 0)
+        var trial = ["a":SelectionFeedback(angle:"案例",vote:1)]
+        let links = ["a":ChannelReports.Work(title:"甲",angle:"案例"),"b":ChannelReports.Work(title:"乙",angle:"问题")]
+        precondition(ChannelReports.merge(expanded,works:links,history:&trial) == 2)
+        let relative = SelectionFeedback.performance(trial)
+        precondition(relative["案例"]! > 0 && relative["问题"]! < 0 && trial["a"]?.vote == 1)
+        precondition(SelectionFeedback.recap(trial).contains("2 条含 3 秒留存"))
+        precondition(SelectionFeedback.performance(["a":.init(angle:"案例",views:2,likes:2,completion:100,retention3:100)])["案例"] == 0)
+        var compared = [String:SelectionFeedback]()
+        for i in 0..<4 {
+            compared[String(i)] = SelectionFeedback(angle:i<2 ? "方法" : "观点",views:1000,completion:43,retention3:i<2 ? 40 : 75,account:"甲")
+        }
+        precondition(SelectionFeedback.recap(compared).contains("低 35 个百分点"))
+        compared["0"]?.account = "乙"
+        precondition(!SelectionFeedback.recap(compared).contains("个百分点"))
+        let legacy = try JSONDecoder().decode(SelectionFeedback.self,from:Data(#"{"angle":"提问","vote":0,"views":42,"likes":2}"#.utf8))
+        precondition(legacy.retention3 == nil && legacy.comments == nil && legacy.saves == nil && legacy.shares == nil)
+        print("PASS: extra metrics, account-relative ranking, old feedback, zero and missing, no boost for tiny samples")
+        let priorKey = ChannelReports.priorAnglesKey
+        for i in 0..<20 { watcher.register("old"+String(i),title:"作品"+String(i),angle:i < 8 ? "方法" : "案例") }
+        watcher.primeExportAngles(enabled:true)
+        let prior = try JSONDecoder().decode([String:String].self,from:testDefaults.data(forKey:priorKey)!)
+        precondition(prior.count == 20 && prior[token] == nil)
+        let dedup = CoursePreferenceScore.earlierCounts(prior,excluding:["old1"])
+        precondition(dedup["方法"] == 7 && dedup["案例"] == 12)
+        var earlyRank = CoursePreferenceScore(rule:80,review:nil,vote:0,delivery:0,feedback:0,
+            length:61,median:nil,similar:0,sampleCount:0,earlier:20,earlierSimilar:8)
+        precondition(earlyRank.total == 82 && earlyRank.detail.contains("8/20"))
+        earlyRank.earlierSimilar = 1
+        precondition(earlyRank.total == 80)
+        let matureRank = CoursePreferenceScore(rule:80,review:nil,vote:0,delivery:0,feedback:0,
+            length:61,median:nil,similar:0,sampleCount:20,earlier:20,earlierSimilar:18)
+        precondition(matureRank.total == 80)
+        testDefaults.set(Data(),forKey:priorKey)
+        watcher.primeExportAngles(enabled:true)
+        precondition(testDefaults.data(forKey:priorKey) == Data())
+        print("PASS: 20 earlier exports, manual exclusion, overlap, bounded bonus, phase-out and opt-out")
         let rank = CoursePreferenceScore(rule:80,review:90,vote:-1,delivery:3,feedback:2,length:61,median:60,similar:8,sampleCount:32)
         precondition(rank.total == 89 && rank.detail.contains("32 条"))
         for length in [0.5,3,15,60,120] {

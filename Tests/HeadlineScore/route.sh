@@ -54,6 +54,7 @@ SWIFT
 sed -n '/    enum Kind:/,/^    }/p; /    enum ChatGPTConnection:/,/^    }/p; /    enum GeminiConnection:/,/^    }/p; /    func onlineEditor(for kind:/,/^    }/p' Editroom/Magic/MagicAgent.swift
 echo '}'
 cat Editroom/Magic/HeadlineRoute.swift
+sed -n '/^enum CourseClaim {/,/^}/p' Editroom/Engine/CourseRecommendations.swift
 sed '/^struct HeadlineButton/,$d' Editroom/Magic/HeadlinePlanner.swift
 cat <<'SWIFT'
 @MainActor final class CourseTopicRuntime {
@@ -90,7 +91,7 @@ cat <<'SWIFT'
             return Data("{\"ratings\":[{\"id\":0,\"line\":0,\"reason\":\"反差\",\"hook\":\(score-75),\"empathy\":20,\"curiosity\":15,\"contrast\":15,\"truth\":15,\"clarity\":10}]}".utf8)
         }
         if instruction.contains("独立审稿人") {
-            return Data(#"{"ratings":[{"id":0,"line":0,"reason":"反差","hook":25,"empathy":20,"curiosity":15,"contrast":15,"truth":15,"clarity":10}]}"#.utf8)
+            return Data(#"{"mood":"开阔","line":0,"effect":"反转","ratings":[{"id":0,"line":0,"reason":"反差","hook":25,"empathy":20,"curiosity":15,"contrast":15,"truth":15,"clarity":10}]}"#.utf8)
         }
         return Data("{}".utf8)
     }
@@ -104,6 +105,9 @@ cat <<'SWIFT'
             let plan = try await HeadlinePlan.generate(source,seed:nil,route:route) { _ in }
             precondition(CourseTopics.calls == [id,id], "\(route) \(CourseTopics.calls)")
             precondition(plan.generatedBy == route.identity && plan.picks.first?.total == 100)
+            if case .command = route { precondition(plan.sound == nil) } else {
+                precondition(plan.sound?.mood == "开阔" && plan.sound?.effect == "反转" && plan.sound?.line == 0)
+            }
             print("PASS generation and review", route.identity)
         }
         let pinned = agent.headlineRoute(for:.chatgpt)

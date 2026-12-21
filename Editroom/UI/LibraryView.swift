@@ -297,8 +297,8 @@ private struct SearchField: View {
 /// A library item's picture. Moving the mouse across a video's thumbnail scrubs through it.
 private struct MediaThumb: View {
     @ObservedObject var media: MediaStore
-    /// Where to show the hovered frame full size; nil keeps scrubbing to the thumbnail.
-    var preview: SourcePreviewState?
+    let preview: SourcePreviewState?
+    @State private var hoverOwner = UUID()
     let asset: MediaAsset
     let offline: Bool
     var compact = false
@@ -338,25 +338,21 @@ private struct MediaThumb: View {
                     let x = min(max(0, p.x), g.size.width)
                     scrub = x
                     let fraction = Double(x / max(1, g.size.width))
-                    // A frame made ahead, at once; until the strip is made, one decoded from the file.
-                    let quick = media.instantFrame(asset: asset, at: fraction)
-                    if let quick {
-                        frame = quick
-                    } else {
-                        // Quantise so nearby positions share cached frames.
-                        let steps = 60.0
-                        let t = min(asset.duration - 0.05, (fraction * steps).rounded() / steps * asset.duration)
-                        media.scrubFrame(asset: asset.id, time: max(0, t)) { img in
-                            if scrub != nil { frame = img }
-                        }
+                    let time = min(fraction * asset.duration, max(0, asset.duration - 1 / Double(CompositionBuilder.timescale)))
+                    preview?.hover(asset, at: time, media: media, owner: hoverOwner) { [tile = $frame] image in
+                        tile.wrappedValue = image
                     }
-                    // The main viewer shows it too, full size and in playback's colours.
-                    let exact = min(asset.duration - 0.02, fraction * asset.duration)
-                    preview?.hover(asset, at: max(0, exact), media: media)
                 case .ended:
                     scrub = nil
                     frame = nil
-                    preview?.clear()
+                    preview?.endHover(owner: hoverOwner)
+                }
+            }
+            .onDisappear {
+                if scrub != nil {
+                    scrub = nil
+                    frame = nil
+                    preview?.endHover(owner: hoverOwner)
                 }
             }
         }

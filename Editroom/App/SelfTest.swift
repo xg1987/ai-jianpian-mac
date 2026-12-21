@@ -754,7 +754,7 @@ enum SelfTest {
         var fresh = base
         if let i = fresh.clips.firstIndex(where: { $0.kind == .video }) { fresh.clips[i].teacherFollow = nil }
         let pickedTitle = base.firstFrameCover?.title ?? base.clips.first(where: { $0.kind == .text })?.text.string.components(separatedBy: .newlines).joined() ?? "课堂观点"
-        let request = "按选题完成这条课堂成片，标题为“" + pickedTitle + "”。"
+        let request = "按选题完成这条课堂成片，音乐用《良宵引》，特效音用《按键轻响》，标题为“" + pickedTitle + "”。"
         try check(ClassroomCut.applies(base: base, draft: base, request: request), "Completion was skipped")
         let result = try await ClassroomCut.finish(fresh, base: base, request: request, model: model) { log($0) }
         let p = result.project
@@ -767,7 +767,13 @@ enum SelfTest {
         try check(!CaptionLayout.blocks(p) { model.media.transcript($0.id) }.isEmpty, "Missing speech cues")
         try check(p.clips.filter { $0.kind == .video }.allSatisfy { $0.teacherFollow?.samples.isEmpty == false }, "Missing teacher follow")
         let sounds = p.clips.filter { $0.kind == .audio && p.asset($0.assetID)?.kind == .audio }
-        try check(sounds.contains { $0.duration >= p.duration - 1/p.fps } && sounds.contains { $0.duration < 2 }, "Missing music or cue")
+        let bed = sounds.filter { p.asset($0.assetID)?.name.contains("良宵引") == true }.sorted { $0.start < $1.start }
+        var covered = 0.0
+        for clip in bed {
+            try check(abs(clip.start - covered) < 1 / p.fps, "Gap or overlap in music")
+            covered = clip.end
+        }
+        try check(covered >= p.duration - 1/p.fps && sounds.contains { p.asset($0.assetID)?.name == "按键轻响" && $0.duration < 2 }, "Missing requested music or cue")
         let lead = p.duration - base.duration
         try check(lead >= -0.0001 && lead <= 0.45, "Unexpected cut length")
         for clip in base.clips where clip.kind == .video || base.defaultCaptionTargets.contains(clip.id) {

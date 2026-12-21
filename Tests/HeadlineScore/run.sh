@@ -5,6 +5,7 @@ testfile=$(mktemp -d)
 trap 'rm -rf "$testfile"' EXIT
 {
   echo 'struct CaptionBlock { let text: String }'
+sed -n '/^enum CourseClaim {/,/^}/p' Editroom/Engine/CourseRecommendations.swift
   sed '/@MainActor static func generate/,$d' Editroom/Magic/HeadlinePlanner.swift
   cat <<'SWIFT'
 }
@@ -46,7 +47,21 @@ let tied = HeadlinePlan.Pick(title:"餐饮五行怎么看？\n餐饮老板如何
 precondition(HeadlinePlan.winners([tied,exact],source:quote).first == exact)
 let viralSource = "看个极光干嘛我也是身弱的那明年是燥火年我要去趟东北通过地脉导引之气平衡东北冬天水的资源非常丰富"
 let viralPick = HeadlinePlan.Pick(title:"身弱怕明年火太旺？\n去极寒之地补水绝了",quote:viralSource,reason:"痛点对比",scores:[22,18,13,13,15,9],angle:HeadlinePlan.angles[0])
-precondition(HeadlinePlan.valid(viralPick,source:viralSource))
+// “补水绝了” asserts a result the cited lines never established.
+precondition(!HeadlinePlan.valid(viralPick,source:viralSource))
+for (claim,source) in [("餐饮老板亏百万\n老师为何说属水？",words),
+                       ("孩子一定要报班\n报班能帮助孩子吗","孩子不需要报班，报班能帮助孩子吗"),
+                       ("孩子需要报班吗\n报班能帮助孩子吗","孩子不需要报班，报班能帮助孩子吗"),
+                       ("家里存款有三万\n存款应该怎么花","家里存款有三千，存款应该怎么花"),
+                       ("孩子今年考了第一\n存款应该怎么花","孩子今年上学，存款应该怎么花") ] {
+    let fake = HeadlinePlan.Pick(title:claim,quote:source,reason:"原话",scores:HeadlinePlan.limits)
+    precondition(!HeadlinePlan.valid(fake,source:source),claim)
+}
+precondition(!CourseClaim.faithfulClaim("需要报班", quote:"孩子不需要报班"))
+precondition(!CourseClaim.faithfulClaim("孩子不喜欢读书", quote:"孩子喜欢读书"))
+precondition(CourseClaim.faithfulClaim("特别喜欢读书", quote:"我的孩子特别喜欢读书"))
+let grounded = HeadlinePlan.Pick(title:"孩子不需要报班\n父母应该怎么办？",quote:"孩子不需要报班，父母应该怎么办？",reason:"提问",scores:HeadlinePlan.limits)
+precondition(HeadlinePlan.valid(grounded,source:grounded.quote))
 let hookSource = "为什么很多人总觉得特别累没有精神，其实关键不在你缺什么，先别乱补，精力全耗在这几件小事里。"
 let hookPick = HeadlinePlan.Pick(title:"总觉得累没精神？\n先别补！可能耗在这",quote:hookSource,reason:"悬念痛点",scores:[22,18,13,12,15,9],angle:HeadlinePlan.angles[2])
 precondition(HeadlinePlan.valid(hookPick,source:hookSource))

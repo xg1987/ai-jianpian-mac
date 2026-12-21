@@ -78,6 +78,14 @@ final class PersonalUpdateFeed {
 
 private final class PersonalFeedDelegate: NSObject, SPUUpdaterDelegate, SPUStandardUserDriverDelegate {
     var url: URL?
+    var allowScheduled: ((Int) -> Bool)?
+    static let suppressed = "cn.yishangyuan.update.suppressed"
+    func updater(_ updater: SPUUpdater, shouldProceedWithUpdate item: SUAppcastItem, updateCheck: SPUUpdateCheck) throws {
+        // Sparkle also runs its own scheduled checks. Filter them before the UI appears.
+        if updateCheck == .updatesInBackground, let build = Int(item.versionString), allowScheduled?(build) == false {
+            throw NSError(domain: Self.suppressed, code: 1, userInfo: [NSLocalizedDescriptionKey: "已按设置延后更新提醒"])
+        }
+    }
     var onUpdateFound: ((Int, String) -> Void)?
     var onDeferredUpdate: ((Int, String) -> Void)?
     var onChoice: ((SPUUserUpdateChoice, Int) -> Void)?
@@ -135,9 +143,36 @@ final class Updates: ObservableObject {
     private var autoChecking = false
     private var activeWatch: NSObjectProtocol?
     private var timerTask: Task<Void, Never>?
-    private var skippedBuild: Int?
-    private var snoozedBuild: Int?
-    private var snoozedUntil = Date.distantPast
+    private var deferredBuild: Int?
+    private var checkObserver: AnyCancellable?
+    private let defaults = UserDefaults.standard
+    private var skippedBuild: Int? {
+        get { defaults.object(forKey: "updates.skipped") as? Int }
+        set { defaults.set(newValue, forKey: "updates.skipped") }
+    }
+    private var snoozedBuild: Int? {
+        get { defaults.object(forKey: "updates.snoozed") as? Int }
+        set { defaults.set(newValue, forKey: "updates.snoozed") }
+    }
+    private var snoozedUntil: Date {
+        get { defaults.object(forKey: "updates.until") as? Date ?? .distantPast }
+        set { defaults.set(newValue, forKey: "updates.until") }
+    }
+
+    private func allowsPrompt(_ build: Int) -> Bool {
+        automatic && Self.shouldAutoPrompt(remoteBuild: build, currentBuild: currentBuild,
+            skippedBuild: skippedBuild, sparkSkipped: defaults.string(forKey: "SUSkippedVersion"),
+            snoozedBuild: snoozedBuild, snoozedUntil: snoozedUntil, now: Date())
+    }
+
+    // Sparkle keeps a deferred session open. Asking it to check focuses that very session.
+    private func presentDeferredIfReady() {
+        guard let build = deferredBuild, controller.updater.canCheckForUpdates else { return }
+        deferredBuild = nil
+        guard allowsPrompt(build) else { return }
+        NSApp.activate(ignoringOtherApps: true)
+        controller.updater.checkForUpdates()
+    }
 
     private var currentBuild: Int {
         Int(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "") ?? 0
@@ -155,33 +190,20 @@ final class Updates: ObservableObject {
         guard !started, !CommandLine.arguments.dropFirst().contains(where: { $0.hasPrefix("--") }) else { return }
         started = true
         UserDefaults.standard.removeObject(forKey: "SUAutomaticallyUpdate")
+        delegate.allowScheduled = { [weak self] in self?.allowsPrompt($0) ?? false }
         delegate.onUpdateFound = { [weak self] build, display in
             guard let self, build > self.currentBuild else { return }
             self.availableVersion = display
             self.problem = nil
-            NSApp.activate(ignoringOtherApps: true)
         }
-        delegate.onDeferredUpdate = { [weak self] build, display in
-            guard let self, build > self.currentBuild else { return }
-            self.availableVersion = display
-            self.problem = nil
-            let sparkSkipped = UserDefaults.standard.string(forKey: "SUSkippedVersion")
-            guard Self.shouldAutoPrompt(remoteBuild: build, currentBuild: self.currentBuild,
-                                        skippedBuild: self.skippedBuild, sparkSkipped: sparkSkipped,
-                                        snoozedBuild: self.snoozedBuild, snoozedUntil: self.snoozedUntil, now: Date()) else { return }
-            Task { @MainActor [weak self] in
-                for _ in 0..<25 {
-                    guard let self else { return }
-                    if !self.controller.updater.sessionInProgress { break }
-                    try? await Task.sleep(for: .milliseconds(100))
-                }
-                guard let self, !self.controller.updater.sessionInProgress else { return }
-                NSApp.activate(ignoringOtherApps: true)
-                self.controller.updater.checkForUpdates()
-            }
+        delegate.onDeferredUpdate = { [weak self] build, _ in
+            guard let self, self.allowsPrompt(build) else { return }
+            self.deferredBuild = build
+            Task { @MainActor [weak self] in self?.presentDeferredIfReady() }
         }
         delegate.onChoice = { [weak self] choice, build in
             guard let self, build > 0 else { return }
+            self.deferredBuild = nil
             switch choice {
             case .skip:
                 self.skippedBuild = build
@@ -195,7 +217,8 @@ final class Updates: ObservableObject {
         }
         delegate.onCycleFinished = { [weak self] error in
             guard let self else { return }
-            guard let error else { return }
+            self.deferredBuild = nil
+            guard let error, error.domain != PersonalFeedDelegate.suppressed else { return }
             // Ignore Sparkle's normal "already up to date" (SUNoUpdateError = 1001) or user cancel (SUInstallationCanceledError = 4007).
             if error.domain == SUSparkleErrorDomain && error.code == 1001 {
                 self.availableVersion = nil
@@ -221,7 +244,11 @@ final class Updates: ObservableObject {
                         if self.controller.updater.updateCheckInterval > 300 {
                             self.controller.updater.updateCheckInterval = 300
                         }
-                        self.controller.updater.publisher(for: \.canCheckForUpdates).receive(on: RunLoop.main).assign(to: &self.$canCheck)
+                        self.checkObserver = self.controller.updater.publisher(for: \.canCheckForUpdates)
+                            .receive(on: RunLoop.main).sink { [weak owner = self] ready in
+                                owner?.canCheck = ready
+                                if ready { owner?.presentDeferredIfReady() }
+                            }
                         self.controller.updater.publisher(for: \.sessionInProgress).receive(on: RunLoop.main).assign(to: &self.$sessionInProgress)
                         self.scheduleLaunchCheck()
                         self.schedulePeriodicChecks()
@@ -269,11 +296,8 @@ final class Updates: ObservableObject {
                 }
                 availableVersion = remote.version
                 problem = nil
-                let sparkSkipped = UserDefaults.standard.string(forKey: "SUSkippedVersion")
-                guard Self.shouldAutoPrompt(remoteBuild: remote.build, currentBuild: currentBuild,
-                                            skippedBuild: skippedBuild, sparkSkipped: sparkSkipped,
-                                            snoozedBuild: snoozedBuild, snoozedUntil: snoozedUntil, now: Date()) else { return }
-                guard !contacting, !controller.updater.sessionInProgress else { return }
+                guard allowsPrompt(remote.build), !contacting, controller.updater.canCheckForUpdates,
+                      !controller.updater.sessionInProgress else { return }
                 NSApp.activate(ignoringOtherApps: true)
                 controller.updater.checkForUpdates()
             } catch UpdateAccessError.authorization {
@@ -297,7 +321,6 @@ final class Updates: ObservableObject {
             controller.updater.checkForUpdates()
             return
         }
-        snoozedBuild = nil
         checkOnline()
     }
 
@@ -324,10 +347,9 @@ final class Updates: ObservableObject {
     }
 
     private func checkOnline(token: String? = nil) {
-        guard canCheck, !contacting else { return }
-        if controller.updater.sessionInProgress {
-            NSApp.activate(ignoringOtherApps: true)
-            controller.updater.checkForUpdates()
+        // Credential validation is independent of Sparkle readiness, even during an install.
+        guard !contacting, token != nil || canCheck else {
+            problem = "正在检查更新，请稍后重新验证。"
             return
         }
         contacting = true
@@ -338,6 +360,10 @@ final class Updates: ObservableObject {
                     availableVersion = remote.version
                 }
                 contacting = false
+                guard controller.updater.canCheckForUpdates else {
+                    if token != nil { problem = "更新访问已验证并保存。当前更新任务结束后可再次检查。" }
+                    return
+                }
                 NSApp.activate(ignoringOtherApps: true)
                 controller.updater.checkForUpdates()
             } catch {

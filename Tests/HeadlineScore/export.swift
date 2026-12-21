@@ -21,6 +21,15 @@ import AppKit
 
         let route = HeadlineRoute.command(HeadlineCommand(kind:.chatgpt,executable:URL(fileURLWithPath:"/usr/bin/false"),model:"test",effort:""))
         let request = "严格按选段剪成短片。只要原声，不要提示音。"
+        let named = "严格按选段剪成短片，不要标题，背景音乐用《良宵引》，特效音用《按键轻响》。"
+        let mixed = try await ClassroomCut.finish(project,base:project,request:named,model:model,headlineRoute:route) { _ in }.project
+        let assets = mixed.clips.filter { $0.kind == .audio }.compactMap { mixed.asset($0.assetID)?.name }
+        precondition(assets.contains(where:{ $0.contains("良宵引") }) && assets.contains("按键轻响"))
+        let again = try await ClassroomCut.finish(mixed,base:mixed,request:named,model:model,headlineRoute:route) { _ in }
+        precondition(again.project == mixed)
+        let manual = try await ClassroomCut.finish(project,base:project,request:"剪成短片，不要标题，不要动配乐，不加特效音",model:model,headlineRoute:route) { _ in }
+        precondition(manual.project.clips == project.clips)
+        print("PASS applied music and cue, repeated cut and manual opt-out")
         let result = try await ClassroomCut.finish(project,base:project,request:request,model:model,headlineRoute:route) { print($0) }
         let draft = result.project
         print(result.summary)

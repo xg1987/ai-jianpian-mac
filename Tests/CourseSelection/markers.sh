@@ -23,9 +23,10 @@ struct CourseExcerpt: Codable {
     func containsSpeech(in project:Project) -> Bool { true }
 }
 struct SavedDocument: Codable { var project:Project }
+enum ClassroomCut { static func lastEffect(in project:Project) -> String? { nil } }
 enum ClassroomDefaults {
     static func moveSamples(from old:String,to key:String) {}
-    static func remember(_ project:Project,token:String) {}
+    static func remember(_ project:Project,token:String,accent:String?) {}
 }
 enum ReverseAudio {
 SWIFT
@@ -54,10 +55,13 @@ cat <<'SWIFT'
         try FileManager.default.createDirectory(at:file.deletingLastPathComponent(),withIntermediateDirectories:true)
         let range = CourseTopics.rangeKey(10...60)
         isolated.set([range],forKey:"courseCuts."+legacy)
+        isolated.set(try JSONEncoder().encode([legacy+":"+range:"案例"]),forKey:ChannelReports.priorAnglesKey)
         let learner = CourseTopics()
         let key = await learner.loadCompleted(for:source,file:file)
         learner.flush()
         precondition(key == CourseTopics.sourceKey(b) && key != legacy)
+        let movedPrior = try JSONDecoder().decode([String:String].self,from:isolated.data(forKey:ChannelReports.priorAnglesKey)!)
+        precondition(movedPrior == [key+":"+range:"案例"])
         precondition(learner.completed[key] == [range])
         let sentences = [CourseReviewSentence(paragraph:0,start:10.001,end:60.02,text:"原话")]
         let picks = [CourseRecommendation(paragraph:0,first:0,last:0,title:"标题",reason:"原因")]

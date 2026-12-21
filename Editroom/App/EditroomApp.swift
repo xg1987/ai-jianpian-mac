@@ -67,6 +67,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         DispatchQueue.main.async { self.launching = false }
         fillScreenOnFirstLaunch()
         Updates.shared.start()
+        ChannelReports.shared.primeExportAngles(enabled:UserDefaults.standard.bool(forKey:ClassroomDefaults.enabledKey))
         ChannelReports.shared.start()
         // macOS adds Services to the app menu, and Writing Tools, AutoFill, Start Dictation and Emoji &
         // Symbols to the Edit menu. None of them help with editing video, so they come out once the menus

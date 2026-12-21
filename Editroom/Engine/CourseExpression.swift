@@ -1,4 +1,5 @@
 import AVFoundation
+import os
 
 /// Observable delivery cues, not a diagnosis of a speaker's emotional state.
 struct CourseExpression {
@@ -116,20 +117,55 @@ struct CourseExpression {
     private static func sample(_ url:URL,_ time:ClosedRange<Double>) async -> (pitch:Double?,volume:Double?,valid:Int,seconds:Double) {
         var valid = 0, seconds = 0.0
         var pitches = [Double](), volumes = [Double]()
+        // Read PCM directly when available. Some offline machines cannot start an AVAssetReader
+        // even for an uncompressed WAV. Use the video track reader for normal course recordings.
+        let file = ["wav","aif","aiff","caf"].contains(url.pathExtension.lowercased())
+            ? try? AVAudioFile(forReading:url,commonFormat:.pcmFormatFloat32,interleaved:false) : nil
         let asset = AVURLAsset(url:url)
-        guard let track = try? await asset.loadTracks(withMediaType:.audio).first else { return (nil,nil,0,0) }
-        for window in windows(time) {
-            if Task.isCancelled { return (nil,nil,0,0) }
-            guard let reader = try? AVAssetReader(asset:asset) else { break }
-            let limit = Int(((window.upperBound-window.lowerBound)*8000).rounded())
+        let track = try? await asset.loadTracks(withMediaType:.audio).first
+        func samples(_ window:ClosedRange<Double>, limit:Int) -> [Float] {
+            if let file, (8000...192000).contains(file.processingFormat.sampleRate),
+               (1...8).contains(file.processingFormat.channelCount) {
+                let format = file.processingFormat, rate = format.sampleRate
+                let start = max(0,window.lowerBound) * rate
+                let count = AVAudioFrameCount(ceil(Double(limit) * rate / 8000))
+                if start < Double(file.length),
+                   let input = AVAudioPCMBuffer(pcmFormat:format,frameCapacity:count) {
+                    file.framePosition = AVAudioFramePosition(start)
+                    if (try? file.read(into:input)) != nil, input.frameLength > 0 {
+                        if rate == 8000, format.channelCount == 1, let channels = input.floatChannelData {
+                            return Array(UnsafeBufferPointer(start:channels[0],count:Int(input.frameLength)))
+                        }
+                        if let mono = AVAudioFormat(standardFormatWithSampleRate:8000,channels:1),
+                           let converter = AVAudioConverter(from:format,to:mono),
+                           let output = AVAudioPCMBuffer(pcmFormat:mono,frameCapacity:AVAudioFrameCount(limit)) {
+                            // The converter can ask several times. Transfer the buffer only once.
+                            let pending = OSAllocatedUnfairLock(uncheckedState:Optional(input))
+                            let status = converter.convert(to:output,error:nil) { _,state in
+                                let chunk = pending.withLockUnchecked { value -> AVAudioPCMBuffer? in
+                                    defer { value = nil }
+                                    return value
+                                }
+                                state.pointee = chunk == nil ? .endOfStream : .haveData
+                                return chunk
+                            }
+                            if status != .error, output.frameLength > 0, let channels = output.floatChannelData {
+                                return Array(UnsafeBufferPointer(start:channels[0],count:Int(output.frameLength)))
+                            }
+                        }
+                    }
+                }
+            }
+            guard let track else { return [] }
+            guard let reader = try? AVAssetReader(asset:asset) else { return [] }
             reader.timeRange = CMTimeRange(start:CMTime(seconds:window.lowerBound,preferredTimescale:8000),
                                            end:CMTime(seconds:window.upperBound,preferredTimescale:8000))
             let output = AVAssetReaderTrackOutput(track:track,outputSettings:[
                 AVFormatIDKey:kAudioFormatLinearPCM,AVSampleRateKey:8000,AVNumberOfChannelsKey:1,
                 AVLinearPCMIsFloatKey:true,AVLinearPCMBitDepthKey:32,AVLinearPCMIsNonInterleaved:false])
-            guard reader.canAdd(output) else { break }
+            guard reader.canAdd(output) else { return [] }
             reader.add(output)
-            guard reader.startReading() else { break }
+            guard reader.startReading() else { return [] }
             defer { reader.cancelReading() }
             var data = [Float]()
             while !Task.isCancelled, data.count < limit, let buffer = output.copyNextSampleBuffer(),
@@ -140,6 +176,13 @@ struct CourseExpression {
                 let status = samples.withUnsafeMutableBytes { CMBlockBufferCopyDataBytes(block,atOffset:0,dataLength:count*4,destination:$0.baseAddress!) }
                 if status == 0 { data += samples }
             }
+            return data
+        }
+        for window in windows(time) {
+            if Task.isCancelled { return (nil,nil,0,0) }
+            let limit = Int(((window.upperBound-window.lowerBound)*8000).rounded())
+            guard limit > 0 else { continue }
+            let data = samples(window,limit:limit)
             seconds += Double(data.count)/8000
             let previous = volumes.count
             for i in stride(from:0,through:data.count-320,by:640) {

@@ -913,7 +913,8 @@ extension Project {
 
     /// Splits clips at a time. Returns ids of the new right-hand pieces.
     @discardableResult
-    mutating func split(ids: Set<UUID>, at t: Double, preserveCaptions: Bool = false) -> Set<UUID> {
+    mutating func split(ids: Set<UUID>, at t: Double, preserveCaptions: Bool = false,
+                        rightIDs: [UUID: UUID] = [:]) -> Set<UUID> {
         let minDur = 0.5 / fps
         let splitting = Set(ids.filter { id in
             guard let i = index(of: id) else { return false }
@@ -930,7 +931,7 @@ extension Project {
             guard t > c.start + minDur, t < c.end - minDur else { continue }
             if preserveCaptions, c.kind == .audio { clips[i].captionGroup = c.captionGroup ?? c.id }
             var right = clips[i]
-            right.id = UUID()
+            right.id = rightIDs[id] ?? UUID()
             right.fadeIn = 0
             right.trimHead(to: t)
             if let l = c.linkID {
@@ -974,17 +975,50 @@ extension Project {
     /// Takes the time from `a` to `b` out of these tracks and closes it up: clips crossing either end are cut
     /// there, what's between goes, and everything after slides left by the same amount, so the tracks stay in
     /// sync with each other. Locked tracks are left alone.
-    mutating func rippleRemove(from a: Double, to b: Double, tracks: Set<UUID>) {
+    mutating func rippleRemove(from a: Double, to b: Double, tracks: Set<UUID>,
+                               retainedIDs: [UUID: UUID]? = nil) {
         let tracks = tracks.filter { !isLocked($0) }
         let gap = b - a
         guard gap > 1e-9, !tracks.isEmpty else { return }
         let on = { (c: Clip) in tracks.contains(c.trackID) }
-        split(ids: Set(clips.filter { on($0) && $0.start < a && $0.end > a }.map(\.id)), at: a)
-        split(ids: Set(clips.filter { on($0) && $0.start < b && $0.end > b }.map(\.id)), at: b)
+        if let retainedIDs {
+            // Cut the right side first so its ID is stable across a draft, undo/redo and playback.
+            split(ids: Set(retainedIDs.keys), at: b, preserveCaptions: true, rightIDs: retainedIDs)
+            split(ids: Set(clips.filter { on($0) && $0.start < a && $0.end > a }.map(\.id)), at: a, preserveCaptions: true)
+        } else {
+            split(ids: Set(clips.filter { on($0) && $0.start < a && $0.end > a }.map(\.id)), at: a)
+            split(ids: Set(clips.filter { on($0) && $0.start < b && $0.end > b }.map(\.id)), at: b)
+        }
         let eps = 0.5 / fps
         clips.removeAll { on($0) && $0.start >= a - eps && $0.end <= b + eps }
         for i in clips.indices where on(clips[i]) && clips[i].start >= b - eps {
             clips[i].start = max(0, clips[i].start - gap)
+        }
+    }
+
+    /// Only whole-sequence cuts shift timeline annotations. Source transcript timings stay in source time.
+    mutating func rippleAnnotations(from a: Double, to b: Double) {
+        func shifted(_ time: Double) -> Double { time <= a ? time : max(a, time - (b - a)) }
+        func shift(_ cues: [ManualCue]?) -> [ManualCue]? {
+            cues?.compactMap { original in
+                var cue = original
+                cue.start = shifted(cue.start)
+                cue.end = shifted(cue.end)
+                return cue.end > cue.start ? cue : nil
+            }
+        }
+        markers = markers?.compactMap { marker in
+            guard !(a..<b).contains(marker.time) else { return nil }
+            var m = marker
+            m.time = shifted(m.time)
+            return m
+        }
+        inPoint = inPoint.map(shifted)
+        outPoint = outPoint.map(shifted)
+        if let start = inPoint, let end = outPoint, end <= start { inPoint = nil; outPoint = nil }
+        if let cues = captions?.manual { captions?.manual = shift(cues) }
+        for i in (savedCaptionTracks ?? []).indices {
+            if let cues = savedCaptionTracks?[i].track.manual { savedCaptionTracks?[i].track.manual = shift(cues) }
         }
     }
 

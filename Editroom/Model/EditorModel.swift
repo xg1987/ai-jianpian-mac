@@ -264,13 +264,12 @@ final class EditorModel: ObservableObject {
     private(set) var needsRestore: Bool
     private var rebuildOnWake = false
 
-    init(slot: String = "", background: Bool = false) {
+    init(slot: String = "", background: Bool = false, atLaunch: Bool = false) {
         self.slot = slot
         isBackground = background
         let args = CommandLine.arguments
-        needsRestore = !args.contains("--selftest") && !args.contains("--open")
+        needsRestore = atLaunch && !args.contains("--selftest") && !args.contains("--open")
         Self.openModels.add(self)
-        defer { sourcePreview.engine = engine }
         engine.onEnded = { [weak self] in
             guard let self else { return }
             if let end = self.engine.auditionEnd {
@@ -288,7 +287,7 @@ final class EditorModel: ObservableObject {
                 let start = self.loopSpan.start
                 self.viewerTime = start
                 self.engine.seek(to: start)
-                self.engine.play()
+                self.engine.play(from: start)
                 return
             }
             self.isPlaying = false
@@ -333,6 +332,7 @@ final class EditorModel: ObservableObject {
         Task {
             await BaseVideo.load()
             self.setNeedsRebuild()
+            guard atLaunch else { return }
             // `--open <project.room>` loads a project at launch.
             let args = CommandLine.arguments
             if slot.isEmpty, let i = args.firstIndex(of: "--open"), args.count > i + 1 {
@@ -408,8 +408,7 @@ final class EditorModel: ObservableObject {
                     try? await Task.sleep(nanoseconds: 4_000_000_000)
                     // The made-ahead frames for what's on the timeline, unless testing without them.
                     let made = Date()
-                    let videos = Set(self.project.clips.filter { $0.kind == .video }.compactMap(\.assetID))
-                    while !args.contains("exact"), !videos.allSatisfy({ self.media.scrubCache.has($0) }), Date().timeIntervalSince(made) < 120 {
+                    while !args.contains("exact"), self.media.scrubCache.isPreparing, Date().timeIntervalSince(made) < 120 {
                         try? await Task.sleep(nanoseconds: 100_000_000)
                     }
                     FileHandle.standardError.write(String(format: "SCRUB frames ready after %.1fs\n", Date().timeIntervalSince(made)).data(using: .utf8)!)
@@ -426,7 +425,7 @@ final class EditorModel: ObservableObject {
                     }
                     let secs = Date().timeIntervalSince(t0)
                     let stop = Date()
-                    while abs(self.engine.shownTime - self.playhead) > 1.5 / self.project.fps, Date().timeIntervalSince(stop) < 3 {
+                    while abs(self.engine.shownTime - self.playhead) > self.engine.frameTolerance, Date().timeIntervalSince(stop) < 3 {
                         try? await Task.sleep(nanoseconds: 2_000_000)
                     }
                     FileHandle.standardError.write(String(format: "SCRUB %@: viewer updated %.0f times a second, exact frame %.0f ms after stopping (shown %.3f, playhead %.3f)\n",
@@ -461,7 +460,7 @@ final class EditorModel: ObservableObject {
                         let t = d * (0.1 + 0.8 * Double((i * 7) % 24) / 24)
                         let asked = Date()
                         if exact { self.seek(to: t) } else { self.scrub(to: t) }
-                        while abs(self.engine.shownTime - self.playhead) > (exact ? 1.5 / self.project.fps : 0.8), Date().timeIntervalSince(asked) < 2 {
+                        while abs(self.engine.shownTime - self.playhead) > self.engine.frameTolerance, Date().timeIntervalSince(asked) < 2 {
                             try? await Task.sleep(nanoseconds: 1_000_000)
                         }
                         waits.append(Date().timeIntervalSince(asked) * 1000)
@@ -507,16 +506,23 @@ final class EditorModel: ObservableObject {
                     try? await Task.sleep(nanoseconds: 2_000_000_000)
                     ThemeStore.shared.theme = theme
                 }
-                // `--scrub-test` (testing): how long a hover-scrub frame takes once the strips are made.
-                if args.contains("--scrub-test") {
-                    try? await Task.sleep(nanoseconds: 12_000_000_000)
-                    for a in self.project.assets where a.kind == .video {
-                        var hits = 0
-                        let t0 = CACurrentMediaTime()
-                        for i in 0...100 where self.media.instantFrame(asset: a, at: Double(i) / 100) != nil { hits += 1 }
-                        let ms = (CACurrentMediaTime() - t0) * 1000 / 101
-                        FileHandle.standardError.write("SCRUB \(a.name) \(hits)/101 frames ready, \(String(format: "%.2f", ms)) ms each\n".data(using: .utf8)!)
+                // Exercise the same preview requests as a fast pass across a media tile.
+                if args.contains("--hover-test"), let asset = self.project.assets.first(where: { $0.kind == .video }) {
+                    try? await Task.sleep(nanoseconds: 2_000_000_000)
+                    let owner = UUID(), preview = self.sourcePreview
+                    var frames = 0, mismatches = 0, target = 0.0
+                    for i in 0..<120 {
+                        target = asset.duration * Double(i < 60 ? i : 120 - i) / 61
+                        preview.hover(asset, at: target, media: self.media, owner: owner) { [weak preview] image in
+                            frames += 1
+                            if preview?.current?.image !== image { mismatches += 1 }
+                        }
+                        try? await Task.sleep(nanoseconds: 16_000_000)
                     }
+                    try? await Task.sleep(nanoseconds: 400_000_000)
+                    let landed = preview.current?.time == target
+                    preview.endHover(owner: owner)
+                    FileHandle.standardError.write(Data("HOVER frames=\(frames) mismatches=\(mismatches) landed=\(landed)\n".utf8))
                 }
                 // `--media-menu header|empty` (testing): right-click the Media panel's header or the space under its list.
                 if let k = args.firstIndex(of: "--media-menu"), args.count > k + 1,
@@ -960,8 +966,8 @@ final class EditorModel: ObservableObject {
         catch { importError = ProjectFileIssue.opening(url, error: error) }
     }
 
-    func open(_ project: Project, from url: URL) {
-        load(project, url: url, offerLocate: true)
+    func open(_ project: Project, from url: URL, offerLocate: Bool = true) {
+        load(project, url: url, offerLocate: offerLocate)
         noteRecent(url)
         if !CommandLine.arguments.contains("--selftest"), !CommandLine.arguments.contains("--open") { lastSession = url.path }
     }
@@ -1063,7 +1069,10 @@ final class EditorModel: ObservableObject {
         body(&p)
         p.sanitize()
         guard p != project else { return }
-        if origin == .smartEdit { CourseTopics.shared.recordCut(p) }
+        if origin == .smartEdit {
+            ClassroomCut.noteAppliedAudio(p, replacing: project)
+            CourseTopics.shared.recordCut(p)
+        }
         undoStack.append(HistoryStep(project: project, origin: origin))
         if undoStack.count > 200 { undoStack.removeFirst() }
         redoStack.removeAll()
@@ -1130,7 +1139,11 @@ final class EditorModel: ObservableObject {
         guard let snapshot = liveSnapshot else { return }
         liveSnapshot = nil
         if snapshot != project {
-            if origin == .smartEdit { CourseTopics.shared.recordCut(project); cutReview.start(self, automatic: true) }
+            if origin == .smartEdit {
+                ClassroomCut.noteAppliedAudio(project, replacing: snapshot)
+                CourseTopics.shared.recordCut(project)
+                cutReview.start(self, automatic:true)
+            }
             undoStack.append(HistoryStep(project: snapshot, origin: origin))
             redoStack.removeAll()
             redoKnown.removeAll()
@@ -1302,7 +1315,7 @@ final class EditorModel: ObservableObject {
         lastTick = CACurrentMediaTime()
         if startOnTick {
             startOnTick = false
-            if isPlaying { engine.play() }
+            if isPlaying { engine.play(from: viewerTime) }
         }
         let current = viewerProject
         if isPlaying {
@@ -1318,7 +1331,7 @@ final class EditorModel: ObservableObject {
             if repeatPlayback, !engine.loopsItself, span.end > 0, viewerTime >= span.end - 1 / current.fps || !engine.isPlaying {
                 viewerTime = span.start
                 engine.seek(to: span.start)
-                engine.play()
+                engine.play(from: span.start)
             }
         } else if engine.loopSpan != nil {
             engine.loopSpan = nil
@@ -1492,18 +1505,18 @@ final class EditorModel: ObservableObject {
         guard let t else {
             if skimTime != nil {
                 skimTime = nil
-                if !isPlaying { engine.seek(to: playhead) }
+                settleWork?.cancel()
+                engine.endScrubFrames()
+                if !isPlaying { engine.returnFromSkim(to: playhead, cache: media.scrubCache) }
             }
             return
         }
         guard skimming, !isPlaying else { return }
         let time = min(max(0, project.snapFrame(t)), project.duration)
         guard time != skimTime else { return }
+        sourcePreview.endHover()
         skimTime = time
-        if !engine.showScrubFrame(at: time, cache: media.scrubCache) {
-            engine.seek(to: time, fast: true)
-        }
-        settleSoon()
+        previewScrub(at: time)
         scrubSound(at: time)
     }
 
@@ -1540,7 +1553,7 @@ final class EditorModel: ObservableObject {
         if onScreen, CACurrentMediaTime() - lastTick > 0.1 {
             startOnTick = true
         } else {
-            engine.play()
+            engine.play(from: viewerTime)
         }
         isPlaying = true
     }
@@ -1558,11 +1571,12 @@ final class EditorModel: ObservableObject {
         engine.auditionEnd = nil
         // Skip a redundant exact seek when the viewer is already showing the paused frame — avoids flushing
         // the hardware decoder and re-decoding from the previous keyframe on large 4K long-GOP files.
-        if abs(engine.shownTime - viewerTime) > 1.5 / max(current.fps, 1) || engine.seekInFlight {
+        if abs(engine.shownTime - viewerTime) > engine.frameTolerance || engine.seekInFlight {
             engine.seek(to: viewerTime)
         } else {
             engine.setPausedTime(viewerTime)
         }
+        engine.prepareScrub(at: viewerTime, cache: media.scrubCache)
         if originalPreview == nil, audioScrub { scrubber.prepare(project: project, media: media) }
     }
 
@@ -1572,6 +1586,7 @@ final class EditorModel: ObservableObject {
     }
 
     func seekViewer(to time: Double) {
+        startOnTick = false
         auditionToken = nil
         engine.auditionEnd = nil
         skimTime = nil
@@ -1585,11 +1600,13 @@ final class EditorModel: ObservableObject {
         viewerTime = originalPreview == nil ? snapped : min(snapped, viewerProject.duration)
         viewerClock.update(time: viewerTime, fps: viewerProject.fps)
         engine.seek(to: viewerTime)
+        engine.prepareScrub(at: viewerTime, cache: media.scrubCache)
     }
 
     /// Moving the playhead by dragging it: the viewer keeps up with the nearest frame it can show at
     /// once, and the exact frame follows when the drag rests for a moment or stops.
     func scrub(to time: Double) {
+        startOnTick = false
         returnToEditedPreview()
         skimTime = nil
         if isPlaying {
@@ -1597,12 +1614,18 @@ final class EditorModel: ObservableObject {
             isPlaying = false
         }
         playhead = max(0, project.snapFrame(time))
-        // A frame from the made-ahead ones at once if they're there; the player's own seek otherwise.
-        if !engine.showScrubFrame(at: playhead, cache: media.scrubCache) {
+        previewScrub(at: playhead)
+    }
+
+    private func previewScrub(at time: Double) {
+        settleWork?.cancel()
+        if engine.showScrubFrame(at: time, cache: media.scrubCache) {
+            engine.scheduleAudioPrime(at: time)
+            settleSoon()
+        } else {
             engine.endScrubFrames()
-            engine.seek(to: playhead, fast: true)
+            engine.seek(to: time, primeAudio: false)
         }
-        settleSoon()
     }
 
     /// Live-previews a paused edit at `time` (used while dragging keyframe/ramp graph dots): refreshes
@@ -1619,7 +1642,7 @@ final class EditorModel: ObservableObject {
         rebuildNow(refreshPlayer: false)
         if !engine.showScrubFrame(at: playhead, cache: media.scrubCache) {
             engine.endScrubFrames()
-            engine.seek(to: playhead, fast: moved)
+            engine.seek(to: playhead, primeAudio: !moved)
         }
     }
 
@@ -1644,11 +1667,9 @@ final class EditorModel: ObservableObject {
 
     /// The exact frame once scrubbing or skimming rests (the playhead's, or the skimmer's).
     private func settleSoon() {
-        settleWork?.cancel()
         let work = DispatchWorkItem { [weak self] in
             guard let self, !self.isPlaying else { return }
-            self.engine.endScrubFrames()
-            self.engine.seek(to: self.skimTime ?? self.playhead)
+            self.engine.settleAfterScrub(to: self.skimTime ?? self.playhead)
         }
         settleWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.09, execute: work)
@@ -1846,9 +1867,13 @@ final class EditorModel: ObservableObject {
             importCount -= 1
             var imported: [MediaAsset] = []
             var failed: [String] = []
+            var returned = Set<UUID>()
             for path in files {
                 defer { importCount -= 1 }
                 if let existing = project.assets.first(where: { $0.path == path }) {
+                    // Already in the library: if it went missing (or its file was replaced) and the file is
+                    // there now, it's opened again.
+                    returned.insert(existing.id)
                     imported.append(existing)
                     continue
                 }
@@ -1866,6 +1891,10 @@ final class EditorModel: ObservableObject {
                     unreadable.insert(path)
                     failed.append(URL(fileURLWithPath: path).lastPathComponent)
                 }
+            }
+            if !returned.isEmpty {
+                await reopenReturned(returned)
+                imported = imported.map { a in project.asset(a.id) ?? a }
             }
             for f in linked { importingFolders.remove(f.id) }
             let before = project.folders
@@ -3536,7 +3565,28 @@ final class EditorModel: ObservableObject {
         }
     }
 
+    func saveForAgent(to url: URL) throws {
+        guard write(to: url) else { throw MCPToolError(importError ?? "Could not save the project.") }
+    }
+
+    private(set) var loadingProject = false
+
+    func finishedLoading(within seconds: TimeInterval) async -> Bool {
+        let limit = Date().addingTimeInterval(seconds)
+        while needsRestore || loadingProject {
+            guard Date() < limit, !Task.isCancelled else { return false }
+            try? await Task.sleep(nanoseconds: 20_000_000)
+        }
+        return true
+    }
+
+    private(set) var loadedProjectID = UUID()
     func load(_ p: Project, url: URL?, offerLocate: Bool = false) {
+        loadedProjectID = UUID()
+        settleWork?.cancel()
+        skimTime = nil
+        sourcePreview.clear()
+        engine.endScrubFrames()
         cancelAutosave()
         lastRecovered = nil
         reportedAutosaveError = false
@@ -3571,14 +3621,20 @@ final class EditorModel: ObservableObject {
         setView(scrollX: 0)
         fitRows()
         setNeedsRebuild()
+        loadingProject = true
+        let loadID = loadedProjectID
         Task {
+            defer { if self.loadedProjectID == loadID { self.loadingProject = false } }
+            guard self.loadedProjectID == loadID else { return }
             let reconverted = await media.restore(p.assets)
+            guard self.loadedProjectID == loadID else { return }
             for i in self.project.assets.indices {
                 if let path = reconverted[self.project.assets[i].id] { self.project.assets[i].playablePath = path }
             }
             self.objectWillChange.send()
             self.setNeedsRebuild()
             await self.syncFolders()
+            guard self.loadedProjectID == loadID else { return }
             // Copies held for an unsaved project that's been left behind.
             if !CommandLine.arguments.contains("--selftest") { self.clearUnusedHeldMedia() }
             if offerLocate, !self.missingAssets.isEmpty { self.offerToLocateMissing() }
@@ -3637,6 +3693,12 @@ final class EditorModel: ObservableObject {
     /// re-exported from another app). Run when Editroom comes back to the front. A file still being
     /// written (its size or date still moving) is waited on, and looked at again a little later.
     func reloadChangedMedia() {
+        // Missing files put back while Editroom was in the background come back too.
+        if project.assets.contains(where: { a in
+            media.looksOffline(a) && MediaStore.FileStamp(a.path).map { reopenTried[a.id] != $0 } == true
+        }) {
+            Task { await reopenReturned() }
+        }
         guard !checkingDisk, !media.changedOnDisk(project.assets).isEmpty else { return }
         checkingDisk = true
         Task {
@@ -3651,6 +3713,30 @@ final class EditorModel: ObservableObject {
                 if settled.count == changed.count { return }
             }
         }
+    }
+
+    /// Missing items' files as they were when last tried, so an unreadable one isn't tried over and over.
+    private var reopenTried: [UUID: MediaStore.FileStamp] = [:]
+
+    /// Items whose files are back at the same place (put back after being deleted or moved away): opened
+    /// again, and their clips show them. With ids (imported again), those that are missing or whose file
+    /// isn't the one that was opened (deleted and put back while open); with nil, every missing one.
+    func reopenReturned(_ ids: Set<UUID>? = nil) async {
+        let back = Set(project.assets.filter { a in
+            guard (ids?.contains(a.id) ?? true), let stamp = MediaStore.FileStamp(a.path) else { return false }
+            guard media.isOffline(a) || (ids != nil && !media.changedOnDisk([a]).isEmpty) else { return false }
+            // Looked for on its own (coming back to Editroom): a file that couldn't be opened isn't tried
+            // again until it changes.
+            if ids == nil, reopenTried[a.id] == stamp { return false }
+            reopenTried[a.id] = stamp
+            return true
+        }.map(\.id))
+        guard !back.isEmpty else { return }
+        await reloadMedia(back)
+        for i in project.assets.indices where back.contains(project.assets[i].id) && !media.isOffline(project.assets[i]) {
+            project.assets[i].bookmark = Bookmark.make(project.assets[i].path)
+        }
+        setNeedsRebuild()
     }
 
     /// Opens library items' files again as they are on disk now (Reload from Disk). Clips keep their

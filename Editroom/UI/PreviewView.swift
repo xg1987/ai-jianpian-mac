@@ -81,12 +81,17 @@ final class PreviewSurface: NSView {
     }
 
     @objc private func step(_ sender: CADisplayLink) {
-        if let buffer = model.engine.pullFrame() {
+        let buffer = model.engine.isEmpty ? nil : model.engine.pullFrame()
+        if let buffer {
             current = buffer
             show(buffer)
         } else if model.engine.isEmpty, current != nil {
             current = nil
             layer?.contents = nil
+        }
+        if model.sourcePreview.waitingForTimelineFrame,
+           buffer != nil || model.engine.isEmpty || !model.isPlaying {
+            model.sourcePreview.clear()
         }
         model.tick()
     }

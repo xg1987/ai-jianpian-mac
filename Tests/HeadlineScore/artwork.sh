@@ -15,6 +15,7 @@ cat Editroom/UI/EditorTypeface.swift
 echo 'enum TextRenderer {'
 sed -n '/    static func font(_ style: TextStyle/,/^    }/p' Editroom/Engine/CompositionBuilder.swift
 echo '}'
+sed -n '/^enum CourseClaim {/,/^}/p' Editroom/Engine/CourseRecommendations.swift
 sed '/@MainActor private static var recent/,$d' Editroom/Magic/HeadlinePlanner.swift
 echo '}'
 sed -n '/^enum ClassroomLayout/,/^extension FirstFrameCover/{ /^extension FirstFrameCover/!p; }; /^private enum CoverArtwork/,/^}/p' Editroom/UI/CoverDesigner.swift

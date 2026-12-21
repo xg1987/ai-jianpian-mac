@@ -33,13 +33,9 @@ final class MediaRuntime: @unchecked Sendable {
             : nil
     }
     var generator: FrameGrabber?
-    /// Frames for hover-scrubbing a library tile: closer to the asked-for time than the filmstrip's.
-    lazy var scrubGenerator: FrameGrabber = makeGenerator(maximumSize: CGSize(width: 400, height: 240),
-                                                          tolerance: CMTime(value: 1, timescale: 10))
-
-    /// Full-size frames for showing a library item in the main viewer while hover-scrubbing it.
-    lazy var viewerGenerator: FrameGrabber = makeGenerator(maximumSize: CGSize(width: 1920, height: 1920),
-                                                           tolerance: CMTime(value: 1, timescale: 30))
+    var hasAlpha = false
+    lazy var viewerGenerator: FrameGrabber = makeGenerator(maximumSize: CGSize(width: 1920, height: 1920), tolerance: .zero)
+    lazy var secondViewerGenerator: FrameGrabber = makeGenerator(maximumSize: CGSize(width: 1920, height: 1920), tolerance: .zero)
 
     init(asset: AVURLAsset) { self.asset = asset }
 
@@ -82,9 +78,6 @@ final class MediaStore: ObservableObject {
     /// Called when a file's enhanced sound is ready, so the timeline can be rebuilt with it.
     var onAudioReady: ((UUID, URL) -> Void)?
     var onEnhanceReady: (() -> Void)?
-    /// Frames made ahead for hover-scrubbing Media items.
-    private let strips = ScrubStrips()
-    /// Frames for dragging the playhead and skimming without waiting on the decoder.
     let scrubCache = ScrubCache()
     /// Called when a file's reversed sound is ready, so the timeline can be rebuilt with it.
     var onReverseReady: (() -> Void)?
@@ -296,9 +289,7 @@ final class MediaStore: ObservableObject {
         stills[id] = nil
         thumbs = thumbs.filter { $0.key.asset != id }
         pendingThumbs = pendingThumbs.filter { $0.asset != id }
-        scrubFrames = scrubFrames.filter { $0.key.asset != id }
         stamps[id] = nil
-        strips.forget(id)
         scrubCache.forget(id)
     }
 
@@ -312,22 +303,14 @@ final class MediaStore: ObservableObject {
             rt.generator = gen
             makePoster(asset, rt)
             tagURLs[asset.id] = rt.asset.url
-            // The background work (all of it reading the file) waits a moment, so the poster and the
-            // timeline's frames, which someone is looking at, come first.
-            later { [weak self] in
-                self?.strips.make(asset.id, rt, duration: asset.duration)
-                if rt.sourceColor.isStandard { self?.scrubCache.make(asset.id, url: rt.asset.url, duration: asset.duration) }
+            if rt.sourceColor.isStandard {
+                scrubCache.register(asset.id, url: rt.asset.url, duration: asset.duration)
             }
         }
         if rt.audioTrack != nil {
             makeWaveform(asset.id, rt)
             onAudioReady?(asset.id, rt.asset.url)
         }
-    }
-
-    /// Background work on a newly opened file, a few seconds on.
-    private func later(_ work: @escaping @MainActor () -> Void) {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { MainActor.assumeIsolated { work() } }
     }
 
     struct ProbeInfo {
@@ -344,6 +327,7 @@ final class MediaStore: ObservableObject {
                 guard let (decodable, size, tf, rate, range) = try? await t.load(.isDecodable, .naturalSize, .preferredTransform, .nominalFrameRate, .timeRange),
                       decodable, size.width > 0, range.duration.seconds > 0 else { continue }
                 rt.videoTrack = t
+                rt.hasAlpha = (try? await t.load(.mediaCharacteristics))?.contains(.containsAlphaChannel) ?? false
                 rt.videoRange = range
                 rt.naturalSize = size
                 let rect = CGRect(origin: .zero, size: size).applying(tf)
@@ -457,46 +441,21 @@ final class MediaStore: ObservableObject {
         thumbs[ThumbKey(asset: id, ms: Int((time * 1000).rounded()))]
     }
 
-    private var scrubFrames: [ThumbKey: CGImage] = [:]
-
-    /// A hover-scrub frame made ahead, at once: the nearest to a point across the item (0 to 1). Nil
-    /// until its strip is made; asking moves it to the front of the line.
-    func instantFrame(asset: MediaAsset, at fraction: Double) -> CGImage? {
-        if let img = strips.frame(asset.id, at: fraction) { return img }
-        if let rt = runtimes[asset.id] { strips.make(asset.id, rt, duration: asset.duration, soon: true) }
-        return nil
-    }
-
-    /// A frame for hover-scrubbing a library tile. Cached frames come back at once; otherwise any
-    /// earlier request still in flight is dropped, so the frame keeps up with the mouse.
-    func scrubFrame(asset id: UUID, time: Double, completion: @escaping (CGImage) -> Void) {
-        let key = ThumbKey(asset: id, ms: Int((time * 1000).rounded()))
-        if let img = scrubFrames[key] { return completion(img) }
-        guard let rt = runtimes[id], rt.videoTrack != nil else { return }
-        let gen = rt.scrubGenerator
+    /// Always finish a request, including when the file changes or a decode is cancelled.
+    /// Otherwise the hover queue would never request the next position.
+    func viewerFrame(asset id: UUID, time: Double, secondReader: Bool = false, completion: @escaping @MainActor (CGImage?) -> Void) {
+        guard let rt = runtimes[id], rt.videoTrack != nil else { return completion(nil) }
+        let gen = secondReader ? rt.secondViewerGenerator : rt.viewerGenerator
         gen.cancelAllCGImageGeneration()
-        gen.generateCGImageAsynchronously(for: CMTime(seconds: time, preferredTimescale: 600)) { [weak self] cg, _, _ in
-            guard let cg else { return }
+        let range = rt.videoRange
+        let t = max(range.start.seconds, min(time, range.end.seconds - 1 / Double(CompositionBuilder.timescale)))
+        gen.generateCGImageAsynchronously(for: CompositionBuilder.time(t)) { [weak self, weak rt] cg, _, _ in
             Task { @MainActor in
-                guard let self, self.runtimes[id] === rt else { return }
-                if self.scrubFrames.count > 600 { self.scrubFrames.removeAll() }
-                self.scrubFrames[key] = cg
-                completion(cg)
+                guard let rt, self?.runtimes[id] === rt, let cg else { return completion(nil) }
+                // Match playback's Rec.709 tag rather than CoreMedia's lighter interpretation.
+                let shown = (cg.colorSpace?.name as String?) == "kCGColorSpaceCoreMedia709" ? (cg.copy(colorSpace: Self.rec709) ?? cg) : cg
+                completion(shown)
             }
-        }
-    }
-
-    /// A full-size frame for the main viewer. Any earlier request still in flight is dropped.
-    func viewerFrame(asset id: UUID, time: Double, cancelEarlier: Bool = true, completion: @escaping (CGImage) -> Void) {
-        guard let rt = runtimes[id], rt.videoTrack != nil else { return }
-        let gen = rt.viewerGenerator
-        if cancelEarlier { gen.cancelAllCGImageGeneration() }
-        gen.generateCGImageAsynchronously(for: CMTime(seconds: time, preferredTimescale: 600)) { cg, _, _ in
-            guard let cg else { return }
-            // Its values are the file's Rec.709 ones, as playback's are, but labelled "CoreMedia 709",
-            // which is shown lighter than playback; labelled Rec.709 it looks as playback does.
-            let shown = (cg.colorSpace?.name as String?) == "kCGColorSpaceCoreMedia709" ? (cg.copy(colorSpace: Self.rec709) ?? cg) : cg
-            Task { @MainActor in completion(shown) }
         }
     }
 

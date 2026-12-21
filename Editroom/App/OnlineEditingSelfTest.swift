@@ -123,6 +123,12 @@ enum OnlineEditingSelfTest {
             throw OnlineEditError("Gemini 最新模型或中文标签校验失败")
         }
 
+        guard OnlineEditor.deepseek.resolvedModel(nil) == "deepseek-flash",
+              OnlineEditor.deepseek.resolvedModel("deepseek-chat") == "deepseek-flash",
+              OnlineEditor.deepseek.resolvedModel("deepseek-v4-pro") == "deepseek-v4-pro",
+              OnlineEditor.qwen.resolvedModel("custom") == "custom" else {
+            throw OnlineEditError("模型配置迁移失败")
+        }
         let xml = """
         <?xml version="1.0" encoding="utf-8"?>
         <rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0">
@@ -194,6 +200,7 @@ private final class OnlineEditingFixture: URLProtocol {
             let functions = responses ? tools : tools.compactMap { $0["function"] as? [String: Any] }
             let names = Set(functions.compactMap { $0["name"] as? String })
             guard names.contains("get_project"), !names.contains("export"), !names.contains("save_project"),
+                  !names.contains("new_project"), !names.contains("open_project"),
                   names.contains("add_title") == (scenario != "assessment") else { throw OnlineEditError("工具权限错误") }
             if scenario == "ongoing" {
                 outstanding = true

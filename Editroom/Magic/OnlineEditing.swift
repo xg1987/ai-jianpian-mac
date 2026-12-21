@@ -20,7 +20,7 @@ enum OnlineEditor: String, CaseIterable, Identifiable {
         switch self {
         case .gemini: "gemini-2.5-flash"
         case .qwen: "qwen-plus"
-        case .deepseek: "deepseek-chat"
+        case .deepseek: "deepseek-flash"
         case .doubao: ""
         case .openai: "gpt-5-mini"
         case .grok: "grok-3-mini"
@@ -38,7 +38,12 @@ enum OnlineEditor: String, CaseIterable, Identifiable {
         }
     }
 
-    var modelID: String { UserDefaults.standard.string(forKey: "onlineEditor.model." + rawValue) ?? defaultModel }
+    func resolvedModel(_ saved: String?) -> String {
+        guard let name = saved?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty else { return defaultModel }
+        if self == .deepseek && name == "deepseek-chat" { return defaultModel }
+        return name
+    }
+    var modelID: String { resolvedModel(UserDefaults.standard.string(forKey: "onlineEditor.model." + rawValue)) }
     var savedBase: String {
         self == .openai ? baseURL : UserDefaults.standard.string(forKey: "onlineEditor.base." + rawValue) ?? baseURL
     }
@@ -142,7 +147,7 @@ private final class DirectEndpoint: NSObject, URLSessionTaskDelegate {
 @MainActor
 enum OnlineEditing {
     private static let session = URLSession(configuration: .ephemeral, delegate: DirectEndpoint(), delegateQueue: nil)
-    private static let unavailable: Set<String> = ["auto_edit", "import_media", "save_project", "export", "export_status",
+    private static let unavailable: Set<String> = ["auto_edit", "import_media", "new_project", "open_project", "save_project", "export", "export_status",
                                                   "download_media", "look_at_media", "get_frame", "note_media", "playback"]
 
     static func run(provider: OnlineEditor, modelID: String, key: String, endpoint: URL, brief: String, draft: MCPDraft,

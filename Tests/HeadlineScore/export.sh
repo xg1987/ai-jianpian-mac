@@ -5,13 +5,14 @@ cd "$(dirname "$0")/../.."
 out=$(mktemp -d)
 echo "Test outputs: $out"
 cp Editroom/Resources/{Base.mp4,ClassroomGold.png} "$out/"
+ditto Editroom/Resources/AudioLibrary "$out/AudioLibrary"
 sed '/^@main$/d' Editroom/App/EditroomApp.swift > "$out/EditroomApp.swift"
 # Disable live playback and the spare audio renderer pool in this headless video fixture. No audio
 # device or microphone is needed to render a silent video.
 sed '/^    init() {$/,/^    }$/c\
     init() {}
 ' Editroom/Engine/AudioScrubber.swift > "$out/AudioScrubber.swift"
-sed '/^        for _ in 0\.\.<Self.sparePoolSize {$/,/^        }$/d' Editroom/Engine/AudioStream.swift > "$out/AudioStream.swift"
+sed -E 's/static let sparePoolSize = [0-9]+/static let sparePoolSize = 0/' Editroom/Engine/AudioStream.swift > "$out/AudioStream.swift"
 # NSImage asks the menu bar for display hints in the blank preview plate
 # when running without a login session. Read the identical paper asset with
 # ImageIO in this test only. The actual title renderer stays unchanged.
@@ -21,12 +22,20 @@ sed '/^    static let blankPlate: CIImage? = {$/,/^    }()$/c\
 sources=()
 while IFS= read -r -d '' file; do sources+=("$file"); done < <(find Editroom -name '*.swift' ! -name EditroomApp.swift ! -name AudioScrubber.swift ! -name AudioStream.swift ! -name CoverDesigner.swift -print0)
 frameworks="${FRAMEWORKS:-$PWD/build/sparkle/Sparkle.xcframework/macos-arm64_x86_64}"
+main=Tests/HeadlineScore/export.swift
+if [[ "${1:-}" == "--timeline-tests" ]]; then main=Tests/ClassroomUpgrade/TimelineTests.swift; fi
 xcrun swiftc -swift-version 5 -D PERSONAL_SDK26 -F "$frameworks" -framework Sparkle -Xlinker -rpath -Xlinker "$frameworks" \
     -whole-module-optimization -num-threads 4 -parse-as-library -module-name Editroom \
     -target arm64-apple-macos14.0 -sdk "$(xcrun --sdk macosx26.5 --show-sdk-path)" \
-    "${sources[@]}" "$out/EditroomApp.swift" "$out/AudioScrubber.swift" "$out/AudioStream.swift" "$out/CoverDesigner.swift" Tests/HeadlineScore/export.swift -o "$out/Test"
+    "${sources[@]}" "$out/EditroomApp.swift" "$out/AudioScrubber.swift" "$out/AudioStream.swift" "$out/CoverDesigner.swift" "$main" -o "$out/Test"
+if [[ "${1:-}" == "--timeline-tests" ]]; then
+    mkdir -p "$out/home/Library/Application Support"
+    HOME="$out/home" CFFIXED_USER_HOME="$out/home" "$out/Test" --selftest "$out"
+    exit
+fi
 ffmpeg -loglevel error -f lavfi -i "testsrc2=size=640x360:rate=30:duration=3" -pix_fmt yuv420p "$out/clip.mp4"
-"$out/Test" "$out/clip.mp4" "$out"
+mkdir -p "$out/home/Library/Application Support"
+HOME="$out/home" CFFIXED_USER_HOME="$out/home" "$out/Test" "$out/clip.mp4" "$out"
 # HEADLINE_PLATES_ONLY=1 isolates title composition from AVFoundation video decoding.
 if [ "${HEADLINE_PLATES_ONLY:-0}" = 1 ]; then
     for label in provisional corrected; do

@@ -16,11 +16,13 @@ enum MCPTools {
     higher tracks cover lower ones) and audio tracks are A1, A2, …. A video with sound is placed as a \
     linked pair: moving, trimming or deleting either moves both. Placing, moving or trimming a clip, \
     title or solid over another on the same track overwrites what's underneath, as on the timeline. Start with \
-    get_project and list_media; analyze_media finds a clip's best moments or a song's beats; \
+    get_project and list_media. Preview potentially destructive timeline edits with dry_run=true and check overwrote before applying. \
+    Use remove_range with ranges for several cuts in original timeline seconds. analyze_media finds a clip's best moments or a song's beats; \
     look_at_media shows you a clip or photo, and get_frame shows you the cut; search_media finds shots by what they \
     show or what's said. After looking at a clip, save what you saw with note_media; list_media gives those notes \
     back next time, so trust a clip's notes and look again only for an exact frame. Each edit is shown to the person with your own cursor and can be undone with history. \
-    auto_edit builds a whole cut on its own, and export delivers it to a file (vertical, square or portrait too, at a \
+    new_project, open_project and save_project (with a path) start, open and save projects, each in its own tab; the \
+    other tools always work on the tab in front, and are refused if the person has changed tabs since your last call. auto_edit builds a whole cut on its own, and export delivers it to a file (vertical, square or portrait too, at a \
     loudness target).
     """
 
@@ -30,14 +32,23 @@ enum MCPTools {
 
     // MARK: Definitions
 
+    private static let previewTools: Set<String> = [
+        "add_clip", "add_title", "move_clip", "trim_clip", "duplicate_clip", "add_solid",
+        "split_clip", "delete_clips", "remove_range"
+    ]
+
     private static func tool(_ name: String, _ title: String, _ description: String, _ props: [String: Any] = [:],
                              required: [String] = [], readOnly: Bool = false) -> [String: Any] {
-        [
+        var properties = props
+        if previewTools.contains(name) {
+            properties["dry_run"] = ["type": "boolean", "description": "Preview changes without changing the project or undo history. Default false."]
+        }
+        return [
             "name": name,
             "title": title,
             "description": description,
-            "inputSchema": ["type": "object", "properties": props, "required": required] as [String: Any],
-            "annotations": ["readOnlyHint": readOnly, "destructiveHint": false, "openWorldHint": false],
+            "inputSchema": ["type": "object", "properties": properties, "required": required] as [String: Any],
+            "annotations": ["readOnlyHint": readOnly, "destructiveHint": previewTools.contains(name) || name == "save_project", "openWorldHint": false],
         ]
     }
     /// What an export with a loudness target came out at, measured from the file.
@@ -105,6 +116,11 @@ enum MCPTools {
                                                                      "text": ["type": "string", "description": "What it should say."]],
                                      "required": ["at", "text"]]]]),
             tool("split_clip", "Split clip", "Cuts only the specified clip in two with the blade. Returns the new right-hand pieces.", ["clip_id": str("A clip's id."), "at": num("Timeline time inside the clip.")], required: ["clip_id", "at"]),
+            tool("remove_range", "Remove time ranges", "Ripple-delete start to end or an array of non-overlapping or overlapping ranges in original timeline seconds. Locked tracks stay put. Omit tracks for the whole timeline, including markers and manual captions. One undo step.",
+                 ["start": ["type": "number"], "end": ["type": "number"],
+                  "ranges": ["type": "array", "minItems": 1, "maxItems": 128,
+                             "items": ["type": "object", "properties": ["start": ["type": "number"], "end": ["type": "number"]], "required": ["start", "end"]] as [String: Any]] as [String: Any],
+                  "tracks": ["type": "array", "minItems": 1, "items": ["type": "string"]] as [String: Any]]),
             tool("delete_clips", "Delete clips", "Deletes clips and anything linked to them.", ["clip_ids": ["type": "array", "items": ["type": "string"]], "ripple": ["type": "boolean", "description": "Close the gap left behind (default false)."]], required: ["clip_ids"]),
             tool("set_grade", "Color", "The Color effect (look, exposure, contrast, saturation, temperature, wheels) for video and photo clips; titles and solids have their own color. Leave out what shouldn't change.",
                  ["clip_ids": ["type": "array", "items": ["type": "string"]], "look": str("A look from list_looks, a .cube file path, or \"none\"."),
@@ -123,7 +139,13 @@ enum MCPTools {
             tool("playback", "Playback", "Play, pause or move the playhead.", ["action": ["type": "string", "enum": ["play", "pause", "seek"]], "time": num("For seek.")], required: ["action"]),
             tool("history", "Undo or redo", "Undoes or redoes the last change (each tool call is one change).", ["action": ["type": "string", "enum": ["undo", "redo"]]], required: ["action"]),
             tool("auto_edit", "Auto edit", "Builds a whole cut from the library on its own: best moments, cut to the beat of a song if there is one, titled. Replaces what's on the timeline (one undo brings it back)."),
-            tool("save_project", "Save project", "Saves the project to its file. A project that's never been saved has to be saved by the person."),
+            tool("new_project", "New project", "Starts an empty project, in a tab of its own (or the tab in front, if that's empty). What was open stays open in its tab. Every tool then works on the new one. Give a path to save it there straight away.",
+                 ["path": str("Where to save it, like ~/Movies/My Film.room. The folder has to exist, and there can't be a file there already. Without one it's Untitled until it's saved.")]),
+            tool("open_project", "Open project", "Opens an Editroom project file (.room) in a tab, or brings its tab to the front if it's open already, and answers once it's ready to edit. What was open stays open in its tab. Every tool then works on this one. Says which of its media can't be found.",
+                 ["path": str("The project file's path.")], required: ["path"]),
+            tool("save_project", "Save project", "Saves the project to its file. With a path, saves it there and carries on in that file, as Save As does; a project that's never been saved needs one.",
+                 ["path": str("Where to save it, like ~/Movies/My Film.room (default: the file it's in). The folder has to exist."),
+                  "overwrite": ["type": "boolean", "description": "Replace another project already at that path. Only if the person asked for it (default false)."]]),
         ] + moreDefinitions
     }
 
@@ -131,6 +153,11 @@ enum MCPTools {
 
     static func call(_ name: String, _ args: [String: Any], model: EditorModel, client: MCPServer.Client?,
                      draft: MCPDraft? = nil) async throws -> [[String: Any]] {
+        if let dry = args["dry_run"] {
+            guard previewTools.contains(name), CFGetTypeID(dry as CFTypeRef) == CFBooleanGetTypeID() else {
+                throw MCPToolError("dry_run must be a boolean on a tool that supports previews.")
+            }
+        }
         let who = client?.name ?? "Agent"
         draft?.called(name)
         /// The project as it is now: the Magic draft's while there is one.
@@ -175,7 +202,12 @@ enum MCPTools {
             }
             return json(["cover_title": title])
         case "get_project":
-            return json(projectJSON(p, title: model.title, playhead: draft?.playhead ?? model.playhead))
+            var info = projectJSON(p, title: model.title, playhead: draft?.playhead ?? model.playhead)
+            if draft == nil {
+                info["path"] = model.openPath ?? NSNull()
+                info["loading"] = model.loadingProject || model.needsRestore
+            }
+            return json(info)
 
         case "list_media":
             // Labels most of the library shares ("structure", "people" in a vlog) don't tell clips apart: left out.
@@ -310,7 +342,16 @@ enum MCPTools {
             guard asset.kind == .image || source < asset.duration - 0.05 else { throw MCPToolError("source_start is past the end of \(asset.name) (\(round3(asset.duration))s).") }
             let rest = asset.kind == .image ? 5 : asset.duration - source
             let length = max(1 / p.fps, min((args["duration"] as? Double) ?? rest, asset.kind == .image ? 3600 : rest))
-            let audioTrack = audioOnly ? track : (p.freeTrack(.audio, start: start, duration: length) ?? p.audioTracks.first?.id ?? TrackToken.newAudio)
+            var edits = [MagicEdit]()
+            let audioTrack: UUID
+            if audioOnly {
+                audioTrack = track
+            } else if let free = p.freeTrack(.audio, start:p.snapFrame(start),duration:p.snapFrame(length)) {
+                audioTrack = free
+            } else {
+                audioTrack = UUID()
+                if asset.hasAudio { edits.append(addTrackEdit(.audio, id:audioTrack)) }
+            }
             var clips = model.makeClips(.asset(asset.id), at: p.snapFrame(start), videoTrack: audioOnly ? (p.videoTracks.first?.id ?? track) : track,
                                         audioTrack: audioTrack)
             for i in clips.indices {
@@ -318,8 +359,12 @@ enum MCPTools {
                 clips[i].duration = p.snapFrame(length)
             }
             guard !clips.isEmpty else { throw MCPToolError("Couldn't make a clip from \(asset.name).") }
-            try await perform([.place(clips, asset: asset.id)], model, who, draft)
-            return json(["added": clips.map { ["id": $0.id.uuidString, "track": trackName($0.trackID, now()), "start": round3($0.start), "end": round3($0.end)] }])
+            edits.append(.place(clips, asset:asset.id))
+            let preview = args["dry_run"] as? Bool == true
+            let result = try await checkedEdit(edits, model, who, draft, preview: preview, before: p)
+            var reply:[String:Any] = ["added": clips.map { ["id": $0.id.uuidString, "track": trackName($0.trackID, result), "start": round3($0.start), "end": round3($0.end)] }]
+            if asset.kind == .video && !asset.hasAudio { reply["note"] = "原片没有音频，不新增音轨。" }
+            return json(reply) + overwrote(edits, in: p, after: result, preview: preview)
 
         case "add_title":
             let words = (args["text"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -347,8 +392,9 @@ enum MCPTools {
             var clip = Clip(trackID: track, kind: .text, start: p.snapFrame(start), duration: p.snapFrame(length))
             clip.text.string = ""
             edits += [.place([clip], asset: nil), .type(clip.id, words)]
-            try await perform(edits, model, who, draft)
-            return json(["added": ["id": clip.id.uuidString, "track": trackName(track, now()), "start": round3(clip.start), "end": round3(clip.end)]])
+            let preview = args["dry_run"] as? Bool == true
+            let result = try await checkedEdit(edits, model, who, draft, preview: preview, before: p)
+            return json(["added": ["id": clip.id.uuidString, "track": trackName(track, result), "start": round3(clip.start), "end": round3(clip.end)]]) + overwrote(edits, in: p, after: result, preview: preview)
 
         case "move_clip":
             let c = try clipArg(args, p)
@@ -358,8 +404,10 @@ enum MCPTools {
                 tracks[c.id] = try trackArg(name, p, kind: c.kind.trackKind)
             }
             let ids = Array(p.unlocked(p.linked([c.id])))
-            try await perform([.move(ids, from: c.start, to: p.snapFrame(start), tracks: tracks)], model, who, draft)
-            return json(clipsJSON(ids, now()))
+            let edits = [MagicEdit.move(ids, from: c.start, to: p.snapFrame(start), tracks: tracks)]
+            let preview = args["dry_run"] as? Bool == true
+            let result = try await checkedEdit(edits, model, who, draft, preview: preview, before: p)
+            return json(clipsJSON(ids, result)) + overwrote(edits, in: p, after: result, preview: preview)
 
         case "trim_clip":
             let c = try clipArg(args, p)
@@ -376,12 +424,12 @@ enum MCPTools {
                 if c.playsSource, let limit = p.sourceLimit(c) { latest = c.start + c.timelineSpan(from: c.sourceStart, to: limit) }
                 newEnd = p.snapFrame(min(latest, e))
             }
-            guard newEnd - newStart >= 1 / p.fps else { throw MCPToolError("That would leave the clip with no length.") }
+            guard newEnd - newStart >= 1 / p.fps - 1e-8 else { throw MCPToolError("That would leave the clip with no length.") }
             if newStart != c.start { edits.append(.trimHead(ids, from: c.start, to: newStart)) }
             if newEnd != c.end { edits.append(.trimTail(ids, from: c.end, to: newEnd)) }
-            guard !edits.isEmpty else { return json(clipsJSON(ids, p)) }
-            try await perform(edits, model, who, draft)
-            return json(clipsJSON(ids, now()))
+            let preview = args["dry_run"] as? Bool == true
+            let result = try await checkedEdit(edits, model, who, draft, preview: preview, before: p)
+            return json(clipsJSON(ids, result)) + overwrote(edits, in: p, after: result, preview: preview)
 
         case "set_speed":
             let c = try clipArg(args, p)
@@ -477,8 +525,10 @@ enum MCPTools {
             let ids = [c.id]
             var pieces: [UUID: UUID] = [:]
             for id in ids { pieces[id] = UUID() }
-            try await perform([.blade(ids, at: at, pieces: pieces, link: UUID())], model, who, draft)
-            return json(["left": clipsJSON(ids, now()), "right": clipsJSON(ids.compactMap { pieces[$0] }, now())])
+            let preview = args["dry_run"] as? Bool == true
+            let edits = [MagicEdit.blade(ids, at: at, pieces: pieces, link: UUID())]
+            let result = try await checkedEdit(edits, model, who, draft, preview: preview, before: p)
+            return json(["dry_run": preview, "left": clipsJSON(ids, result), "right": clipsJSON(ids.compactMap { pieces[$0] }, result)])
 
         case "delete_clips":
             let raw = args["clip_ids"] as? [String] ?? []
@@ -488,8 +538,68 @@ enum MCPTools {
             }
             let all = Array(p.unlocked(p.linked(Set(ids))))
             guard !all.isEmpty else { throw MCPToolError("Nothing to delete (locked tracks?).") }
-            try await perform([.remove(all, ripple: args["ripple"] as? Bool ?? false)], model, who, draft)
-            return text("Deleted \(all.count) clip\(all.count == 1 ? "" : "s").")
+            let preview = args["dry_run"] as? Bool == true
+            let edits = [MagicEdit.remove(all, ripple: args["ripple"] as? Bool ?? false)]
+            let result = try await checkedEdit(edits, model, who, draft, preview: preview, before: p)
+            return json(["dry_run": preview, "deleted": all.map(\.uuidString),
+                         "duration_before": round3(p.duration), "duration_after": round3(result.duration)])
+
+        case "remove_range":
+            let input: [[String: Any]]
+            if let values = args["ranges"] {
+                guard args["start"] == nil, args["end"] == nil, let list = values as? [[String: Any]],
+                      (1...128).contains(list.count) else { throw MCPToolError("Give start and end, or 1–128 ranges, not both.") }
+                input = list
+            } else { input = [args] }
+            let all = p.videoTracks + p.audioTracks
+            let tracks: Set<UUID>
+            if let raw = args["tracks"] {
+                guard let names = raw as? [String], !names.isEmpty else { throw MCPToolError("Give track names or omit tracks.") }
+                tracks = Set(try names.map { name in
+                    let label = name.trimmingCharacters(in: .whitespaces).uppercased()
+                    return try trackArg(label, p, kind: label.hasPrefix("A") ? .audio : .video)
+                })
+            } else {
+                tracks = Set(all.filter { !$0.locked }.map(\.id))
+            }
+            guard !tracks.isEmpty else { throw MCPToolError("Every track is locked.") }
+            let end = p.snapFrame(p.duration)
+            let ranges = try input.map { item -> Range<Double> in
+                let start = try numArg(item, "start"), stop = try numArg(item, "end")
+                let a = p.snapFrame(start), b = p.snapFrame(stop)
+                guard start >= 0, b > a, b <= end else {
+                    throw MCPToolError("Each range must contain at least one frame within the timeline.")
+                }
+                return a..<b
+            }.sorted { $0.lowerBound < $1.lowerBound }
+            var merged: [Range<Double>] = []
+            for range in ranges {
+                if let last = merged.last, range.lowerBound <= last.upperBound {
+                    merged[merged.count - 1] = last.lowerBound..<max(last.upperBound, range.upperBound)
+                } else { merged.append(range) }
+            }
+            let whole = args["tracks"] == nil
+            let cuts = merged.reversed().map { range -> (Range<Double>, [UUID: UUID]) in
+                var ids: [UUID: UUID] = [:]
+                for c in p.clips where tracks.contains(c.trackID) && c.start < range.upperBound && c.end > range.upperBound {
+                    ids[c.id] = UUID()
+                }
+                return (range, ids)
+            }
+            let edits = [MagicEdit.change(nil, "Ripple Delete") { q in
+                for (range, ids) in cuts {
+                    q.rippleRemove(from: range.lowerBound, to: range.upperBound, tracks: tracks, retainedIDs: ids)
+                    if whole { q.rippleAnnotations(from: range.lowerBound, to: range.upperBound) }
+                }
+            }]
+            let preview = args["dry_run"] as? Bool == true
+            let result = try await checkedEdit(edits, model, who, draft, preview: preview, before: p)
+            let changes = removalChanges(p, after: result, tracks: tracks, cuts: cuts)
+            return json(["dry_run": preview, "ranges": merged.map { ["start": round3($0.lowerBound), "end": round3($0.upperBound)] },
+                         "seconds": round3(merged.reduce(0) { $0 + ($1.upperBound - $1.lowerBound) }),
+                         "tracks": all.filter { tracks.contains($0.id) }.map { trackName($0.id, p) },
+                         "annotations_follow": whole, "changes": changes,
+                         "duration_before": round3(p.duration), "duration_after": round3(result.duration)])
 
         case "set_grade":
             let raw = args["clip_ids"] as? [String] ?? (args["clip_id"] as? String).map { [$0] } ?? []
@@ -650,9 +760,58 @@ enum MCPTools {
 
         case "save_project":
             try notInMagic()
-            guard model.fileURL != nil else { throw MCPToolError("This project has never been saved; ask the person to save it (File > Save).") }
-            guard model.save() else { throw MCPToolError(model.importError ?? "工程未保存。") }
-            return text("Saved.")
+            try Workspace.shared.checkReady()
+            if let overwrite = args["overwrite"], CFGetTypeID(overwrite as CFTypeRef) != CFBooleanGetTypeID() {
+                throw MCPToolError("overwrite must be a boolean.")
+            }
+            guard !model.needsRestore, !model.loadingProject, model.importCount == 0 else { throw MCPToolError("Editroom is still opening this project. Try again in a moment.") }
+            guard args["path"] != nil || model.fileURL != nil else {
+                throw MCPToolError("This project has never been saved. Give a path to save it to, or ask the person to save it (File > Save).")
+            }
+            let url = try args["path"].map { try saveTarget($0, for: model, overwrite: args["overwrite"] as? Bool ?? false) } ?? model.fileURL!
+            try model.saveForAgent(to: url)
+            return json(["saved": true, "name": model.title, "path": model.openPath ?? url.path])
+
+        case "new_project":
+            try notInMagic()
+            // Checked before anything opens, so a wrong path leaves no empty tab behind.
+            try await Workspace.shared.readyToSwitch()
+            let url = try args["path"].map { try saveTarget($0, for: nil, overwrite: false) }
+            let tab = try Workspace.shared.emptyTab()
+            if let url { try tab.saveForAgent(to: url) }
+            if let client { MCPServer.shared.didOpen(tab, for: client) }
+            return json(openedJSON(tab))
+
+        case "open_project":
+            try notInMagic()
+            let url = try pathArg(args["path"])
+            var folder: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: url.path, isDirectory: &folder), !folder.boolValue else { throw MCPToolError("There's no file at \(url.path).") }
+            guard EditorModel.isProjectFile(url) else { throw MCPToolError("\(url.lastPathComponent) isn't an Editroom project (.room). To add media, use import_media.") }
+            try await Workspace.shared.readyToSwitch()
+            let tab: EditorModel
+            let already = Workspace.shared.tab(holding: url)
+            if let already {
+                Workspace.shared.select(already)
+                guard Workspace.shared.active === already else { throw MCPToolError("Couldn't bring \(url.lastPathComponent)'s tab to the front.") }
+                tab = already
+            } else {
+                let project: Project
+                do { project = try PortableProject.read(url) }
+                catch { throw MCPToolError(ProjectFileIssue.opening(url, error: error)) }
+                tab = try Workspace.shared.emptyTab()
+                tab.open(project, from: url, offerLocate: false)
+            }
+            let openedID = tab.loadedProjectID
+            let ready = await tab.finishedLoading(within: 60)
+            guard Workspace.shared.active === tab, tab.loadedProjectID == openedID else {
+                throw MCPToolError("The project changed while opening. Check get_project before editing.")
+            }
+            if let client { MCPServer.shared.didOpen(tab, for: client) }
+            var out = openedJSON(tab)
+            if already != nil { out["was_open"] = true }
+            if !ready { out["note"] = "Its media is still loading. Wait a little before editing." }
+            return json(out)
 
         default:
             if let out = try await callMore(name, args, model: model, who: who, draft: draft) { return out }
@@ -660,7 +819,135 @@ enum MCPTools {
         }
     }
 
+    // MARK: Projects
+
+    /// A file's path as an agent gives it: whole, or from the home folder with ~.
+    private static func pathArg(_ value: Any?) throws -> URL {
+        guard let raw = (value as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { throw MCPToolError("path is needed.") }
+        let path = (raw as NSString).expandingTildeInPath
+        guard path.hasPrefix("/") else { throw MCPToolError("Give the whole path, starting with / or ~.") }
+        return URL(fileURLWithPath: path).standardizedFileURL
+    }
+
+    /// Where to save a project: always a .room file, in a folder that exists, and never over another file unless
+    /// that's asked for. `model` is the project being saved (nil: a new one).
+    private static func saveTarget(_ value: Any, for model: EditorModel?, overwrite: Bool) throws -> URL {
+        var url = try pathArg(value)
+        let fm = FileManager.default
+        var folder: ObjCBool = false
+        if fm.fileExists(atPath: url.path, isDirectory: &folder), folder.boolValue { throw MCPToolError("\(url.path) is a folder. Add a file name, like \(url.path)/My Film.room.") }
+        if let model, let own = model.fileURL, ExportSafety.sameFile(own, url) { return own }
+        if url.pathExtension.isEmpty { url = url.appendingPathExtension("room") }
+        guard url.pathExtension.lowercased() == "room" else { throw MCPToolError("Use a .room file name.") }
+        let parent = url.deletingLastPathComponent()
+        guard fm.fileExists(atPath: parent.path, isDirectory: &folder), folder.boolValue else { throw MCPToolError("There's no folder at \(parent.path).") }
+        if let model, let own = model.fileURL, ExportSafety.sameFile(own, url) { return own }
+        if Workspace.shared.tabs.contains(where: { $0 !== model && $0.openPath.map { ExportSafety.sameFile(URL(fileURLWithPath: $0), url) } == true }) {
+            throw MCPToolError("\(url.lastPathComponent) is open in another tab. Save under another name.")
+        }
+        if (try? fm.destinationOfSymbolicLink(atPath: url.path)) != nil {
+            throw MCPToolError("Choose a project file, not a symbolic link.")
+        }
+        if fm.fileExists(atPath: url.path, isDirectory: &folder) {
+            guard !folder.boolValue else { throw MCPToolError("\(url.path) is a folder.") }
+            guard overwrite else {
+                throw MCPToolError(model == nil ? "There's already a file at \(url.path). Choose another name, or use open_project to open it."
+                    : "There's already a file at \(url.path). Choose another name, or set overwrite if the person wants it replaced.")
+            }
+            guard (try? PortableProject.read(url)) != nil else {
+                throw MCPToolError("Refusing to replace a file that is not a readable project.")
+            }
+        }
+        return url
+    }
+
+    /// The project now in front, in short.
+    private static func openedJSON(_ model: EditorModel) -> [String: Any] {
+        let p = model.project
+        var d: [String: Any] = ["name": model.title, "path": model.openPath ?? NSNull(), "clips": p.clips.count, "media": p.assets.count,
+                                "sequence": ["width": p.width, "height": p.height, "fps": p.fps, "duration": round3(p.duration)]]
+        let missing = model.missingAssets
+        if !missing.isEmpty { d["missing_media"] = missing.map { ["name": $0.name, "path": $0.path] } }
+        return d
+    }
+
     // MARK: Performing
+
+    /// Report both sides of each cut. Only list a count for the untouched clips shifted earlier.
+    private static func removalChanges(_ p: Project, after q: Project, tracks: Set<UUID>,
+                                       cuts: [(Range<Double>, [UUID: UUID])]) -> [String: Any] {
+        let remaining = Dictionary(q.clips.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var shifted = 0
+        var changes: [[String: Any]] = []
+        for c in p.clips where tracks.contains(c.trackID) {
+            let retained = remaining[c.id]
+            guard cuts.contains(where: { $0.0.lowerBound < c.end && $0.0.upperBound > c.start }) else {
+                if let retained, abs(retained.start - c.start) > 1e-6 { shifted += 1 }
+                continue
+            }
+            var pieces = retained.map { [$0] } ?? []
+            for (_, ids) in cuts.reversed() {
+                if let id = ids[c.id], let part = remaining[id] { pieces.append(part) }
+            }
+            changes.append(["id": c.id.uuidString, "track": trackName(c.trackID, p),
+                            "change": pieces.isEmpty ? "removed" : pieces.count == 1 ? "trimmed" : "split",
+                            "was": ["start": round3(c.start), "end": round3(c.end)],
+                            "now": pieces.map { ["id": $0.id.uuidString, "start": round3($0.start), "end": round3($0.end)] as [String: Any] }])
+        }
+        return ["cut": changes, "shifted": shifted]
+    }
+
+    /// The preview follows the same edits and course boundary checks, without playing or committing them.
+    private static func checkedEdit(_ edits: [MagicEdit], _ model: EditorModel, _ who: String, _ draft: MCPDraft?,
+                                    preview: Bool, before: Project) async throws -> Project {
+        if edits.isEmpty { return before }
+        if preview {
+            var next = before
+            for edit in edits { edit.apply(&next, 1) }
+            if let excerpt = draft?.courseExcerpt, !excerpt.containsMedia(in: next) {
+                throw MCPToolError("这次修改越过了所选的原课片段。")
+            }
+            return next
+        }
+        try await perform(edits, model, who, draft)
+        return draft?.project ?? model.project
+    }
+
+    /// What placing, moving or trimming clips did to the clips underneath, as an extra note after the tool's result
+    /// (none if nothing was): the agent can't see a neighbour lose its start, or a linked sound go.
+    private static func overwrote(_ edits: [MagicEdit], in p: Project, after q: Project, preview: Bool) -> [[String: Any]] {
+        var kept = Set<UUID>()
+        for e in edits {
+            switch e {
+            case .place(let clips, _): kept.formUnion(clips.map(\.id))
+            case .move(let ids, _, _, _), .trimHead(let ids, _, _), .trimTail(let ids, _, _): kept.formUnion(ids)
+            default: break
+            }
+        }
+        let known = Set(p.clips.map(\.id))
+        let remaining = Dictionary(q.clips.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let pieces = Dictionary(grouping: q.clips.filter { !known.contains($0.id) && !kept.contains($0.id) }, by: \.trackID)
+        let eps = 1e-6
+        let hit = p.clips.filter { !kept.contains($0.id) }.compactMap { c -> [String: Any]? in
+            var left = remaining[c.id].map { [$0] } ?? []
+            left += (pieces[c.trackID] ?? []).filter { n in
+                n.kind == c.kind && n.assetID == c.assetID && n.start >= c.start - eps && n.end <= c.end + eps
+            }
+            left.sort { $0.start < $1.start }
+            if left.count == 1, abs(left[0].start - c.start) < eps, abs(left[0].end - c.end) < eps { return nil }
+            var d: [String: Any] = ["id": c.id.uuidString, "name": p.name(of: c), "kind": c.kind.rawValue, "track": trackName(c.trackID, p),
+                                    "change": left.isEmpty ? "removed" : left.count == 1 ? "trimmed" : "split",
+                                    "was": ["start": round3(c.start), "end": round3(c.end)]]
+            if !left.isEmpty { d["now"] = left.map { ["start": round3($0.start), "end": round3($0.end)] } }
+            return d
+        }
+        guard preview || !hit.isEmpty else { return [] }
+        let out: [String: Any] = ["dry_run": preview, "overwrote": hit, "note": preview
+            ? "Preview only. No changes applied. New IDs are temporary."
+            : "These clips were underneath and were overwritten. If that wasn't intended, undo with history; moving the clip away again doesn't bring them back."]
+        let data = (try? JSONSerialization.data(withJSONObject: out, options: [.prettyPrinted, .sortedKeys])) ?? Data()
+        return [["type": "text", "text": String(data: data, encoding: .utf8) ?? "{}"]]
+    }
 
     /// Plays edits with the agent's cursor and waits until they're done; during a Magic edit, just
     /// makes them in the draft.
@@ -675,15 +962,16 @@ enum MCPTools {
             }
             return draft.apply(edits)
         }
+        guard !MagicShow.isRunning, !MagicState.shared.busy, !model.needsRestore, !model.loadingProject else {
+            throw MCPToolError("The project is busy. Read the timeline again before editing.")
+        }
         reveal(edits, model)
         let color = Self.color(for: who)
         let start = AgentPresence.shared.take(who)
         await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
-            Task { @MainActor in
-                await MagicShow.perform(model: model, edits: edits, as: MagicShow.Performer(name: who, color: color, start: start) { _ in
-                    cont.resume()
-                })
-            }
+            MagicShow.perform(model: model, edits: edits, as: MagicShow.Performer(name: who, color: color, start: start) { _ in
+                cont.resume()
+            })
         }
     }
 
@@ -725,8 +1013,9 @@ enum MCPTools {
     // MARK: Arguments
 
     private static func numArg(_ args: [String: Any], _ key: String) throws -> Double {
-        if let d = args[key] as? Double { return d }
-        if let i = args[key] as? Int { return Double(i) }
+        if let n = args[key] as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(), n.doubleValue.isFinite {
+            return n.doubleValue
+        }
         throw MCPToolError("\(key) is needed, in seconds.")
     }
 
@@ -1555,8 +1844,10 @@ extension MCPTools {
                 n.start = at + (original.start - t0)
                 return n
             }
-            try await perform([.place(copies, asset: c.assetID)], model, who, draft)
-            return json(clipsJSON(copies.map(\.id), now()))
+            let edits = [MagicEdit.place(copies, asset: c.assetID)]
+            let preview = args["dry_run"] as? Bool == true
+            let result = try await checkedEdit(edits, model, who, draft, preview: preview, before: p)
+            return json(clipsJSON(copies.map(\.id), result)) + overwrote(edits, in: p, after: result, preview: preview)
 
         case "set_track":
             guard let tn = args["track"] as? String else { throw MCPToolError("track is needed (V1, A1…).") }
@@ -1601,8 +1892,9 @@ extension MCPTools {
             var solid = Clip(trackID: track, kind: .solid, start: start, duration: length)
             solid.color = color
             edits.append(.place([solid], asset: nil))
-            try await perform(edits, model, who, draft)
-            return json(clipsJSON([solid.id], now()))
+            let preview = args["dry_run"] as? Bool == true
+            let result = try await checkedEdit(edits, model, who, draft, preview: preview, before: p)
+            return json(clipsJSON([solid.id], result)) + overwrote(edits, in: p, after: result, preview: preview)
 
         case "set_solid_color":
             let c = try clipArg(args, p)

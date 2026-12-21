@@ -7,6 +7,10 @@ struct ChannelRow {
     let completion:Double?
     var account: String? = nil
     var workID: String? = nil
+    var retention3: Double? = nil
+    var comments: Int? = nil
+    var shares: Int? = nil
+    var saves: Int? = nil
 
     static func percent(_ value: String, header: String) -> Double? {
         let s = key(value).replacingOccurrences(of:"％",with:"%")
@@ -48,6 +52,10 @@ struct ChannelRow {
                   let v = column(["播放量","播放次数","播放数","播放","视频播放量"]),
                   let l = column(["点赞量","点赞次数","点赞","点赞数","喜欢数","喜欢","爱心数"]) else { continue }
             let c = column(["完播率","完播率(%)","完播率（%）","视频完播率","视频完播率(%)","视频完播率（%）"])
+            let retention = column(["3秒留存率","3s留存率","3秒留存","3秒播放率","3秒完播率","3秒留存率(%)","3秒留存率（%）","3s留存率(%)","3秒播放率(%)","3秒播放率（%）"])
+            let comments = column(["评论","评论数","评论量","评论次数"])
+            let shares = column(["转发","转发量","转发数","转发次数","分享","分享量","分享数","分享次数"])
+            let saves = column(["收藏","收藏量","收藏数","收藏次数"])
             let account = column(["视频号ID","账号ID","视频号账号","账号","视频号名称"])
             let workID = column(["作品ID","视频ID","作品id","视频id","作品编号"])
             func count(_ value:String) -> Int? {
@@ -64,7 +72,10 @@ struct ChannelRow {
                     return value.isEmpty ? nil : value
                 }
                 let rate = c.flatMap { col in field(col).flatMap { percent($0,header:head[col]) } }
-                return Self(title:r[t],views:views,likes:likes,completion:rate,account:field(account),workID:field(workID))
+                let early = retention.flatMap { col in field(col).flatMap { percent($0,header:head[col]) } }
+                return Self(title:r[t],views:views,likes:likes,completion:rate,account:field(account),workID:field(workID),
+                            retention3:early,comments:field(comments).flatMap(count),shares:field(shares).flatMap(count),
+                            saves:field(saves).flatMap(count))
             }
         }
         return []
@@ -86,6 +97,25 @@ struct ChannelRow {
             return ChannelRow.key(row.title) == ChannelRow.key(title)
         }
     }
+    static let priorAnglesKey = "course.priorExportAngles.v1"
+
+    // One-time migration for people who enabled learning after exporting their first courses.
+    // No titles, transcripts, metrics or manually linked posts become learning samples.
+    func primeExportAngles(enabled:Bool) {
+        guard defaults.object(forKey:Self.priorAnglesKey) == nil else { return }
+        guard enabled else {
+            defaults.set(Data(),forKey:Self.priorAnglesKey)
+            return
+        }
+        guard let registered = try? JSONDecoder().decode([String:Work].self,
+                from:defaults.data(forKey:registry) ?? Data("{}".utf8)) else { return }
+        let prior = registered.compactMapValues { item -> String? in
+            guard item.manual == false, let angle = item.angle, !angle.isEmpty else { return nil }
+            return angle
+        }
+        if let data = try? JSONEncoder().encode(prior) { defaults.set(data,forKey:Self.priorAnglesKey) }
+    }
+
     private let defaults = UserDefaults.standard
     private let registry = "course.channelWorks"
     private let feedback = "courseSelectionFeedbackV1"
@@ -121,9 +151,7 @@ struct ChannelRow {
                 entry.angle = next.angle ?? entry.angle
                 if let prior, prior.account != next.account || prior.workID != next.workID ||
                     (next.workID == nil && ChannelRow.key(prior.title) != ChannelRow.key(next.title)) {
-                    entry.views = 0
-                    entry.likes = 0
-                    entry.completion = nil
+                    entry = SelectionFeedback(angle:entry.angle,vote:entry.vote,account:next.account)
                 }
                 history[token] = entry
             }
@@ -191,7 +219,14 @@ struct ChannelRow {
             guard let angle = works[token]?.angle ?? history[token]?.angle else { result.missingAngle += 1; continue }
             var entry = history[token] ?? SelectionFeedback(angle:angle)
             entry.angle = angle
-            entry.views = row.views; entry.likes = row.likes; entry.completion = row.completion
+            entry.views = row.views
+            entry.likes = row.likes
+            entry.completion = row.completion
+            entry.retention3 = row.retention3
+            entry.comments = row.comments
+            entry.shares = row.shares
+            entry.saves = row.saves
+            entry.account = row.account ?? works[token]?.account
             history[token] = entry
             result.matched += 1
         }
@@ -225,11 +260,17 @@ struct ChannelRow {
 
 struct ChannelReportPanel:View {
     @ObservedObject private var sync = ChannelReports.shared
+    @AppStorage("courseSelectionFeedbackV1") private var records = Data()
+    @AppStorage(ClassroomDefaults.enabledKey) private var learning = false
     @Environment(\.dismiss) var dismiss
     var body:some View {
         VStack(alignment:.leading,spacing:14) {
             Text("视频号 · 本地报表同步").font(.headline)
             Text("将作品报表存入专用目录。App 运行时每分钟检查最新一份，优先按手动关联的作品 ID 或标题匹配，更新播放量、点赞数和完播率，保留手动评价。")
+            Text("有对应列时也读取 3 秒留存、评论、转发和收藏。").font(.caption)
+            Text(SelectionFeedback.recap((try? JSONDecoder().decode([String:SelectionFeedback].self,from:records)) ?? [:]))
+                .font(.callout).fixedSize(horizontal:false,vertical:true)
+            if !learning { Text("持续学习已关闭，发布数据暂不参与偏好排序。").font(.caption) }
             Text("无单位的 0 至 1 按比例换算，1 表示 100%。带 % 的数值或列名按百分数读取。").font(.caption)
             if let dir = sync.directory { Text(dir.path).font(.caption).textSelection(.enabled) }
             Text(sync.status).foregroundStyle(.secondary)

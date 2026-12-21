@@ -10,13 +10,14 @@ struct ScrubSource {
     var reversedLength: Double? = nil
 
     func time(at t: Double) -> Double {
-        let s = clock.source(at: t - 1e-4)
+        let s = clock.source(at: t - RenderLayer.cutTolerance)
         return reversedLength.map { $0 - s } ?? s
     }
 }
 
 /// One visual element on the timeline, already resolved for a specific render size.
 struct RenderLayer {
+    static let cutTolerance = 1e-4
     enum Source {
         case track(CMPersistentTrackID, CGImagePropertyOrientation)
         case image(CIImage)
@@ -132,6 +133,7 @@ struct RenderLayer {
 
 /// A single instruction spans the whole timeline; the compositor resolves what is visible per frame.
 final class TimelineInstruction: NSObject, AVVideoCompositionInstructionProtocol {
+    var drawing: DrawingActivity?
     let timeRange: CMTimeRange
     let enablePostProcessing = false
     let containsTweening = true
@@ -241,8 +243,11 @@ class TimelineCompositor: NSObject, AVVideoCompositing {
         lock.lock()
         let gen = generation
         lock.unlock()
+        let drawing = (request.videoCompositionInstruction as? TimelineInstruction)?.drawing
+        drawing?.begin()
         queue.async { [weak self] in
-            guard let self else { return }
+            defer { drawing?.end() }
+            guard let self else { request.finishCancelledRequest(); return }
             self.lock.lock()
             let stale = gen != self.generation
             self.lock.unlock()
@@ -285,15 +290,16 @@ class TimelineCompositor: NSObject, AVVideoCompositing {
     }
 
     private static func compose(_ instruction: TimelineInstruction, request: AVAsynchronousVideoCompositionRequest) -> CIImage {
-        let t = request.compositionTime.seconds + 1e-4
+        let sourceTime = request.compositionTime.seconds
+        let t = sourceTime + RenderLayer.cutTolerance
         // HDR: the frame's values as they are; what they mean (HLG or Rec.709) is said per layer below.
         let raw: [CIImageOption: Any]? = instruction.hdr ? [.colorSpace: NSNull()] : nil
         return compose(instruction, at: t, output: request.renderContext.size) { _, layer in
             let buffer: CVPixelBuffer?
             switch layer.source {
             case .track(let id, _): buffer = request.sourceFrame(byTrackID: id)
-            case .reversed(let frames, _, let limit, let clock, let length): buffer = frames.frame(before: length - clock.source(at: t - 1e-4), limit: limit)
-            case .decoded(let frames, _, let limit, let clock): buffer = frames.frame(at: clock.source(at: t - 1e-4), limit: limit)
+            case .reversed(let frames, _, let limit, let clock, let length): buffer = frames.frame(before: length - clock.source(at: sourceTime), limit: limit)
+            case .decoded(let frames, _, let limit, let clock): buffer = frames.frame(at: clock.source(at: sourceTime), limit: limit)
             default: buffer = nil
             }
             return buffer.map { CIImage(cvPixelBuffer: $0, options: raw) }
