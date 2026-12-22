@@ -74,6 +74,70 @@ enum DirectorTests {
                     ["每天读书时间是几点？","8点，"],"answer split before the end of its range")
         print("PASS spoken question and answer share a unit, no split inside a token")
         let excerpt = CourseExcerpt(assetID:asset.id,time:0...36,text:lines.joined(),topic:"孩子为什么不说话",selectionAngle:"提问")
+        // A scene can precede the question. The recurring subject must connect
+        // that scene to the advice, even when the label comes after 10 seconds.
+        let story = ["但是","茶园里的日照很短。","山里经常有雾。","露水干得晚。",
+                     "茶园采茶要等露水干。","湿叶容易受损。","手上留一点空隙。","不要用手捏紧。","鲜叶要及时摊开。"]
+        let timed = Transcript(words:story.enumerated().map { i,text in
+            Transcript.Word(start:i == 1 ? 0.3 : Double(i)*4,end:i == 0 ? 0.3 : Double(i+1)*4,text:text)
+        },language:"zh")
+        let lesson = CourseExcerpt(assetID:asset.id,time:0...36,text:story.joined(),topic:"采茶",selectionAngle:"场景")
+        let rows = Director.clauses(Director.lines(p,script:timed,source:asset.id))
+        let choices = Director.windows(rows,excerpt:lesson,fps:p.fps)
+        try require(rows.map(\.text).joined() == story.joined() && !choices.contains { $0.first == 0 } &&
+                    choices.contains { $0.first == 1 && $0.last == rows.count-1 },"connector boundaries")
+        let fixed = try Director.candidate(.init(first:1,last:rows.count-1,subject:"茶园"),input:p,
+                                           blocks:rows,excerpt:lesson,script:timed,attempt:1)
+        try require(fixed.focus.opening.hasPrefix("茶园") && fixed.project.clips.allSatisfy {
+            abs($0.sourceStart-0.3) < 0.001 && abs($0.duration-35.7) < 0.001
+        } && !Director.topicBridge(fixed.lines,subject:"茶园",topic:["捏紧"]),"lost context or unrelated payoff")
+        try require(CourseContinuity.startsWithLink("所以说先考虑这个") &&
+                    CourseContinuity.startsWithLink("第二个例子") && !CourseContinuity.startsWithLink("茶树"),
+                    "candidate list disagrees with audio audit")
+        var oral = rows
+        let landing = oral.count - 3
+        oral[landing].words[0].text = "所以鲜叶要留点空隙，"
+        try require(Director.windows(oral,excerpt:lesson,fps:p.fps).contains {
+            $0.first == 1 && $0.last == landing
+        },"missing spoken conclusion before another example")
+        oral[landing+1].words[0].text = "但是不能只看这一点。"
+        try require(!Director.windows(oral,excerpt:lesson,fps:p.fps).contains {
+            $0.first == 1 && $0.last == landing
+        },"contradiction was cut away")
+        var merged = rows[1]
+        merged.words[0].text = "但是茶园里没有阳光。"
+        try require(Director.clauses([merged]).first?.text == merged.text,"trim guessed inside a corrected word")
+        do {
+            _ = try await Director.select(p,excerpt:lesson,script:timed,status:{ _ in }) { _,_,_ in
+                throw CancellationError()
+            }
+            throw MCPToolError("cancelled edit was applied")
+        } catch is CancellationError {}
+        var original = p
+        original.courseSelection = lesson
+        var rejects = 0
+        do {
+            _ = try await Director.select(original,excerpt:lesson,script:timed,status:{ _ in }) { _,_,_ in
+                rejects += 1
+                return try JSONEncoder().encode(Director.RangeChoice(first:-1,last:-1,subject:""))
+            }
+            throw MCPToolError("editorial rejection marked as approved")
+        } catch let refusal as Director.NeedsReview {
+            guard let review = Director.reviewDraft(original,excerpt:lesson,reason:refusal.reason) else {
+                throw MCPToolError("intact selected speech disappeared")
+            }
+            try require(rejects == 3 && review.clips == original.clips &&
+                        review.courseSelection?.reviewPassed == false &&
+                        review.courseSelection?.isEditoriallyComplete(in:review) == false &&
+                        original.courseSelection?.reviewPassed == nil,"unverified draft counted as a finished edit")
+        }
+        for i in original.clips.indices { original.clips[i].duration = 22 }
+        try require(Director.reviewDraft(original,excerpt:lesson,reason:"test") == nil,"partial draft replaced original")
+        original = p
+        original.courseSelection = lesson
+        original.clips.removeLast()
+        try require(Director.reviewDraft(original,excerpt:lesson,reason:"test") == nil,"missing audio accepted")
+        print("PASS precise link trim, later theme, refusal, review-only draft, alignment and learning")
         var manual = excerpt
         manual.selectionAngle = nil
         try require(!Director.concreteSubject("之后") && !Director.concreteSubject("那么") &&
@@ -127,6 +191,12 @@ enum DirectorTests {
         var fragmentOnly = p
         for i in fragmentOnly.clips.indices { fragmentOnly.clips[i].duration = 6.13 }
         try require(!short.isEditoriallyComplete(in:fragmentOnly),"a six second fragment was learned as a finished edit")
+        let hand = CourseExcerpt(assetID:asset.id,time:0...6.13,text:"原段")
+        fragmentOnly.courseSelection = hand
+        let trial = Director.reviewDraft(fragmentOnly,excerpt:hand,reason:"手动",manual:true)
+        try require(Director.reviewDraft(fragmentOnly,excerpt:hand,reason:"自动") == nil &&
+                    trial?.clips == fragmentOnly.clips && trial?.courseSelection?.reviewPassed == false,
+                    "short clip must require explicit manual action")
         do {
             try Director.checkWindow(short,duration:17.34)
             throw MCPToolError("short recommendation escaped preflight")

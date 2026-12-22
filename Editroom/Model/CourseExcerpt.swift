@@ -14,7 +14,7 @@ struct CourseExcerpt: Codable, Equatable {
     var reviewPassed: Bool? = nil
 
     func isEditoriallyComplete(in draft: Project) -> Bool {
-        guard containsSpeech(in:draft) else { return false }
+        guard reviewPassed != false, containsSpeech(in:draft) else { return false }
         guard selectionAngle != nil || reviewIssue != nil else { return true }
         let voice = draft.clips.filter { $0.assetID == assetID && $0.kind == .audio && $0.playsSource }
         let span = (voice.map(\.end).max() ?? 0) - (voice.map(\.start).min() ?? 0)

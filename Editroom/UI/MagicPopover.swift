@@ -10,6 +10,7 @@ struct MagicRequestForm: View {
     @ObservedObject var voice: MagicVoice
     @ObservedObject var connections = AgentConnect.shared
     @ObservedObject var server = MCPServer.shared
+    @ObservedObject private var editState = MagicState.shared
 
     /// A draft belongs to its project across sidebar and window presentations.
     private var request: String {
@@ -39,6 +40,11 @@ struct MagicRequestForm: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             if hasEdit {
+                if let selection = model.project.courseSelection, selection.reviewPassed == false {
+                    Label("待复核草稿 · 已保留原选段，可继续编辑", systemImage:"pencil.line")
+                        .font(.caption).foregroundStyle(.orange)
+                        .help(selection.reviewIssue ?? "请核对原声开头和结尾")
+                }
                 HStack {
                     CutReviewBar(model: model, review: model.cutReview)
                     if model.project.firstFrameCover?.classroomPlate != nil ||
@@ -47,9 +53,16 @@ struct MagicRequestForm: View {
                     }
                 }
             }
-            if model.courseExcerpt != nil {
+            if let excerpt = model.courseExcerpt {
                 HStack {
                     Button("课堂剪辑偏好") { editingPreferences.toggle() }
+                    if model.project.clips.isEmpty {
+                        Button("原段试剪") {
+                            ClassroomCut.startExcerpt(excerpt,request:"",model:model,trialOnly:true)
+                        }
+                        .help("在本机将所选原声、画面和字幕放入时间线，保留完整范围，不调用大模型。")
+                        .disabled(ai.running || editState.busy || editState.stage != nil)
+                    }
                     if !editingPreference.isEmpty {
                         Toggle("本次采用", isOn: $usePreference)
                     }

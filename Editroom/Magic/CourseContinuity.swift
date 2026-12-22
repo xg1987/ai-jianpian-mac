@@ -13,6 +13,13 @@ enum CourseContinuity {
         s.filter { $0.isLetter || $0.isNumber }.lowercased()
     }
 
+    // The candidate list and the final audio audit must agree on these starts.
+    static let introductoryLinks = ["所以说","但是","可是","然而","因此","所以"]
+    static func startsWithLink(_ text: String) -> Bool {
+        let head = key(text)
+        return (introductoryLinks + ["第二个","第三个"]).contains(where:head.hasPrefix)
+    }
+
     static func unresolved(_ ending: String, following: String) -> Bool {
         let tail = String(key(ending).suffix(70))
         let next = String(key(following).prefix(20))
@@ -192,7 +199,7 @@ extension CourseContinuity {
             }
             let opening = String(words.prefix(50).map(\.text).joined().prefix(44))
             let ending = String(words.suffix(85).map(\.text).joined().suffix(75))
-            if previous == nil, ["但是","可是","然而","因此","所以","第二个","第三个"].contains(where:key(opening).hasPrefix) {
+            if previous == nil, startsWithLink(opening) {
                 add(.context,c.start,"开场从承接词开始。回听前一句，核对原因、对比对象或列举顺序。")
             }
             if previous == nil || jump {

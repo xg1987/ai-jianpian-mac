@@ -43,7 +43,7 @@ enum ClassroomCut {
         MagicState.shared.stage = nil
     }
 
-    static func startExcerpt(_ excerpt: CourseExcerpt, request: String, model: EditorModel, story: CourseStoryPlan? = nil, repair: CourseStoryPlan.Repair = .init()) {
+    static func startExcerpt(_ excerpt: CourseExcerpt, request: String, model: EditorModel, story: CourseStoryPlan? = nil, repair: CourseStoryPlan.Repair = .init(), trialOnly: Bool = false) {
         let state = MagicState.shared
         guard excerptTask == nil, !state.busy, state.stage == nil, !MagicAgent.shared.running else { return }
         var clips = model.clips(for: excerpt)
@@ -92,9 +92,10 @@ enum ClassroomCut {
                     model.magicNote = .init(agent: nil, text: "原课声音未就绪，请检查原片后重试。", changed: false)
                     return
                 }
-                let result = try await finish(draft, base: base, request: "严格按选段剪成短片。\n" + request, model: model, excerpt: excerpt, story: story, repair: repair) { state.status = $0 }
+                let result = try await finish(draft, base: base, request: "严格按选段剪成短片。\n" + request, model: model, excerpt: excerpt, story: story, repair: repair, trialOnly:trialOnly) { state.status = $0 }
                 try Task.checkCancellation()
-                guard model.project == base, model.fileURL == file, model.courseExcerpt == excerpt, excerpt.containsSpeech(in: result.project) else {
+                guard model.project == base, model.fileURL == file, Workspace.shared.active === model,
+                      model.courseExcerpt == excerpt, excerpt.containsSpeech(in: result.project) else {
                     model.magicNote = .init(agent: nil, text: "工程或选段有变化，请核对后重试。", changed: false)
                     return
                 }
@@ -231,7 +232,7 @@ enum ClassroomCut {
     }
 
     static func finish(_ input: Project, base: Project, request: String, model: EditorModel, excerpt: CourseExcerpt? = nil, proposedTitle: String? = nil, headlineRoute: HeadlineRoute = .local, story: CourseStoryPlan? = nil, repair: CourseStoryPlan.Repair = .init(),
-                       status: (String) -> Void) async throws -> Outcome {
+                       trialOnly:Bool = false, status: (String) -> Void) async throws -> Outcome {
         guard !assessmentOnly(request) else { throw MCPToolError("本次只分析，未修改时间线。") }
         var project = input
         project.classroomBackground = true
@@ -262,19 +263,37 @@ enum ClassroomCut {
         var focus: HeadlinePlan.Focus?
         var checkedWords: String?
         var continuityEdits = [String]()
-        if story == nil, let excerpt,
+        var pendingReview: String?
+        if trialOnly {
+            let notice = "已按你的选择保留整段原声，未执行 AI 复审。"
+            guard base.clips.isEmpty, story == nil, let excerpt,
+                  let original = ClassroomDirector.reviewDraft(project,excerpt:excerpt,reason:notice,manual:true)
+            else { throw MCPToolError("原段试剪仅适用于空时间线和完整的原声音画。") }
+            project = original
+            pendingReview = notice
+        } else if story == nil, let excerpt,
            ClassroomDirector.shouldDirect(request,excerpt:excerpt,fresh:base.clips.isEmpty) {
             status("正在分析原选段的开场和主题")
             if model.media.transcript(excerpt.assetID) == nil, let url = model.media.soundURL(excerpt.assetID) {
                 _ = await Transcripts.shared.ready(url)
             }
             guard let script = model.media.transcript(excerpt.assetID) else { throw MCPToolError("讲稿未就绪，无法核对前三秒。") }
-            let directed = try await ClassroomDirector.edit(project,excerpt:excerpt,script:script,route:headlineRoute,status:status)
-            project = directed.project
-            project.courseSelection?.reviewPassed = true
-            focus = directed.focus
-            checkedWords = HeadlinePlan.transcript(directed.lines)
-            continuityEdits.append("第 \(directed.attempt) 轮复审通过，前三秒「\(directed.focus.opening)」，主线「\(directed.focus.subject)」，收获「\(directed.gain)」")
+            do {
+                let directed = try await ClassroomDirector.edit(project,excerpt:excerpt,script:script,route:headlineRoute,status:status)
+                project = directed.project
+                project.courseSelection?.reviewPassed = true
+                focus = directed.focus
+                checkedWords = HeadlinePlan.transcript(directed.lines)
+                continuityEdits.append("第 \(directed.attempt) 轮复审通过，前三秒「\(directed.focus.opening)」，主线「\(directed.focus.subject)」，收获「\(directed.gain)」")
+            } catch let refusal as ClassroomDirector.NeedsReview {
+                try Task.checkCancellation()
+                guard let original = ClassroomDirector.reviewDraft(project,excerpt:excerpt,reason:refusal.reason) else {
+                    throw refusal
+                }
+                project = original
+                pendingReview = refusal.reason
+                status("正在保留原选段和同步字幕，供你继续剪辑")
+            }
         }
         let speech = project.defaultCaptionTargets
         for index in project.clips.indices where base.clip(project.clips[index].id) == nil {
@@ -333,7 +352,7 @@ enum ClassroomCut {
                 project.captionFixes = fixes
                 continuityEdits.append("已按预览校正成语用字")
             }
-        } else if focus == nil, let excerpt, base.clips.isEmpty, let script = model.media.transcript(excerpt.assetID) {
+        } else if focus == nil, pendingReview == nil, let excerpt, base.clips.isEmpty, let script = model.media.transcript(excerpt.assetID) {
             var proposal = project
             let edits = CourseContinuity.refine(&proposal, excerpt:excerpt, script:script, request:request)
             if !edits.isEmpty {
@@ -383,6 +402,11 @@ enum ClassroomCut {
         }
         if blocks.isEmpty && !omitted(["字幕"]) { warnings.append("本次未取得可显示的原声字幕") }
         try Task.checkCancellation()
+        if let pendingReview {
+            let duration = String(format:"%.1f",project.duration)
+            let notice = "待复核草稿，保留原选段 \(duration) 秒、\(blocks.count) 条字幕。可直接调整时间线或撤销后重选。未自动添加标题和配乐。"
+            return Outcome(project:project, summary:notice + pendingReview + warnings.joined(separator:"。"))
+        }
         let end = videos.map(\.end).max() ?? 0
         if !omitted(["标题", "封面"]), let first = videos.first {
             status("正在生成课堂封面和固定标题")
