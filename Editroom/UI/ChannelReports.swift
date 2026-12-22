@@ -87,6 +87,7 @@ struct ChannelRow {
     struct Work: Codable {
         var title: String
         var angle: String?
+        var theme: String? = nil
         // Registrations made before this flag existed may be manual. Preserve them on re-export.
         var manual: Bool? = nil
         var account: String? = nil
@@ -132,7 +133,7 @@ struct ChannelRow {
     func work(_ token: String) -> Work? { works[token] }
 
     @discardableResult
-    func register(_ token: String, title: String, angle: String?, manual: Bool = false,
+    func register(_ token: String, title: String, angle: String?, theme: String? = nil, manual: Bool = false,
                   account: String = "", workID: String = "") -> Bool {
         guard !ChannelRow.key(title).isEmpty else { return false }
         let account = account.trimmingCharacters(in:.whitespacesAndNewlines)
@@ -140,11 +141,12 @@ struct ChannelRow {
         do {
             var index = try JSONDecoder().decode([String:Work].self,from:defaults.data(forKey:registry) ?? Data("{}".utf8))
             let prior = index[token]
-            var next = Work(title:title,angle:angle ?? prior?.angle,manual:manual,
+            var next = Work(title:title,angle:angle ?? prior?.angle,theme:theme ?? prior?.theme,manual:manual,
                             account:account.isEmpty ? nil : account,workID:workID.isEmpty ? nil : workID)
             if !manual, let prior, prior.manual != false {
                 next = prior
                 next.angle = angle ?? prior.angle
+                next.theme = theme ?? prior.theme
             }
             var history = try JSONDecoder().decode([String:SelectionFeedback].self,from:defaults.data(forKey:feedback) ?? Data("{}".utf8))
             if var entry = history[token] {
@@ -153,6 +155,7 @@ struct ChannelRow {
                     (next.workID == nil && ChannelRow.key(prior.title) != ChannelRow.key(next.title)) {
                     entry = SelectionFeedback(angle:entry.angle,vote:entry.vote,account:next.account)
                 }
+                entry.theme = next.theme ?? entry.theme
                 history[token] = entry
             }
             index[token] = next
@@ -219,6 +222,7 @@ struct ChannelRow {
             guard let angle = works[token]?.angle ?? history[token]?.angle else { result.missingAngle += 1; continue }
             var entry = history[token] ?? SelectionFeedback(angle:angle)
             entry.angle = angle
+            entry.theme = works[token]?.theme ?? entry.theme
             entry.views = row.views
             entry.likes = row.likes
             entry.completion = row.completion
@@ -270,7 +274,7 @@ struct ChannelReportPanel:View {
             Text("有对应列时也读取 3 秒留存、评论、转发和收藏。").font(.caption)
             Text(SelectionFeedback.recap((try? JSONDecoder().decode([String:SelectionFeedback].self,from:records)) ?? [:]))
                 .font(.callout).fixedSize(horizontal:false,vertical:true)
-            if !learning { Text("持续学习已关闭，发布数据暂不参与偏好排序。").font(.caption) }
+            Text(learning ? "学习已开启 · 按话题和表达方式调整智能与偏好排序。导出偏好仅用于偏好排序。" : "持续学习已关闭，发布数据暂不参与智能和偏好排序。").font(.caption)
             Text("无单位的 0 至 1 按比例换算，1 表示 100%。带 % 的数值或列名按百分数读取。").font(.caption)
             if let dir = sync.directory { Text(dir.path).font(.caption).textSelection(.enabled) }
             Text(sync.status).foregroundStyle(.secondary)
@@ -295,6 +299,7 @@ struct ChannelReportPanel:View {
 struct ChannelLink: View {
     let token:String
     let angle:String
+    let theme:String?
     @State private var editing = false
     @State private var title = ""
     @State private var account = ""
@@ -319,7 +324,7 @@ struct ChannelLink: View {
                 HStack {
                     Button("取消") { editing = false }
                     Button("保存并匹配") {
-                        if ChannelReports.shared.register(token,title:title,angle:angle,manual:true,account:account,workID:workID) {
+                        if ChannelReports.shared.register(token,title:title,angle:angle,theme:theme,manual:true,account:account,workID:workID) {
                             editing = false
                         } else { error = ChannelReports.shared.status }
                     }.disabled(ChannelRow.key(title).isEmpty)

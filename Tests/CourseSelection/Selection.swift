@@ -7,10 +7,17 @@ final class CourseTopics {
     enum Provider { case fixture }
     enum TopicError: Error { case badResponse }
     var requests = 0
+    var audienceAnswers = [[String:Any]]()
+    var audiencePrompts = [String]()
     var selected: ClosedRange<Int>?
     var reviewed = [[Int]]()
     func reply(instruction:String,prompt:String,schema:[String:Any],with provider:Provider,temperature:Double,outputTokens:Int=450) async throws -> Data {
         let fields = schema["required"] as! [String]
+        if fields.contains("riskLine") {
+            audiencePrompts.append(prompt)
+            guard !audienceAnswers.isEmpty else { throw TopicError.badResponse }
+            return try JSONSerialization.data(withJSONObject:audienceAnswers.removeFirst())
+        }
         if fields.contains("ids") { throw TopicError.badResponse }
         if fields.contains("quote") { return try JSONEncoder().encode(["quote":"这里有一个完整的课堂实例"]) }
         if fields.contains("verdict") { requests += 1 }
@@ -57,5 +64,38 @@ final class CourseTopics {
             precondition(rejected == nil)
         }
         print("PASS narrowed recommendation rechecked, new evidence, weak and out-of-range choices rejected")
+
+        let homework = "孩子越催越不动，到底在等什么？孩子担心一动笔就被挑错。把选择还给孩子。"
+        precondition(!CourseClaim.supportedPitch(title:"辅导作业互相指责？把选择还给孩子",reason:"陪孩子写作业",source:homework))
+        precondition(!CourseClaim.supportedPitch(title:"孩子越催越不动",reason:"家长和孩子互相指责",source:homework))
+        precondition(!CourseClaim.supportedPitch(title:"夫妻开始闹别扭？把选择还给孩子",reason:"为什么",source:homework))
+        precondition(CourseClaim.supportedPitch(title:"孩子越催越不动，原来是怕被挑错",reason:"家长担心孩子",source:homework))
+        let audience = CourseTopics()
+        let answer: [String:Any] = ["theme":"亲子教育","audience":"陪写作业的家长","motive":"怕孩子落下",
+            "opening":"直接提出困境","risk":"中间解释过长","takeaway":"先听孩子怎么选",
+            "line":0,"riskLine":0,"hook":18,"empathy":17,"insight":16,"value":19,"coherence":20]
+        let variations: [[String:Any]] = [[:],["riskLine":1],["line":-1],["theme":"未知"],
+                                         ["hook":21],["takeaway":"  "],["coherence":8],["hook":5],["value":6]]
+        audience.audienceAnswers = variations.map { answer.merging($0) { _,new in new } }
+        let sample = Array(saved.prefix(variations.count)) + [saved.last!]
+        let ranked = await audience.rankedRecommendations(sample,sentences:sentences,with:.fixture) { _ in }
+        precondition(audience.audiencePrompts.count == variations.count)
+        precondition(audience.audiencePrompts.allSatisfy { $0.contains("实际前三秒") && $0.contains("具体做法说明") && !$0.contains("记录") })
+        let valid = ranked.first!
+        precondition(valid.audienceReview?.score == 90 && valid.priority == true && valid.reviewTier == 0)
+        precondition(ranked.dropFirst().allSatisfy { $0.priority != true })
+        precondition(ranked.filter { $0.reviewTier == 1 }.count == 5)
+        precondition(ranked.filter { $0.reviewTier == 2 }.count == 3 && ranked.last?.reviewTier == 3)
+        let restored = try JSONDecoder().decode([CourseRecommendation].self,from:JSONEncoder().encode(ranked))
+        precondition(restored == ranked)
+        let prefix = "先让孩子试一试。"
+        let trimmed = CourseReviewSentence(paragraph:0,start:0,end:8,text:prefix+"接下来换个话题。",
+            wordEnds:[.init(offset:(prefix as NSString).length,time:4)])
+        var limited = saved[0]
+        limited.lastPrefix = prefix
+        audience.audienceAnswers = [answer]
+        _ = try await audience.audienceReview(limited,sentences:[trimmed],with:.fixture)
+        precondition(audience.audiencePrompts.last!.contains(prefix) && !audience.audiencePrompts.last!.contains("换个话题"))
+        print("PASS exact retained words, score bounds, evidence IDs, attention tiers, persistence, no alternative promotion")
     }
 }

@@ -164,6 +164,7 @@ extension EditorModel {
                 if let picks = topics.recommendations[asset.url] {
                     reading?.recommendations = picks
                     reading?.recommendationRevision = CourseRecommendation.revision
+                    reading?.recommendationContext = topics.contexts[asset.url]
                 }
             }
         }

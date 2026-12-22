@@ -248,6 +248,16 @@ final class MagicAgent: ObservableObject {
         }
     }
 
+    /// The course picker explicitly selects Codex independently of the clipping API preference.
+    func courseCodexCommand() -> HeadlineCommand {
+        refreshCodexCatalog()
+        let saved = UserDefaults.standard.string(forKey:"magicModel.chatgpt")
+        let option = codexOptions.first { $0.id == saved } ?? codexOptions.first
+        let effort = UserDefaults.standard.string(forKey:"magicEffort.chatgpt") ?? ""
+        let level = option?.efforts.contains(effort) == true ? effort : (option?.defaultEffort ?? "")
+        return HeadlineCommand(kind:.chatgpt,executable:AgentConnect.shared.codexCLI,model:option?.id ?? "",effort:level)
+    }
+
     /// The chosen model: the one picked last time if it's still offered, or the first.
     func model(for kind: Kind) -> String {
         let options = models(for: kind)

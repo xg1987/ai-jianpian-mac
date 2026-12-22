@@ -217,7 +217,7 @@ struct EditroomApp: App {
     init() {
         // `--mcp`: a go-between for an AI agent, with no window. Never returns.
         MCPBridge.runIfRequested()
-        UserDefaults.standard.register(defaults: ["speechLanguage": "zh_CN"])
+        UserDefaults.standard.register(defaults: ["speechLanguage": "zh_CN", ClassroomDefaults.enabledKey: true])
         SelfTest.runIfRequested()
         FormatCheck.runIfRequested()
     }

@@ -111,7 +111,6 @@ private struct GeneralSettings: View {
     @AppStorage(EditorModel.autosaveKey) private var autosave = true
     @AppStorage(FCPXMLExporter.enabledKey) private var fcpxmlExport = false
     @AppStorage(ClassroomDefaults.enabledKey) private var learnExports = false
-    @AppStorage(CourseTopics.cloudEnabledKey) private var useCloudTopics = false
     @State private var cacheBytes: Int64 = CacheMaintenance.cacheSizeBytes()
 
     var body: some View {
@@ -164,12 +163,11 @@ private struct GeneralSettings: View {
                             }
                         }
                 }
-                SettingsRow("整课讲稿云端精选", detail: "开启后优先使用已配置 API 密钥的云端大模型筛选爆款选题，否则默认使用本机模型（不弹出钥匙串请求）。") {
-                    Toggle("", isOn: $useCloudTopics)
-                        .toggleStyle(.switch)
-                        .labelsHidden()
-                        .controlSize(.small)
-                        .tint(Theme.accent)
+                SettingsRow("整课选题模型", detail: "本机优先用 Apple 或千问。ChatGPT 使用 Codex 登录，云端 API 使用已配置的密钥。切换模型后会重新选题。") {
+                    CourseModelMenu()
+                }
+                SettingsRow("目标观众", detail: "根据原话判断具体处境和收获，切换后重新选题。") {
+                    CourseAudienceMenu()
                 }
             }
             SettingsSection("Export") {
@@ -241,6 +239,46 @@ private struct SpeechLanguageRow: View {
             }
         }
         .onChange(of: chosen) { _, _ in Transcripts.shared.languageChanged() }
+    }
+}
+
+struct CourseModelMenu: View {
+    @AppStorage(CourseTopicRoute.key) private var route = CourseTopicRoute.selected.rawValue
+    @State private var pending: CourseTopicRoute?
+    var body: some View {
+        Menu {
+            ForEach(CourseTopicRoute.allCases, id:\.self) { choice in
+                Button(choice.rawValue) {
+                    guard choice.rawValue != route else { return }
+                    if choice == .local { CourseTopics.shared.cancelAnalysis(); route = choice.rawValue }
+                    else { pending = choice }
+                }
+            }
+        } label: { Text("选题 · " + route) }
+        .fixedSize()
+        .alert("启用整课云端选题？", isPresented:Binding(get:{ pending != nil },set:{ if !$0 { pending = nil } }), presenting:pending) { choice in
+            Button("取消", role:.cancel) {}
+            Button("启用 " + choice.rawValue) { CourseTopics.shared.cancelAnalysis(); route = choice.rawValue }
+        } message: { choice in
+            let recipient = choice == .chatGPT ? "已登录的 ChatGPT（Codex）" : "配置了密钥的 API 服务商"
+            Text("当前和今后打开的整课讲稿将分段发送给\(recipient)，用于选题、标题和观众复评，可能消耗额度。含讲稿文字、选题依据、受众设置及节奏信息，不传音视频和发布报表。切换回本机可停止后续发送。")
+        }
+    }
+}
+
+struct CourseAudienceMenu: View {
+    @AppStorage(CourseAudience.key) private var audience = CourseAudience.core.rawValue
+    var body: some View {
+        Menu {
+            ForEach(CourseAudience.allCases, id:\.self) { choice in
+                Button(choice.rawValue) {
+                    guard choice.rawValue != audience else { return }
+                    CourseTopics.shared.cancelAnalysis()
+                    audience = choice.rawValue
+                }
+            }
+        } label: { Text("受众 · " + audience) }
+        .fixedSize().help(CourseAudience.selected.focus + "。切换后重新选题。")
     }
 }
 

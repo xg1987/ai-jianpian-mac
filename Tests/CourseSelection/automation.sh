@@ -85,8 +85,26 @@ cat <<'SWIFT'
         watcher.primeExportAngles(enabled:true)
         precondition(testDefaults.data(forKey:priorKey) == Data())
         print("PASS: 20 earlier exports, manual exclusion, overlap, bounded bonus, phase-out and opt-out")
+        var subjects = trial
+        subjects["a"]?.theme = "亲子教育"
+        subjects["b"]?.theme = "婚姻关系"
+        subjects["a"]?.angle = "提问"
+        subjects["b"]?.angle = "提问"
+        let byTheme = SelectionFeedback.themePerformance(subjects)
+        let byAngle = SelectionFeedback.performance(subjects)
+        let first = SelectionFeedback.measured(angle:"提问",theme:"亲子教育",angles:byAngle,themes:byTheme)
+        let second = SelectionFeedback.measured(angle:"提问",theme:"婚姻关系",angles:byAngle,themes:byTheme)
+        precondition(first > second && first <= 10 && second >= -10)
+        precondition(SelectionFeedback.measured(angle:"提问",theme:nil,angles:byAngle,themes:byTheme) == byAngle["提问"])
+        precondition(SelectionFeedback.measured(angle:"提问",theme:"婚姻关系",angles:[:],themes:[:]) == 0)
+        precondition(SelectionFeedback.recap(subjects).contains("话题调整"))
+        let tagged = ["a":ChannelReports.Work(title:"甲",angle:"提问",theme:"亲子教育")]
+        var fresh = [String:SelectionFeedback]()
+        precondition(ChannelReports.merge(expanded,works:tagged,history:&fresh) == 1)
+        precondition(fresh["a"]?.theme == "亲子教育" && fresh["a"]?.retention3 == 90)
+        print("PASS semantic topic ranking, same hook, legacy reports, no data and newly linked reports")
         let rank = CoursePreferenceScore(rule:80,review:90,vote:-1,delivery:3,feedback:2,length:61,median:60,similar:8,sampleCount:32)
-        precondition(rank.total == 89 && rank.detail.contains("32 条"))
+        precondition(rank.base == 88 && rank.total == 92 && rank.detail.contains("32 条"))
         for length in [0.5,3,15,60,120] {
             let windows = CourseExpression.windows(10...(10+length))
             precondition(windows.first?.lowerBound == 10 && windows.last?.upperBound == 10+length)

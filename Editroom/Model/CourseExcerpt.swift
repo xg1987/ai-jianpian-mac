@@ -6,6 +6,7 @@ struct CourseExcerpt: Codable, Equatable {
     let time: ClosedRange<Double>
     let text: String
     var topic: String? = nil
+    var selectionTheme:String? = nil
     var selectionAngle: String? = nil
 
     var timeLabel: String {

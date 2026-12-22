@@ -132,7 +132,7 @@ final class CourseReadingDocument {
 
     func excerpt(for pick: CourseRecommendation, asset: UUID) -> CourseExcerpt? {
         guard let range = range(for: pick), let (time, quote, _) = selection(range) else { return nil }
-        return CourseExcerpt(assetID: asset, time: time, text: quote, topic: pick.title, selectionAngle: CourseSelectionScore.evaluate(pick,in:reviewSentences)?.angle)
+        return CourseExcerpt(assetID: asset, time: time, text: quote, topic: pick.title, selectionTheme: pick.audienceReview?.theme, selectionAngle: CourseSelectionScore.evaluate(pick,in:reviewSentences)?.angle)
     }
 
     func includingPriorContext(_ selected: CourseExcerpt) -> CourseExcerpt? {
@@ -148,7 +148,7 @@ final class CourseReadingDocument {
         let lower = sentences[start].range.location
         let upper = NSMaxRange(last.range)
         guard lower < upper, let (time,quote,_) = selection(NSRange(location:lower,length:upper-lower)) else { return nil }
-        return CourseExcerpt(assetID:selected.assetID,time:time,text:quote,topic:selected.topic,selectionAngle:selected.selectionAngle)
+        return CourseExcerpt(assetID:selected.assetID,time:time,text:quote,topic:selected.topic,selectionTheme:selected.selectionTheme,selectionAngle:selected.selectionAngle)
     }
 
     func selection(_ range: NSRange) -> (ClosedRange<Double>, String, String?)? {
@@ -256,7 +256,9 @@ private struct CourseSourceReader: View {
     @State private var priorSelection: CourseExcerpt?
     @State private var trial: CourseStoryPlan?
     @State private var mode = CourseReaderMode.fullText
-    @AppStorage("course.order.v2") private var scoreOrder = 2
+    @AppStorage("course.order.v2") private var scoreOrder = 1
+    @AppStorage(CourseTopicRoute.key) private var route = CourseTopicRoute.selected.rawValue
+    @AppStorage(CourseAudience.key) private var audience = CourseAudience.core.rawValue
     @State private var expressions = [String:CourseExpression]()
     @State private var expressionStatus = ""
     @AppStorage(ClassroomDefaults.enabledKey) private var learning = false
@@ -298,12 +300,14 @@ private struct CourseSourceReader: View {
     }
     private func preferenceScores(_ choices:[CourseRecommendation], doc:CourseReadingDocument,
                                   saved:[String:SelectionFeedback]) -> [Int:CoursePreferenceScore] {
-        guard scoreOrder == 2 else { return [:] }
-        let profile = ClassroomDefaults.current
-        let recent = learning ? ((try? JSONDecoder().decode([ClassroomDefaults.Sample].self,from:learnedData)) ?? []) : []
+        guard scoreOrder == 1 || scoreOrder == 2 else { return [:] }
+        let personalized = scoreOrder == 2
+        let profile = personalized && learning ? ClassroomDefaults.current : nil
+        let recent = personalized && learning ? ((try? JSONDecoder().decode([ClassroomDefaults.Sample].self,from:learnedData)) ?? []) : []
         let angles = recent.suffix(20).compactMap { $0.selection }
         let performance = learning ? SelectionFeedback.performance(saved) : [:]
-        let prior = learning && recent.count < 20
+        let themes = learning ? SelectionFeedback.themePerformance(saved) : [:]
+        let prior = personalized && learning && recent.count < 20
             ? ((try? JSONDecoder().decode([String:String].self,from:priorAngles)) ?? [:]) : [:]
         let priorCounts = CoursePreferenceScore.earlierCounts(prior,excluding:Set(recent.map(\.token)))
         let priorTotal = priorCounts.values.reduce(0,+)
@@ -312,12 +316,16 @@ private struct CourseSourceReader: View {
             guard let score = CourseSelectionScore.evaluate(pick,in:doc.reviewSentences),
                   let time = pick.time(in:doc.reviewSentences) else { continue }
             let token = sourceKey + ":" + topics.selectionKey(time,source:sourceKey)
-            scores[pick.id] = CoursePreferenceScore(rule:score.total,review:viewerScores[token]?.score,
-                vote:saved[token]?.vote ?? 0,delivery:expressions[token]?.bonus ?? 0,
-                feedback:SelectionFeedback.adjustment(score.angle,history:saved,excluding:token,performance:performance),
+            let measured = SelectionFeedback.measured(angle:score.angle,theme:pick.audienceReview?.theme,
+                                                       angles:performance,themes:themes)
+            let adjustment = personalized
+                ? SelectionFeedback.adjustment(score.angle,history:saved,excluding:token,performance:[score.angle:measured]) : measured
+            scores[pick.id] = CoursePreferenceScore(rule:score.total,review:viewerScores[token]?.score ?? pick.audienceReview?.score,
+                vote:personalized ? (saved[token]?.vote ?? 0) : 0,delivery:expressions[token]?.bonus ?? 0,
+                feedback:adjustment,
                 length:time.upperBound-time.lowerBound,median:profile?.seconds,
                 similar:angles.filter { $0 == score.angle }.count, sampleCount:recent.count,
-                earlier:priorTotal, earlierSimilar:priorCounts[score.angle] ?? 0)
+                earlier:priorTotal, earlierSimilar:priorCounts[score.angle] ?? 0, measured:measured, personalized:personalized)
         }
         return scores
     }
@@ -325,8 +333,11 @@ private struct CourseSourceReader: View {
     private func ordered(_ choices:[CourseRecommendation], doc:CourseReadingDocument,
                          scores:[Int:CoursePreferenceScore]) -> [CourseRecommendation] {
         if scoreOrder == 0 { return choices }
-        if scoreOrder == 1 { return CourseSelectionScore.sorted(choices,in:doc.reviewSentences) }
-        return choices.sorted { (scores[$0.id]?.total ?? -100) > (scores[$1.id]?.total ?? -100) }
+        if scoreOrder == 3 { return CourseSelectionScore.sorted(choices,in:doc.reviewSentences) }
+        return choices.sorted {
+            if $0.reviewTier != $1.reviewTier { return $0.reviewTier < $1.reviewTier }
+            return (scores[$0.id]?.total ?? -100) > (scores[$1.id]?.total ?? -100)
+        }
     }
 
     @AppStorage("magicEnabled") private var magicEnabled = true
@@ -401,11 +412,17 @@ private struct CourseSourceReader: View {
                 Hairline()
                 if recommendedOnly {
                     HStack {
+                        CourseModelMenu()
+                        CourseAudienceMenu()
+                        Spacer(minLength:0)
+                    }.font(.caption).padding(.horizontal,16).padding(.vertical,6)
+                    HStack {
                         Picker("排序", selection: $scoreOrder) {
-                            Text("AI").tag(0)
-                            Text("评分").tag(1)
+                            Text("智能").tag(1)
                             Text("偏好").tag(2)
-                        }.labelsHidden().pickerStyle(.segmented).frame(maxWidth:190)
+                            Text("原序").tag(0)
+                            Text("规则").tag(3)
+                        }.labelsHidden().pickerStyle(.segmented).frame(maxWidth:215)
                         Spacer()
                         if let existing = topics.recommendations[asset.url], !topics.isGenerating(asset.url),
                            let start = document.reviewSentences.first?.start, let end = document.reviewSentences.last?.end,
@@ -418,12 +435,15 @@ private struct CourseSourceReader: View {
                     }
                     .padding(.horizontal,16)
                     HStack {
-                        Text(sourceKey.isEmpty && !offline ? "正在核对原片与已剪记录…" : "本机规则评分 · 仅供参考").font(.caption).foregroundStyle(Theme.textDim)
+                        Text(topics.modelLabels[asset.url] ?? "正在准备模型").font(.caption).lineLimit(1)
+                            .foregroundStyle(Theme.textDim).help(CourseAudience.selected.focus)
                         Spacer()
                         Text(list.summary).font(.caption).foregroundStyle(Theme.textDim)
                     }.padding(.horizontal,16).padding(.vertical,6)
                     HStack {
-                        Text(expressionStatus).font(.caption).lineLimit(1)
+                        let count = history.values.filter { $0.views > 0 && !$0.angle.isEmpty }.count
+                        Text(learning ? (count == 0 ? "学习中 · 暂无播放数据" : "学习中 · \(count) 条播放数据") : "学习已关闭")
+                            .font(.caption).lineLimit(1).help(expressionStatus)
                         Spacer()
                         Button("视频号数据") { reportsOpen = true }.font(.caption)
                     }.padding(.horizontal,16)
@@ -520,6 +540,15 @@ private struct CourseSourceReader: View {
                 model.previewOriginal(asset)
             }
             loadTranscript()
+        }
+        .onChange(of: [route,audience]) { _,_ in
+            guard let document else { return }
+            viewerScores.removeAll()
+            selected = nil
+            priorSelection = nil
+            trial = nil
+            topics.generate(document.paragraphs,sentences:document.reviewSentences,source:asset.url,
+                            file:model.fileURL,reading:courseReading)
         }
         .onChange(of: transcripts.state(for: asset.url)) { _, state in
             if state == .ready { loadTranscript() }
@@ -630,9 +659,18 @@ private struct CourseSourceReader: View {
                                             Text(pick.badge + " · " + score.angle)
                                             Spacer()
                                             Text("\(Int((time.upperBound-time.lowerBound).rounded())) 秒")
-                                            Text("规则 \(score.total) 分").bold().foregroundStyle(Theme.accent)
+                                            if let rank = scores[pick.id] {
+                                                Text((scoreOrder == 1 ? "智能 " : "偏好 ") + "\(rank.total) 分").bold().foregroundStyle(Theme.accent)
+                                            } else {
+                                                Text("规则 \(score.total) 分").bold().foregroundStyle(Theme.accent)
+                                            }
                                         }.font(.system(size:13,weight:.medium))
-                                        Text(score.detail).font(.caption).foregroundStyle(Theme.textDim).fixedSize(horizontal:false,vertical:true)
+                                        if let review = pick.audienceReview, scoreOrder != 3 {
+                                            Text("观众复评 \(review.score) · " + review.motive).font(.caption)
+                                                .foregroundStyle(Theme.textDim).fixedSize(horizontal:false,vertical:true)
+                                        } else {
+                                            Text(score.detail).font(.caption).foregroundStyle(Theme.textDim).fixedSize(horizontal:false,vertical:true)
+                                        }
                                     } else {
                                         Text("原话备选 · 未评分").font(.caption).foregroundStyle(Theme.textDim)
                                     }
@@ -654,12 +692,19 @@ private struct CourseSourceReader: View {
                             if let score = CourseSelectionScore.evaluate(pick,in:doc.reviewSentences) {
                                 let token = sourceKey + ":" + key
                                 if let rank = scores[pick.id] {
-                                    DisclosureGroup("偏好排序 \(rank.total) · 查看依据") {
+                                    DisclosureGroup("排序依据 · \(rank.total) 分") {
                                         Text("前 3 秒原话 · " + CourseSelectionScore.opening(pick,in:doc.reviewSentences))
                                             .fixedSize(horizontal:false,vertical:true)
                                         Text(rank.detail).fixedSize(horizontal:false,vertical:true)
                                             .frame(maxWidth:.infinity,alignment:.leading)
                                     }.font(.caption)
+                                }
+                                if let review = pick.audienceReview {
+                                    AudienceReviewDetails(review:review,pick:pick,sentences:doc.reviewSentences, offline:offline) { start in
+                                        model.audition(asset,from:start,to:time.upperBound)
+                                    }
+                                } else if !topics.isGenerating(asset.url) {
+                                    Text("自动复评未完成，可手动复评").font(.caption).foregroundStyle(Theme.textDim)
                                 }
                                 let ending = doc.reviewSentences[pick.last].start
                                 Button {
@@ -671,13 +716,15 @@ private struct CourseSourceReader: View {
                                 if let cue = expressions[token] {
                                     Text(cue.description).font(.caption).foregroundStyle(Theme.textDim).help(cue.detail)
                                 }
-                                if completed.contains(key) {
-                                    ChannelLink(token:token,angle:score.angle)
+                                if !sourceKey.isEmpty {
+                                    ChannelLink(token:token,angle:score.angle,theme:pick.audienceReview?.theme)
                                 }
                                 CourseInsight(pick:pick,doc:doc,asset:asset,waveform:model.media.waveforms[asset.id],
                                               cue:expressions[token],angle:score.angle,record:records[token],report:$viewerScores[token],replay:{ t in if !offline { model.audition(asset,from:t) } }) { entry in
                                     var updated = history
-                                    updated[token] = entry
+                                    var value = entry
+                                    if let theme = pick.audienceReview?.theme { value?.theme = theme }
+                                    updated[token] = value
                                     if let data = try? JSONEncoder().encode(updated) { feedback = data }
                                 }.id(token + pick.title).disabled(sourceKey.isEmpty)
                             }
@@ -905,6 +952,7 @@ struct CoursePreferenceScore {
     let median: Double?
     let similar, sampleCount: Int
     var earlier = 0, earlierSimilar = 0
+    var measured = 0, personalized = true
     static func earlierCounts(_ registered:[String:String], excluding learned:Set<String>) -> [String:Int] {
         registered.reduce(into:[:]) { counts, entry in
             if !learned.contains(entry.key) { counts[entry.value,default:0] += 1 }
@@ -917,7 +965,7 @@ struct CoursePreferenceScore {
         return Int((min(2,5 * share) * Double(20 - sampleCount) / 20).rounded())
     }
 
-    var base: Int { (rule + (review ?? rule)) / 2 }
+    var base: Int { review.map { (4 * $0 + rule + 2) / 5 } ?? rule }
     var timing: Int { median.map { abs($0-length) <= 10 ? 4 : 0 } ?? 0 }
     // A frequently exported angle is a weak preference, never evidence of audience retention.
     var familiarity: Int { similar > 10 ? max(-3, 5 - (similar - 10)) : min(5,similar) }
@@ -926,12 +974,14 @@ struct CoursePreferenceScore {
         return base + vote*10 + feedback + timing + delivery + familiarity + earlierBonus
     }
     var detail: String {
-        let initial = review.map { "规则 \(rule) 与复评 \($0) 取均值 \(base)" } ?? "规则 \(rule)，暂无复评"
+        let initial = review.map { "复评 \($0) × 80% ＋ 规则 \(rule) × 20% ≈ \(base)" } ?? "规则 \(rule)，暂无复评"
+        let performance = "。发布表现调整 \(measured)，表达加 \(delivery)。"
+        if !personalized { return initial + performance + "智能分仅用于排序。" }
         let learned = median.map {
             "近期 \(sampleCount) 条导出中位时长 \(Int($0.rounded())) 秒，时长加 \(timing)。最近 \(min(20,sampleCount)) 条有 \(similar) 条同类，选题调整 \(familiarity)。"
         } ?? (earlier > 0 ? "尚无新导出的时长样本。" : "未使用自动学习样本。")
         let prior = earlier > 0 ? "历史导出选题中同类 \(earlierSimilar)/\(earlier) 条，加 \(earlierBonus) 分。" : ""
-        return initial + "。本条投票 \(vote*10)，同类投票与作品表现 \(feedback)，表达加 \(delivery)。\n" + learned + prior + "\n偏好分用于排序，不代表完播率。"
+        return initial + performance + "本条投票 \(vote*10)，同类投票调整 \(feedback-measured)。\n" + learned + prior + "\n偏好分用于排序，不代表完播率。"
     }
 }
 
@@ -947,6 +997,7 @@ struct SelectionFeedback: Codable {
     var shares: Int?
     var saves: Int?
     var account: String?
+    var theme: String? = nil
 
     private var confidence: Double { min(1, max(0, Double(views) / 500)) }
     private var metrics: [(String, Double, Double)] {
@@ -986,6 +1037,23 @@ struct SelectionFeedback: Codable {
             }
         }
         return groups.mapValues { Int((10 * tanh(2 * $0.0 / (1 + $0.1))).rounded()) }
+    }
+
+    // A post can describe the same subject with different hooks. Use one bounded adjustment,
+    // falling back to the original angle when older reports have no topic metadata.
+    static func themePerformance(_ history:[String:Self]) -> [String:Int] {
+        performance(history.compactMapValues { entry in
+            guard let theme = entry.theme, !theme.isEmpty, theme != "其他" else { return nil }
+            var tagged = entry
+            tagged.angle = theme
+            return tagged
+        })
+    }
+
+    static func measured(angle:String,theme:String?,angles:[String:Int],themes:[String:Int]) -> Int {
+        guard let theme, let subject = themes[theme] else { return angles[angle] ?? 0 }
+        guard let style = angles[angle] else { return subject }
+        return Int((0.6 * Double(subject) + 0.4 * Double(style)).rounded())
     }
 
     static func adjustment(_ angle:String, history:[String:Self], excluding:String? = nil, performance scores:[String:Int]? = nil) -> Int {
@@ -1028,6 +1096,10 @@ struct SelectionFeedback: Codable {
                     "比其他选题低 \(Int(loss.rounded())) 个百分点。" + change
             }
         }
+        let themes = themePerformance(history)
+        if !themes.isEmpty {
+            summary += "\n话题调整 · " + themes.keys.sorted().map { "\($0) \(themes[$0] ?? 0)" }.joined(separator:" · ")
+        }
         summary += suggestion
         return summary
     }
@@ -1052,7 +1124,7 @@ private struct SelectionFeedbackForm: View {
     var body: some View {
         VStack(alignment:.leading,spacing:14) {
             Text("选题偏好与发布反馈").font(.headline)
-            Text(angle + " · 仅保存在这台 Mac，影响偏好排序").font(.caption)
+            Text(angle + " · 仅存本机。投票影响偏好，发布数据用于学习。").font(.caption)
             Picker("偏好",selection:$record.vote) {
                 Text("少推荐").tag(-1)
                 Text("中立").tag(0)
@@ -1090,6 +1162,40 @@ private struct SelectionFeedbackForm: View {
     }
 }
 
+private struct AudienceReviewDetails: View {
+    let review: CourseAudienceReview
+    let pick: CourseRecommendation
+    let sentences: [CourseReviewSentence]
+    let offline: Bool
+    let replay: (Double) -> Void
+
+    @ViewBuilder private func evidence(_ offset: Int, label: String) -> some View {
+        if (0...(pick.last - pick.first)).contains(offset) {
+            let index = pick.first + offset
+            let start = sentences[index].start
+            Button { replay(start) } label: {
+                Text(label + " " + CourseReadingDocument.clock(start) + "　" + pick.originalText(at:index,in:sentences))
+                    .multilineTextAlignment(.leading).fixedSize(horizontal:false,vertical:true)
+            }.buttonStyle(.plain).disabled(offline).foregroundStyle(Theme.accent)
+        }
+    }
+    var body: some View {
+        DisclosureGroup("观众复评 \(review.score) 分 · 查看原话") {
+            VStack(alignment:.leading,spacing:5) {
+                Text(review.theme + " · " + review.audience)
+                Text("可能的顾虑 · " + review.motive)
+                Text("前 3 秒 · " + review.opening)
+                Text("可能划走 · " + review.risk)
+                evidence(review.riskLine,label:"回听风险句")
+                Text("看完收获 · " + review.takeaway)
+                evidence(review.line,label:"回听依据")
+                Text("开场 \(review.hook) · 共鸣 \(review.empathy) · 新意 \(review.insight) · 收获 \(review.value) · 连贯 \(review.coherence)（各 20 分）")
+                    .foregroundStyle(Theme.textDim)
+            }.fixedSize(horizontal:false,vertical:true).frame(maxWidth:.infinity,alignment:.leading)
+        }.font(.caption)
+    }
+}
+
 private struct CourseInsight: View {
     let pick: CourseRecommendation
     let doc: CourseReadingDocument
@@ -1108,7 +1214,7 @@ private struct CourseInsight: View {
     var body: some View {
         VStack(alignment:.leading,spacing:5) {
             HStack {
-                Button(working ? "停止复评" : "AI 观众复评") {
+                Button(working ? "停止复评" : "重新复评") {
                     if working { task?.cancel() } else { review() }
                 }
                 Button(record == nil ? "偏好与数据" : "编辑反馈") { editing = true }
