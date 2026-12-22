@@ -79,6 +79,17 @@ cat <<'SWIFT'
         case .qwen: Self.calls.append("local")
         case .apple: fatalError()
         }
+        if Self.testMode == "clipped" {
+            if instruction.contains("独立审稿人") {
+                precondition(!prompt.contains("挑错孩子为何") && prompt.contains("先问孩子想试哪道题"))
+                return Data(#"{"ratings":[{"id":0,"line":0,"reason":"方法","hook":22,"empathy":18,"curiosity":12,"contrast":10,"truth":15,"clarity":9}]}"#.utf8)
+            }
+            if Self.calls.count == 1 {
+                return Data(#"{"悬念好奇型":[{"first":"一动笔就被挑错孩子为何","second":"先问想试哪题再等他开口"}]}"#.utf8)
+            }
+            if Self.calls.count == 2 { precondition(prompt.contains("问句被截断")) }
+            return Data(#"{"价值获得型":[{"first":"先问孩子想试哪道题","second":"讲解留到他主动开口"}]}"#.utf8)
+        }
         if Self.testMode == "interrupted" {
             if instruction.contains("独立审稿人") {
                 return Data(#"{"ratings":[{"id":0,"line":0,"reason":"反差","hook":15,"empathy":16,"curiosity":11,"contrast":10,"truth":15,"clarity":8}]}"#.utf8)
@@ -167,6 +178,15 @@ cat <<'SWIFT'
         let partial = try await HeadlinePlan.resolve(source,proposal:proposal,previous:nil,route:api,refresh:true) { _ in }
         precondition(partial.title.isEmpty && partial.plan?.alternatives?.first?.total == 75 && CourseTopics.calls.count == 3)
         print("PASS targeted rewrite and candidate recovery after timeout")
+        CourseTopics.testMode = "clipped"
+        CourseTopics.calls = []
+        let clip = "孩子越催越不动，到底在等什么？孩子担心一动笔就被挑错。先问孩子哪道题想自己试，再把讲解留到他主动开口的时候。"
+        let focus = HeadlinePlan.Focus(subject:"孩子",opening:"孩子越催越不动",lead:clip)
+        let fixed = try await HeadlinePlan.resolve(clip,proposal:nil,previous:nil,route:api,refresh:true,focus:focus) { _ in }
+        precondition(fixed.title == "先问孩子想试哪道题\n讲解留到他主动开口" && fixed.plan?.picks.first?.total == 86)
+        precondition(fixed.plan?.picks.count == 1 && !fixed.provisional && CourseTopics.calls.count == 4)
+        print("PASS incomplete question rejected before review and successfully rewritten")
+        CourseTopics.testMode = ""
         let stop = Task { try await HeadlinePlan.resolve(source,proposal:nil,previous:nil,route:.command(.init(kind:c.kind,executable:c.executable,model:"wait",effort:""))) { _ in } }
         try await Task.sleep(for:.milliseconds(200))
         stop.cancel()

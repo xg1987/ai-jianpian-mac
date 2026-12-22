@@ -37,6 +37,22 @@ precondition(HeadlinePlan(source:"无关选段",picks:[],focus:focus,alternative
 let legacy = try JSONDecoder().decode(HeadlinePlan.self,from:Data(#"{"source":"旧稿","picks":[]}"#.utf8))
 precondition(legacy.alternatives == nil && legacy.focus == nil)
 print("PASS 75/80, duplicate, malformed ratings, stale quote, changed opening, old documents")
+// Replay the scores and line breaks from the local model on the synthetic clip.
+let story = talk + "先问孩子哪道题想自己试，再把讲解留到他主动开口的时候。"
+let clipped = HeadlinePlan.Pick(title:"一动笔就被挑错孩子为何\n先问想试哪题再等他开口", quote:story, reason:"问题", scores:[22,18,14,12,15,8], angle:"悬念好奇型")
+let complete = HeadlinePlan.Pick(title:"先问孩子想试哪道题\n讲解留到他主动开口", quote:story, reason:"方法", scores:[22,18,12,10,15,9], angle:"价值获得型")
+let unreadable = HeadlinePlan.Pick(title:complete.title,quote:story,reason:"语序",scores:[25,20,15,15,15,0],angle:"价值获得型")
+let restored = HeadlinePlan(source:story,picks:[clipped,complete],focus:focus,alternatives:[unreadable,low]).checked()
+precondition(clipped.total == 89 && !HeadlinePlan.valid(clipped,source:story))
+precondition(complete.total == 86 && restored.picks == [complete] && restored.alternatives == [low])
+precondition(unreadable.total == 90 && !HeadlinePlan.grounded(unreadable,source:story))
+for line in ["孩子动笔前为何", "家长该怎么", "孩子拖延为什么", "明天上课有何"] {
+    precondition(HeadlinePlan.unfinishedQuestion(line),line)
+}
+for line in ["你知道为什么", "这究竟是为何？", "孩子为何不动笔？", "孩子碰到难题怎么办", "到底在等什么？"] {
+    precondition(!HeadlinePlan.unfinishedQuestion(line),line)
+}
+print("PASS clipped 89 rejected, complete 86 first, unreadable 90 rejected, 75 retained for editing")
 let mismatch = HeadlinePlan.Pick(title:"卖农资为何属水不属木？\n流通买卖与制造本不同",quote:"老师，我是做医疗器械的，那我不应该属金吗？",reason:"反差",scores:HeadlinePlan.limits)
 precondition(!HeadlinePlan.valid(mismatch,source:mismatch.quote+"卖农资属水不属木"))
 print("Mismatched quote rejected")
