@@ -20,9 +20,9 @@ def prepare(folder):
         tool = folder / mode
         shutil.copyfile(__file__, tool)
         tool.chmod(0o700)
-    text = "孩子越催越不动，到底在等什么？孩子担心一动笔就被挑错。先问孩子哪道题想自己试，再把讲解留到他主动开口的时候。"
+    text = "孩子越催越不动，到底在等什么？孩子担心一动笔就被挑错。如果刚写下第一个字就有人在旁边指出错误，他还敢接着写吗？让孩子从容易的题目开始，先自己动手做一遍。做完了再一起看，留出让他想办法的时间。先问孩子哪道题想自己试，再把讲解留到他主动开口的时候。"
     audio = folder / "test.wav"
-    subprocess.run(["espeak-ng", "-v", "cmn", "-s", "228", "-w", str(audio), text], check=True)
+    subprocess.run(["espeak-ng", "-v", "cmn", "-s", "176", "-w", str(audio), text], check=True)
     with wave.open(str(audio)) as speaker:
         duration = speaker.getnframes() / speaker.getframerate()
     video = folder / "test.mp4"
@@ -53,7 +53,9 @@ assert "孩子" in prompt
 if "课堂短片剪辑师" in prompt:
     result = dict(first=0,last=max(map(int,re.findall(r"^\[(\d+)\] ",prompt,re.M))),subject="孩子")
 elif "独立审查实际剪出" in prompt:
-    result = dict(independentOpening=True,singleTopic=mode!="bad-cut",answered=True,reason="回归测试")
+    result = dict(independentOpening=True,singleTopic=mode!="bad-cut",answered=True,reason="回归测试",
+                  selfContained=True,useful=True,openingTerm="孩子",explanation=1,takeaway=max(map(int,re.findall(r"^\[(\d+)\] ",prompt,re.M))),
+                  viewerGain="讲解留到他主动开口的时候")
 elif "课堂短视频标题策划" in prompt:
     assert "实际前三秒" in prompt
     if mode == "unavailable":
@@ -64,7 +66,7 @@ elif "独立审稿人" in prompt:
     score = 20 if mode=="single" else 15
     result = dict(mood="沉静",line=0,effect="提问",ratings=[
         dict(id=0,line=0,reason="具体处境",hook=score,empathy=16,curiosity=11,contrast=10,
-             truth=0 if mode=="rejected" else 15,clarity=8)])
+             truth=0 if mode=="rejected" else 15,clarity=8,natural=True,faithful=True,reward=True)])
 else:
     raise ValueError("Unexpected call")
 print(json.dumps(result,ensure_ascii=False))

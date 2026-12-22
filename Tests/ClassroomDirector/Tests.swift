@@ -50,18 +50,34 @@ enum DirectorTests {
                     Director.automatic("优化前3秒") && Director.automatic("严格按选段剪成短片。\n"),"override")
         print("PASS independent opening and explicit edit constraints")
         var p = Project()
-        let asset = MediaAsset(path:"lesson.mov",name:"Lesson",kind:.video,duration:12,width:1920,height:1080,fps:30,hasAudio:true)
+        let asset = MediaAsset(path:"lesson.mov",name:"Lesson",kind:.video,duration:36,width:1920,height:1080,fps:30,hasAudio:true)
         p.assets = [asset]
         let link = UUID()
-        p.clips = [Clip(trackID:p.videoTracks[0].id,kind:.video,assetID:asset.id,start:0,duration:12,linkID:link),
-                   Clip(trackID:p.audioTracks[0].id,kind:.audio,assetID:asset.id,start:0,duration:12,linkID:link)]
-        let lines = ["看看有没有机会。","孩子为什么不说话？","因为他担心说错。","先听他说完。","下次再讲。"]
+        p.clips = [Clip(trackID:p.videoTracks[0].id,kind:.video,assetID:asset.id,start:0,duration:36,linkID:link),
+                   Clip(trackID:p.audioTracks[0].id,kind:.audio,assetID:asset.id,start:0,duration:36,linkID:link)]
+        let lines = ["看看有没有机会。","孩子为什么不说话？","因为他担心说错。","每次开口就被打断。","说得越多越怕出错。","可以换一种问法。","让孩子挑自己想说的。","先听他说完再给建议。","下次再讲。"]
         let script = Transcript(words:lines.enumerated().map { i,text in
-            Transcript.Word(start:Double(i)*2.4,end:Double(i+1)*2.4,text:text)
+            Transcript.Word(start:Double(i)*4,end:Double(i+1)*4,text:text)
         },language:"zh")
-        let excerpt = CourseExcerpt(assetID:asset.id,time:0...12,text:lines.joined(),topic:"孩子为什么不说话",selectionAngle:"提问")
+        func marks(_ parts:[String]) -> [CaptionFix] {
+            let words = parts.enumerated().map { i,s in
+                Transcript.Word(start:Double(i),end:Double(i+1),text:s)
+            }
+            let raw = Transcript(words:words,language:"zh")
+            return Director.openingPunctuation(Director.lines(p,script:raw,source:asset.id),script:raw)
+        }
+        try require(marks(["上午几点","9点","开始上课。"]) == [CaptionFix(start:0,text:"上午几点？")] &&
+                    marks(["复习几次","两次","就够了吗？"]).first?.text == "复习几次？" &&
+                    marks(["每天几点？","9点。"]).isEmpty && marks(["每天几点9点"]).isEmpty &&
+                    marks(["提前几天","3点出发"]).isEmpty,"word-aligned quantity question")
+        try require(marks(["每天读书时间是几点","6点","到","8点","先读课文。"]).map(\.text) ==
+                    ["每天读书时间是几点？","8点，"],"answer split before the end of its range")
+        print("PASS spoken question and answer share a unit, no split inside a token")
+        let excerpt = CourseExcerpt(assetID:asset.id,time:0...36,text:lines.joined(),topic:"孩子为什么不说话",selectionAngle:"提问")
         var manual = excerpt
         manual.selectionAngle = nil
+        try require(!Director.concreteSubject("之后") && !Director.concreteSubject("那么") &&
+                    Director.concreteSubject("孩子"),"filler treated as subject")
         try require(Director.shouldDirect("",excerpt:excerpt,fresh:true) &&
                     !Director.shouldDirect("",excerpt:excerpt,fresh:false) &&
                     !Director.shouldDirect("",excerpt:manual,fresh:true) &&
@@ -107,20 +123,52 @@ enum DirectorTests {
         let blocks = Director.lines(p,script:script,source:asset.id)
         guard let a = blocks.firstIndex(where:{ $0.text.contains("孩子") }),
               let b = blocks.firstIndex(where:{ $0.text.contains("先听") }) else { throw MCPToolError("missing fixture") }
+        let short = CourseExcerpt(assetID:asset.id,time:0...17.34,text:"短选题",selectionAngle:"提问")
+        var fragmentOnly = p
+        for i in fragmentOnly.clips.indices { fragmentOnly.clips[i].duration = 6.13 }
+        try require(!short.isEditoriallyComplete(in:fragmentOnly),"a six second fragment was learned as a finished edit")
+        do {
+            try Director.checkWindow(short,duration:17.34)
+            throw MCPToolError("short recommendation escaped preflight")
+        } catch let e as MCPToolError { try require(e.message.contains("20 秒"),"unexpected preflight") }
+        do {
+            _ = try Director.candidate(.init(first:a,last:a+1,subject:"孩子"),input:p,blocks:blocks,excerpt:excerpt,script:script,attempt:1)
+            throw MCPToolError("accepted a short hook without a lesson")
+        } catch let e as MCPToolError { try require(e.message.contains("至少"),"unexpected short cut") }
+        let vague = Director.Review(independentOpening:true,singleTopic:true,answered:true,reason:"",selfContained:true,useful:true,
+                                    explanation:1,takeaway:2,viewerGain:"缺少原话证据")
+        try require(!vague.accepts(blocks),"vague review")
+        let viable = Director.windows(blocks,excerpt:excerpt,fps:p.fps)
+        try require(viable.contains { $0.first == a && $0.last == b } &&
+                    !viable.contains { $0.first == a && $0.last == a+1 },"invalid candidate options")
+        var fragment = blocks
+        fragment[a].words[0].text = "导致后面的事情。"
+        try require(!Director.windows(fragment,excerpt:excerpt,fps:p.fps).contains { $0.first == a },
+                    "clause with no preceding cause was an opening")
+        let recovered = try await Director.select(p,excerpt:excerpt,script:script,status:{ _ in }) { _,_,schema in
+            if (schema["required"] as? [String])?.contains("first") == true {
+                return try JSONEncoder().encode(Director.RangeChoice(first:b-1,last:b,subject:"孩子"))
+            }
+            return try JSONEncoder().encode(Director.Review(independentOpening:true,singleTopic:true,answered:true,
+                reason:"有完整建议",selfContained:true,useful:true,explanation:1,takeaway:b-a,
+                viewerGain:"先听他说完再给建议",openingTerm:"孩子"))
+        }
+        try require(recovered.project.duration >= 20 && recovered.focus.subject == "孩子","failed to recover a complete answer")
         var attempts = 0
         let cut = try await Director.select(p,excerpt:excerpt,script:script,status:{ _ in }) { _,prompt,schema in
             if (schema["required"] as? [String])?.contains("first") == true {
                 attempts += 1
-                return try JSONEncoder().encode(Director.RangeChoice(first:attempts == 1 ? -1 : a,last:b,subject:"孩子"))
+                return try JSONEncoder().encode(Director.RangeChoice(first:attempts == 1 ? -1 : a,last:attempts == 2 ? b-1 : b,subject:"孩子"))
             }
             try require(!prompt.contains("下次再讲") && !prompt.contains("看看有没有"),"review received the old draft")
-            return try JSONEncoder().encode(Director.Review(independentOpening:true,singleTopic:attempts == 3,answered:true,reason:"重新选"))
+            return try JSONEncoder().encode(Director.Review(independentOpening:true,singleTopic:attempts == 3,answered:true,reason:"重新选",
+                selfContained:true,useful:true,explanation:1,takeaway:b-a,viewerGain:"先听他说完再给建议"))
         }
         try require(cut.attempt == 3 && cut.project.clips.count == 2 &&
-                    cut.project.clips.allSatisfy { abs($0.sourceStart - 2.4) < 0.001 && abs($0.duration - 7.2) < 0.001 },
+                    cut.project.clips.allSatisfy { abs($0.sourceStart - 4) < 0.001 && abs($0.duration - 28) < 0.001 },
                     "wrong retry, source boundary or audio")
         try require(cut.focus.matches("孩子为什么不说话") && !cut.focus.matches("客户为什么不说话"),"topic drift")
-        try require(p.clips.allSatisfy { $0.duration == 12 },"edits leaked")
+        try require(p.clips.allSatisfy { $0.duration == 36 },"edits leaked")
         print("PASS malformed range, independent rejection, retry, source and audio boundaries, subject and rollback")
     }
 }

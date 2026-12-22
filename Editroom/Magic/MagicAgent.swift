@@ -543,6 +543,15 @@ final class MagicAgent: ObservableObject {
         let pending = model.courseExcerpt
         let excerpt = model.editingExcerpt
         let titleOnly = !assessment && ClassroomCut.canSetHeading(model.project) && ClassroomCut.isHeadingRequest(request)
+        let autoLesson = pending.map { !assessment && !titleOnly &&
+            ClassroomDirector.shouldDirect(request,excerpt:$0,fresh:model.project.clips.isEmpty) } ?? false
+        if autoLesson, let pending {
+            do { try ClassroomDirector.checkWindow(pending,duration:pending.time.upperBound - pending.time.lowerBound) }
+            catch {
+                model.magicNote = Note(agent:kind,text:error.localizedDescription,changed:false)
+                return
+            }
+        }
         let sourceProject = model.project, sourceFile = model.fileURL
         // Nothing plays while the AI works out the edit.
         model.pause()
@@ -591,6 +600,16 @@ final class MagicAgent: ObservableObject {
             status = "\(kind.name) 正在思考"
             // The thinking show, driven by its tool calls (see MCPHandler).
             MagicThinking.begin(model: model, name: kind.name, color: MCPTools.color(for: kind.name))
+            // Give the director the complete reader window. An earlier free-form tool cut
+            // could irreversibly discard the very context the director needs to verify.
+            if autoLesson, request.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,
+               ClassroomCut.applies(base:d.base,draft:d.project,request:request) {
+                lastMessage = ""
+                failure = nil
+                errorText = Data()
+                finish(code:0)
+                return
+            }
             var brief = Self.brief(request: requestText, project: d.project, pointers: pointers)
             if assessment { brief += "\nRead-only assessment. Do not edit, import, download, or change any project data. Return suggestions only." }
             if titleOnly { brief += "\nOnly create or update the classroom cover headline. Use set_cover_title." }
@@ -1113,6 +1132,7 @@ final class MagicAgent: ObservableObject {
                 } catch {
                     guard !Task.isCancelled, self.draft === draft else { return }
                     MagicThinking.current?.end()
+                    lastSeconds = Date().timeIntervalSince(started)
                     done()
                     model.magicNote = Note(agent: kind, text: "课堂成片未完成：" + error.localizedDescription, changed: false, detail: noteDetail)
                 }

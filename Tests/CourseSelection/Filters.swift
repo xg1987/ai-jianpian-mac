@@ -81,6 +81,7 @@ struct Filters {
         other.sourceOnly = true
         let mixed = CoursePickList([picks[0], picks[1], other], sentences: sentences,
                                    completed: [keys[0]], mode: .includingCompleted)
+        precondition(mixed.ready.isEmpty && mixed.review.count == 2 && mixed.finished == [picks[0]])
         precondition(mixed.summary == "待剪 1 · 原话备选 1 · 已剪 1")
         print("PASS: 10 show/hide cycles, active tab, full text reset, all/none/overlap, alternative counts")
     }

@@ -21,7 +21,8 @@ struct CourseExcerpt: Codable {
     var assetID = 0
     var selectionTheme:String? = nil
     var selectionAngle:String? = "方法"
-    func containsSpeech(in project:Project) -> Bool { true }
+    var originalWindow:ClosedRange<Double>? = nil
+    func isEditoriallyComplete(in project:Project) -> Bool { true }
 }
 struct SavedDocument: Codable { var project:Project }
 enum ClassroomCut { static func lastEffect(in project:Project) -> String? { nil } }

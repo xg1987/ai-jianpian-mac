@@ -223,7 +223,7 @@ final class CourseTopics: ObservableObject {
     @Published private(set) var cutFiles: [String: [String: CutFiles]] = [:]
 
     func recordCut(_ project: Project, file: URL? = nil, export: URL? = nil, reopened: Bool = false) {
-        guard let excerpt = project.courseSelection, excerpt.containsSpeech(in: project),
+        guard let excerpt = project.courseSelection, excerpt.isEditoriallyComplete(in: project),
               let source = project.asset(excerpt.assetID) else { return }
         let url = URL(fileURLWithPath: source.path)
         Task {
@@ -234,12 +234,13 @@ final class CourseTopics: ObservableObject {
 
     private func saveCut(_ project:Project, excerpt:CourseExcerpt, key:String, file:URL?, export:URL?, reopened:Bool) {
         mergeCompleted([],key:key)
-        let pending = Self.matchingRange(excerpt.time,in:restored[key] ?? [])
+        let sourceRange = excerpt.originalWindow ?? excerpt.time
+        let pending = Self.matchingRange(sourceRange,in:restored[key] ?? [])
         if let pending {
             guard !reopened, file == nil || export != nil else { return }
             restored[key]?.remove(pending)
         }
-        let range = pending ?? Self.matchingRange(excerpt.time,in:completed[key] ?? []) ?? Self.rangeKey(excerpt.time)
+        let range = pending ?? Self.matchingRange(sourceRange,in:completed[key] ?? []) ?? Self.rangeKey(sourceRange)
         mergeCompleted([range], key: key)
         guard file != nil || export != nil else { return }
         var files = cutFiles[key] ?? readCutFiles(key)
@@ -326,9 +327,9 @@ final class CourseTopics: ObservableObject {
                 for url in files where url.pathExtension == "room" {
                     guard let data = try? Data(contentsOf: url),
                           let project = try? JSONDecoder().decode(SavedDocument.self, from: data).project,
-                          let excerpt = project.courseSelection, excerpt.containsSpeech(in: project),
+                          let excerpt = project.courseSelection, excerpt.isEditoriallyComplete(in: project),
                           let source = project.asset(excerpt.assetID), Self.legacySourceKey(URL(fileURLWithPath: source.path)) == legacy else { continue }
-                    found[Self.rangeKey(excerpt.time)] = url
+                    found[Self.rangeKey(excerpt.originalWindow ?? excerpt.time)] = url
                 }
             }
             return found

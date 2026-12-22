@@ -8,6 +8,18 @@ struct CourseExcerpt: Codable, Equatable {
     var topic: String? = nil
     var selectionTheme:String? = nil
     var selectionAngle: String? = nil
+    // Carry the review across the transcript → editor boundary. Old projects omit these keys.
+    var reviewIssue: String? = nil
+    var originalWindow: ClosedRange<Double>? = nil
+    var reviewPassed: Bool? = nil
+
+    func isEditoriallyComplete(in draft: Project) -> Bool {
+        guard containsSpeech(in:draft) else { return false }
+        guard selectionAngle != nil || reviewIssue != nil else { return true }
+        let voice = draft.clips.filter { $0.assetID == assetID && $0.kind == .audio && $0.playsSource }
+        let span = (voice.map(\.end).max() ?? 0) - (voice.map(\.start).min() ?? 0)
+        return span >= LessonLength.minimum && (reviewIssue == nil || reviewPassed == true)
+    }
 
     var timeLabel: String {
         func stamp(_ t: Double) -> String {

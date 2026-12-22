@@ -262,7 +262,7 @@ enum ClassroomCut {
         var focus: HeadlinePlan.Focus?
         var checkedWords: String?
         var continuityEdits = [String]()
-        if story == nil, let excerpt, specifiedHeading(in:request) == nil, !protectsTitle(request),
+        if story == nil, let excerpt,
            ClassroomDirector.shouldDirect(request,excerpt:excerpt,fresh:base.clips.isEmpty) {
             status("正在分析原选段的开场和主题")
             if model.media.transcript(excerpt.assetID) == nil, let url = model.media.soundURL(excerpt.assetID) {
@@ -271,9 +271,10 @@ enum ClassroomCut {
             guard let script = model.media.transcript(excerpt.assetID) else { throw MCPToolError("讲稿未就绪，无法核对前三秒。") }
             let directed = try await ClassroomDirector.edit(project,excerpt:excerpt,script:script,route:headlineRoute,status:status)
             project = directed.project
+            project.courseSelection?.reviewPassed = true
             focus = directed.focus
             checkedWords = HeadlinePlan.transcript(directed.lines)
-            continuityEdits.append("第 \(directed.attempt) 轮复审通过，前三秒「\(directed.focus.opening)」，主线「\(directed.focus.subject)」")
+            continuityEdits.append("第 \(directed.attempt) 轮复审通过，前三秒「\(directed.focus.opening)」，主线「\(directed.focus.subject)」，收获「\(directed.gain)」")
         }
         let speech = project.defaultCaptionTargets
         for index in project.clips.indices where base.clip(project.clips[index].id) == nil {

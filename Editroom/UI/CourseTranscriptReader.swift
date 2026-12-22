@@ -132,7 +132,51 @@ final class CourseReadingDocument {
 
     func excerpt(for pick: CourseRecommendation, asset: UUID) -> CourseExcerpt? {
         guard let range = range(for: pick), let (time, quote, _) = selection(range) else { return nil }
-        return CourseExcerpt(assetID: asset, time: time, text: quote, topic: pick.title, selectionTheme: pick.audienceReview?.theme, selectionAngle: CourseSelectionScore.evaluate(pick,in:reviewSentences)?.angle)
+        return CourseExcerpt(assetID: asset, time: time, text: quote, topic: pick.title, selectionTheme: pick.audienceReview?.theme, selectionAngle: CourseSelectionScore.evaluate(pick,in:reviewSentences)?.angle,
+                             reviewIssue:pick.reviewIssue(in:reviewSentences))
+    }
+
+    // Context is only a proposal. Never widen a hand selection or send extra
+    // words to an assistant until the reader explicitly selects the new range.
+    func contextProposal(_ selected: CourseExcerpt) -> CourseExcerpt? {
+        guard selected.selectionAngle != nil || selected.reviewIssue != nil,
+              selected.originalWindow == nil,
+              let first = sentences.firstIndex(where:{ abs($0.start-selected.time.lowerBound) < 0.01 }),
+              let last = sentences.firstIndex(where:{ $0.end >= selected.time.upperBound - 0.001 }), last >= first,
+              abs(sentences[last].end - selected.time.upperBound) < 0.01 else { return nil }
+        let keys = CourseClaim.terms(selected.text).subtracting(["然后","的话","我们","大家","对吧","很多","一下","有的","你们","一个","没有","因为","但是","时候","对不","这样","不是","是的","什么","这个"])
+        let subject = CourseClaim.terms(selected.topic ?? "").intersection(keys)
+        var lo = first, hi = last
+        let minimum = min(LessonLength.maximum,max(LessonLength.preferred, selected.time.upperBound - selected.time.lowerBound + 4))
+        func related(_ index: Int) -> Bool {
+            let line = reviewSentences[index].text
+            let s = String(CourseClaim.normalized(line).prefix(18))
+            guard !["下一个问题","再问大家","再问到大家","换个话题","接下来讲","休息一下","下课","下一节"].contains(where:s.contains) else { return false }
+            let overlap = CourseClaim.terms(line).intersection(keys)
+            return !overlap.isDisjoint(with:subject) || overlap.count >= 2 ||
+                overlap.contains(where: { word in
+                    let meaningful = word.allSatisfy { !"我的了你他这那们不说有也么个在是啊吗呢来要".contains($0) }
+                    return meaningful && !word.allSatisfy(\.isNumber)
+                })
+        }
+        // Stop as soon as the nearest relevant explanation is available.
+        for _ in 0..<3 {
+            if lo > 0, sentences[lo].start - sentences[lo-1].end <= 3,
+               sentences[hi].end - sentences[lo-1].start <= LessonLength.maximum, related(lo-1) {
+                lo -= 1
+            }
+            if sentences[hi].end - sentences[lo].start >= minimum { break }
+            if hi+1 < sentences.count, sentences[hi+1].start - sentences[hi].end <= 3,
+               sentences[hi+1].end - sentences[lo].start <= LessonLength.maximum, related(hi+1) {
+                hi += 1
+            }
+            if sentences[hi].end - sentences[lo].start >= minimum { break }
+        }
+        guard lo != first || hi != last, sentences[hi].end - sentences[lo].start >= LessonLength.minimum,
+              let (time,quote,_) = selection(NSUnionRange(sentences[lo].range,sentences[hi].range)) else { return nil }
+        return CourseExcerpt(assetID:selected.assetID,time:time,text:quote,topic:selected.topic,
+                             selectionTheme:selected.selectionTheme,selectionAngle:selected.selectionAngle,
+                             reviewIssue:selected.reviewIssue,originalWindow:selected.time)
     }
 
     func includingPriorContext(_ selected: CourseExcerpt) -> CourseExcerpt? {
@@ -148,7 +192,8 @@ final class CourseReadingDocument {
         let lower = sentences[start].range.location
         let upper = NSMaxRange(last.range)
         guard lower < upper, let (time,quote,_) = selection(NSRange(location:lower,length:upper-lower)) else { return nil }
-        return CourseExcerpt(assetID:selected.assetID,time:time,text:quote,topic:selected.topic,selectionTheme:selected.selectionTheme,selectionAngle:selected.selectionAngle)
+        return CourseExcerpt(assetID:selected.assetID,time:time,text:quote,topic:selected.topic,selectionTheme:selected.selectionTheme,selectionAngle:selected.selectionAngle,
+                             reviewIssue:selected.reviewIssue,originalWindow:selected.time)
     }
 
     func selection(_ range: NSRange) -> (ClosedRange<Double>, String, String?)? {
@@ -252,6 +297,7 @@ private struct CourseSourceReader: View {
     @ObservedObject private var topics = CourseTopics.shared
     @State private var document: CourseReadingDocument?
     @State private var courseReading: CourseReadingArchive?
+    @State private var showReview = false
     @State private var selected: CourseExcerpt?
     @State private var priorSelection: CourseExcerpt?
     @State private var trial: CourseStoryPlan?
@@ -354,6 +400,7 @@ private struct CourseSourceReader: View {
     var body: some View {
         let list = pickList
         let recommendedOnly = mode.showsRecommendations
+        let displayed = (showReview ? list.review : list.ready) + (mode == .includingCompleted ? list.finished : [])
         VStack(alignment: .leading, spacing: 0) {
             HStack {
                 Text("整课讲稿").font(.system(size: 19, weight: .semibold))
@@ -380,7 +427,7 @@ private struct CourseSourceReader: View {
             .foregroundStyle(Theme.textDim).font(.system(size: 12))
             .padding(.horizontal, 20).padding(.top, 7).padding(.bottom, 14)
             if let state = topics.status[asset.url],
-               !(recommendedOnly && list.visible.isEmpty && topics.isGenerating(asset.url)) {
+               !(recommendedOnly && displayed.isEmpty && topics.isGenerating(asset.url)) {
                 HStack {
                     analysisProgress(state)
                     if !topics.isGenerating(asset.url), let document {
@@ -395,8 +442,9 @@ private struct CourseSourceReader: View {
             Hairline()
             if let document, !document.words.isEmpty {
                 HStack(spacing: 6) {
-                    CourseReaderFilters(mode: mode, count: allPicks == nil ? nil : list.visible.count,
+                    CourseReaderFilters(mode: mode, count: allPicks == nil ? nil : displayed.count,
                                         hasCompleted: list.completedCount > 0) { next in
+                        if mode.showsRecommendations != next.showsRecommendations { showReview = false }
                         mode = next
                         priorSelection = nil
                         trial = nil
@@ -424,13 +472,13 @@ private struct CourseSourceReader: View {
                             Text("规则").tag(3)
                         }.labelsHidden().pickerStyle(.segmented).frame(maxWidth:215)
                         Spacer()
-                        if let existing = topics.recommendations[asset.url], !topics.isGenerating(asset.url),
+                        if topics.recommendations[asset.url] != nil, !topics.isGenerating(asset.url),
                            let start = document.reviewSentences.first?.start, let end = document.reviewSentences.last?.end,
-                           end-start >= 5400, existing.filter({ !$0.isSourceAlternative }).count < 20 {
-                            Button("补选到 20 条") {
+                           list.ready.count < CourseSelectionScore.target(seconds:end-start) {
+                            Button("再找选题") {
                                 topics.generate(document.paragraphs, sentences:document.reviewSentences, source:asset.url,
                                                 file:model.fileURL, reading:courseReading, supplement:true)
-                            }.font(.caption).help("保留已有推荐，复核其余段落。内容不足时可能少于 20 条。")
+                            }.font(.caption).help("保留已有选段，用当前模型从其余段落找有完整讲解的选题。")
                         }
                     }
                     .padding(.horizontal,16)
@@ -438,7 +486,12 @@ private struct CourseSourceReader: View {
                         Text(topics.modelLabels[asset.url] ?? "正在准备模型").font(.caption).lineLimit(1)
                             .foregroundStyle(Theme.textDim).help(CourseAudience.selected.focus)
                         Spacer()
-                        Text(list.summary).font(.caption).foregroundStyle(Theme.textDim)
+                        Button(showReview ? "回到精选 \(list.ready.count)" : "待复核 \(list.review.count)") {
+                            showReview.toggle()
+                            selected = nil
+                            priorSelection = nil
+                            trial = nil
+                        }.font(.caption).disabled(!showReview && list.review.isEmpty)
                     }.padding(.horizontal,16).padding(.vertical,6)
                     HStack {
                         let count = history.values.filter { $0.views > 0 && !$0.angle.isEmpty }.count
@@ -456,7 +509,7 @@ private struct CourseSourceReader: View {
                         }
                         .id(selected.time)
                     } else {
-                        recommendationList(document, picks: list.visible)
+                        recommendationList(document, picks: displayed)
                         .task(id:ExpressionRequest(source:sourceKey,picks:topics.recommendations[asset.url],offline:offline)) {
                             await analyzeExpressions(document)
                         }
@@ -473,6 +526,15 @@ private struct CourseSourceReader: View {
                     if offline {
                         Text("重新连接原片后可试听或剪辑。")
                     } else if let selected {
+                        if let issue = selected.reviewIssue {
+                            Text("需复核 · " + issue).font(.caption).foregroundStyle(.orange).lineLimit(3)
+                        }
+                        if magicEnabled, let expanded = document.contextProposal(selected) {
+                            Button("补入上下文并复审  " + expanded.timeLabel) {
+                                model.prepareCourseEdit(expanded)
+                            }.buttonStyle(CourseSelectionButtonStyle(primary:true)).disabled(offline)
+                            .help("点击后将扩大的原声范围交给剪辑面板。仅复审通过才会应用。")
+                        }
                         HStack {
                             Text(selected.timeLabel).monospacedDigit()
                             if recommendedOnly, priorSelection == nil, selected.time.upperBound-selected.time.lowerBound <= 300 {
@@ -489,7 +551,7 @@ private struct CourseSourceReader: View {
                                 }.trialTarget("补入上文").help("上文提到了同一问题的依据。点按扩大选段后可试听，点还原选段可撤回。")
                             }
                         }
-                    } else if recommendedOnly && !list.visible.isEmpty {
+                    } else if recommendedOnly && !displayed.isEmpty {
                         Text("点选推荐，即可试听原声或交给智能剪辑。")
                     } else if !recommendedOnly {
                         Text("点一句回听原声，拖选正文后可试听或剪辑。")
@@ -518,9 +580,10 @@ private struct CourseSourceReader: View {
                             Button {
                                 if let selected { model.prepareCourseEdit(selected) }
                             } label: {
-                                Label(priorSelection == nil ? "交给智能剪辑" : "整段交给助手", systemImage: "wand.and.stars")
+                                let short = selected.map { $0.reviewIssue != nil && $0.time.upperBound - $0.time.lowerBound < LessonLength.minimum } ?? false
+                                Label(short ? "手动指定剪法" : (selected?.reviewIssue != nil ? "按原范围复审" : (priorSelection == nil ? "交给智能剪辑" : "整段交给助手")), systemImage: "wand.and.stars")
                             }
-                            .buttonStyle(CourseSelectionButtonStyle(primary: priorSelection == nil))
+                            .buttonStyle(CourseSelectionButtonStyle(primary: priorSelection == nil && selected?.reviewIssue == nil))
                         }
                     }
                     .disabled(selected == nil || offline)
@@ -623,7 +686,7 @@ private struct CourseSourceReader: View {
                         analysisProgress(state).frame(maxWidth: 320).padding(.horizontal, 20)
                     }
                 } else if topics.recommendations[asset.url] != nil {
-                    Text(allPicks?.isEmpty == false ? "这堂课的推荐片段已全部剪完" : "这份讲稿暂未找到适合独立剪出的段落")
+                    Text(showReview ? "暂无待复核的片段" : (pickList.review.isEmpty ? "暂无新的精选片段，可查看已剪内容或从全文选段。" : "没有通过初审的待剪片段，可在「待复核」中补入上下文。"))
                 } else {
                     Text("推荐尚未生成")
                 }
@@ -656,7 +719,7 @@ private struct CourseSourceReader: View {
                                     }.font(.system(size: 11, weight: .semibold)).foregroundStyle(Theme.textDim)
                                     if let score = CourseSelectionScore.evaluate(pick,in:doc.reviewSentences) {
                                         HStack {
-                                            Text(pick.badge + " · " + score.angle)
+                                            Text((pick.reviewIssue(in:doc.reviewSentences) == nil ? pick.badge : "需复核") + " · " + score.angle)
                                             Spacer()
                                             Text("\(Int((time.upperBound-time.lowerBound).rounded())) 秒")
                                             if let rank = scores[pick.id] {

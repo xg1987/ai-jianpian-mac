@@ -13,6 +13,9 @@ struct CoursePickList {
     let visible: [CourseRecommendation]
     let completedCount: Int
     let alternativeCount: Int
+    let ready: [CourseRecommendation]
+    let review: [CourseRecommendation]
+    let finished: [CourseRecommendation]
 
     init(_ picks: [CourseRecommendation], sentences: [CourseReviewSentence],
          completed: Set<String>, mode: CourseReaderMode) {
@@ -24,6 +27,10 @@ struct CoursePickList {
             if CourseTopics.matchingRange(time,in:completed) == nil { remaining.append(pick) }
         }
         pending = remaining
+        ready = remaining.filter { $0.reviewIssue(in:sentences) == nil }
+        review = remaining.filter { $0.reviewIssue(in:sentences) != nil }
+        let ids = Set(remaining.map(\.id))
+        finished = all.filter { !ids.contains($0.id) }
         completedCount = all.count - remaining.count
         alternativeCount = remaining.filter(\.isSourceAlternative).count
         visible = mode == .includingCompleted ? all : remaining

@@ -26,6 +26,59 @@ let low = rated([15,16,11,10,15,8])
 let high = rated([20,16,11,10,15,8])
 let untrue = rated([25,20,15,15,14,10])
 let invalid = rated([25,20,15,15,15,11])
+let badClock = HeadlinePlan.Pick(title:"三点还有座，五点呢？\n到了五点，座无虚席",quote:"三点还有座，到了五点座无虚席",reason:"反差",scores:[23,19,12,14,15,10])
+precondition(!HeadlinePlan.valid(badClock,source:badClock.quote))
+let overclaim = HeadlinePlan.Pick(title:"孩子一动笔就被挑错\n到底在等什么？",quote:talk,reason:"代入",scores:[23,19,12,14,15,10])
+precondition(!HeadlinePlan.grounded(overclaim,source:talk))
+var audited = focus
+audited.requiresReview = true
+precondition(HeadlinePlan(source:talk,picks:[high],focus:audited).checked().picks.isEmpty)
+var confirmed = high
+confirmed.audienceVerified = true
+precondition(HeadlinePlan(source:talk,picks:[confirmed],focus:audited).checked().picks == [confirmed])
+let missingReview = HeadlinePlan(source:talk,picks:[confirmed],focus:audited,alternatives:[low])
+precondition(missingReview.checked().alternatives == nil)
+var other = low
+other.audienceVerified = true
+let savedReview = HeadlinePlan(source:talk,picks:[],focus:audited,alternatives:[other])
+precondition(savedReview.restoreNotice(for:nil)?.contains("没就绪") == true)
+precondition(savedReview.restoreNotice(for:talk) == nil && savedReview.checked().alternatives == [other])
+precondition(savedReview.restoreNotice(for:talk + "内容变化")?.contains("已变化") == true)
+precondition(savedReview.restoreNotice(for:"")?.contains("已变化") == true)
+let lesson = "读书可以不做笔记，但你要大声朗读。"
+let similar = HeadlinePlan.Pick(title:"读书可以不做笔记？\n但你要大声朗读",quote:lesson,reason:"原话",scores:low.scores,angle:"认知冲突型")
+let concise = HeadlinePlan.Pick(title:"读书不做笔记？\n但要大声朗读",quote:lesson,reason:"原话",scores:high.scores,angle:"价值获得型")
+precondition(HeadlinePlan.grounded(similar,source:lesson) && HeadlinePlan.valid(concise,source:lesson))
+let distinct = HeadlinePlan(source:lesson,picks:[concise],alternatives:[similar]).checked()
+precondition(distinct.picks == [concise] && distinct.alternatives == nil)
+precondition(HeadlinePlan.ideaKey("你欠我3万？") != HeadlinePlan.ideaKey("我欠你3万？"))
+precondition(HeadlinePlan.ideaKey("读书要做笔记？") != HeadlinePlan.ideaKey("读书不要做笔记？"))
+precondition(HeadlinePlan.ideaKey("上课要读3遍？") != HeadlinePlan.ideaKey("上课要读5遍？"))
+let speaking = "每天最好的读书时间是几点6点到8点。你可以不做笔记，但你要大声朗读。"
+let study = HeadlinePlan.Focus(subject:"读书",opening:"每天最好的读书时间是几点",lead:speaking,requiresReview:true)
+precondition(HeadlinePlan.spokenLine("每天最好读书时间几点？") == "每天几点读书最好？")
+precondition(HeadlinePlan.spokenLine("6 点到 8 点适合朗读") == "6点到8点，适合朗读")
+let punctuated = speaking.replacingOccurrences(of:"几点6",with:"几点？\n6")
+precondition(HeadlinePlan.openingAnswer(punctuated)?.1 == "6点到8点")
+precondition(HeadlinePlan.openingAnswer("下午几点上课？先看课程表。") == nil)
+precondition(HeadlinePlan.openingAnswer("上午几点？6点半才出发。") == nil)
+precondition(HeadlinePlan.openingAnswer("上午几点？6点到8点半。") == nil)
+let scrambled = HeadlinePlan.Pick(title:"读书真的要去几点？\n老师说6点到8点",quote:punctuated,reason:"提问",scores:HeadlinePlan.limits)
+precondition(!HeadlinePlan.valid(scrambled,source:punctuated))
+precondition(HeadlinePlan.spokenLine("6点到8点适合读书的时候") == "6点到8点，适合读书")
+let practical = study.spokenIdeas(punctuated.replacingOccurrences(of:"大声朗读。",with:"大声朗读课文对不对。"))
+precondition(practical.contains(where: { $0.title == "读书要做什么？\n大声朗读课文" }))
+for second in ["大声朗读对不对", "大声朗读就可以", "老师说6点"] {
+    let vague = HeadlinePlan.Pick(title:"每天几点读书最好？\n"+second,quote:punctuated,reason:"提问",scores:HeadlinePlan.limits)
+    precondition(!HeadlinePlan.valid(vague,source:punctuated))
+}
+let pairs = study.spokenIdeas(speaking)
+precondition(pairs.count == 2 && pairs[0].title == "每天几点读书最好？\n老师说6点到8点")
+for idea in pairs {
+    let draft = HeadlinePlan.Pick(title:idea.title,quote:speaking,reason:"问答",scores:HeadlinePlan.limits,angle:idea.angle)
+    precondition(study.supports(idea.title,evidence:speaking) && HeadlinePlan.grounded(draft,source:speaking))
+    precondition(HeadlinePlan(source:speaking,picks:[draft],focus:study).checked().picks.isEmpty)
+}
 let pending = HeadlinePlan(source:talk,picks:[],focus:focus,alternatives:[untrue,invalid,low,low]).checked()
 precondition(pending.picks.isEmpty && pending.alternatives == [low])
 precondition(HeadlinePlan.improvement(low).contains("开头"))
