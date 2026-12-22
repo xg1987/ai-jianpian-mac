@@ -1056,6 +1056,8 @@ final class EditorModel: ObservableObject {
             guard let refreshed = await FirstFrameCover.classroom(for: edited, title: cover.title, at: t,
                       model: self, style: cover.titleStyle ?? .classroomDefault, template: cover.template) else { return false }
             edited.firstFrameCover = refreshed
+            edited.firstFrameCover?.headlinePlan = cover.headlinePlan
+            edited.firstFrameCover?.headlineReview = cover.headlineReview
         }
         guard project == original else { return false }
         mutate { $0 = edited }

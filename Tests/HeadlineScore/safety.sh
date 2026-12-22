@@ -61,6 +61,7 @@ struct Project {
     var fps = 30.0
     var courseSelection:CourseExcerpt?
     var firstFrameCover:String? = "旧封面"
+    var pendingHeadline:String? = "旧候选"
     var manual = ["旧手打字幕"], saved = ["旧字幕行"]
     mutating func removeCaptionTrack(preservingCorrectionsFor source:UUID? = nil){ manual=[]; saved=[] }
     func asset(_ id:UUID) -> Asset? { Asset() }
@@ -75,7 +76,7 @@ let old = Project(tracks:[v,a,bed],clips:[],courseSelection:CourseExcerpt(assetI
 var clean = old
 scope.install([video,audio],in:&clean)
 precondition(old.firstFrameCover != nil && old.manual.count == 1 && old.saved.count == 1)
-precondition(clean.firstFrameCover == nil && clean.manual.isEmpty && clean.saved.isEmpty)
+precondition(clean.firstFrameCover == nil && clean.pendingHeadline == nil && clean.manual.isEmpty && clean.saved.isEmpty)
 precondition(scope.containsSpeech(in:clean))
 for i in 0..<6 {
     var draft = clean

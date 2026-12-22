@@ -56,7 +56,10 @@ struct ExportSheet: View {
                 .padding(.bottom, 16)
 
             if isVideo, model.project.classroomBackground == true {
-                if model.project.firstFrameCover?.headlineReview != nil {
+                if model.project.firstFrameCover == nil, model.project.pendingHeadline != nil {
+                    Label("将导出无标题视频。可返回「标题策划」选用、重写或手填标题。", systemImage:"exclamationmark.triangle")
+                        .font(.caption).foregroundStyle(.orange).padding(.bottom,10)
+                } else if model.project.firstFrameCover?.headlineReview != nil {
                     Label("封面使用字幕原话，标题待确认。可返回「标题策划」修改。", systemImage:"exclamationmark.triangle")
                         .font(.caption).foregroundStyle(.orange).padding(.bottom,10)
                 } else if HeadlinePlan.key(model.project.firstFrameCover?.title ?? "").isEmpty {

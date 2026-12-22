@@ -1016,11 +1016,26 @@ final class MagicAgent: ObservableObject {
                     } else {
                         let blocks = CaptionLayout.blocks(draft.openedProject) { model.media.transcript($0.id) }
                         let words = HeadlinePlan.transcript(blocks)
-                        let saved = draft.openedProject.firstFrameCover?.headlinePlan
+                        let saved = draft.openedProject.headlinePlan
                         let choice = try await HeadlinePlan.resolve(words,
                             proposal:draft.proposedCoverTitle, previous:draft.openedProject.firstFrameCover?.title,
                             route:route,focus:saved?.source == words ? saved?.focus : nil) { self.status = $0 }
-                        if choice.plan == nil && !choice.provisional { throw MCPToolError(choice.notice ?? "封面未修改。") }
+                        try Task.checkCancellation()
+                        if let plan = choice.plan, plan.picks.isEmpty {
+                            guard self.draft === draft, !stopped, Workspace.shared.active === model,
+                                  model.project == draft.openedProject, model.fileURL == draft.openedFile,
+                                  model.editingExcerpt == draft.courseExcerpt else { throw MCPToolError("工程或选段已改变。") }
+                            let notice = choice.notice ?? "候选已保留，可在「标题策划」中修改。"
+                            model.mutate {
+                                if $0.firstFrameCover == nil { $0.pendingHeadline = .init(plan:plan,notice:notice) }
+                                else { $0.firstFrameCover?.headlinePlan = plan }
+                            }
+                            model.magicNote = Note(agent:kind,text:notice,changed:model.project != draft.openedProject,detail:noteDetail)
+                            return
+                        }
+                        if choice.title.isEmpty || (choice.plan == nil && !choice.provisional) {
+                            throw MCPToolError(choice.notice ?? "封面未修改。")
+                        }
                         title = choice.title
                         decision = choice
                     }
@@ -1030,8 +1045,10 @@ final class MagicAgent: ObservableObject {
                     guard self.draft === draft, !stopped, Workspace.shared.active === model,
                           model.project == draft.openedProject, model.fileURL == draft.openedFile,
                           model.editingExcerpt == draft.courseExcerpt else { throw MCPToolError("工程或选段已改变。") }
-                    result.firstFrameCover?.headlinePlan = decision?.plan
-                    result.firstFrameCover?.headlineReview = decision?.notice
+                    if let decision {
+                        result.firstFrameCover?.headlinePlan = decision.plan
+                        result.firstFrameCover?.headlineReview = decision.provisional ? decision.notice : nil
+                    }
                     let changed = result != model.project
                     model.mutate { $0 = result }
                     model.magicNote = Note(agent: kind, text: "封面标题已更新为《" + title + "》。" + (decision?.notice ?? ""), changed: changed, detail: noteDetail)

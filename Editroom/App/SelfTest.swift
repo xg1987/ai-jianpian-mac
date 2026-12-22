@@ -791,7 +791,11 @@ enum SelfTest {
         excerpt.install(model.clips(for:excerpt), in:&draft)
         try check(excerpt.containsSpeech(in:draft),"Missing linked source")
         try check(draft.captionFixes?[asset.id] == saved.captionFixes?[asset.id],"Lost source corrections on selection")
+        #if HEADLINE_FIXTURE
+        let route = try HeadlineFixture.route(for:asset, model:model)
+        #else
         let route:HeadlineRoute = useChatGPT ? MagicAgent.shared.headlineRoute(for:.chatgpt) : .local
+        #endif
         if useChatGPT {
             guard case .command(let command) = route, command.kind == .chatgpt else {
                 throw MCPToolError("This check requires the signed-in ChatGPT client")
@@ -803,16 +807,24 @@ enum SelfTest {
         try check(model.project == base, "Review changed the original timeline")
         let p = result.project
         log(result.summary)
-        guard let v = p.clips.first(where:{ $0.kind == .video }), let plan = p.firstFrameCover?.headlinePlan,
-              let focus = plan.focus else { throw MCPToolError("No verified cover or video") }
+        guard let v = p.clips.first(where:{ $0.kind == .video }), let plan = p.headlinePlan,
+              let focus = plan.focus else { throw MCPToolError("No headline context or video") }
         let blocks = CaptionLayout.blocks(p) { model.media.transcript($0.id) }
         try check(excerpt.containsSpeech(in:p) && v.start == 0 && !blocks.isEmpty, "Source alignment")
         try check(ClassroomDirector.speech(blocks,until:3) == focus.opening && !CourseClaim.weakOpening(focus.opening),"Opening changed")
         try check(HeadlinePlan.transcript(blocks) == plan.source && plan.generatedBy == route.identity,"Unverified subtitles or provider")
-        try check(plan.picks.count >= 2 && Set(plan.picks.map { HeadlinePlan.key($0.title) }).count == plan.picks.count &&
+        try check(plan == plan.checked() && Set(plan.picks.map { HeadlinePlan.key($0.title) }).count == plan.picks.count &&
             Set(plan.picks.map { HeadlinePlan.openingKey($0.title) }).count == plan.picks.count &&
             plan.picks.allSatisfy { focus.supports($0.title,evidence:$0.quote) && HeadlinePlan.valid($0,source:plan.source) } &&
             p.firstFrameCover?.title == plan.picks.first?.title,"Title verification")
+        if let pending = p.pendingHeadline {
+            try check(p.firstFrameCover == nil && !pending.notice.isEmpty && plan.picks.isEmpty, "Wrong provisional cover")
+        } else {
+            try check(!plan.picks.isEmpty && p.firstFrameCover?.classroomPlate != nil, "Missing reviewed cover")
+        }
+        #if HEADLINE_FIXTURE
+        try await HeadlineFixture.check(p, model:model)
+        #endif
         log("CUT \(v.sourceStart) to \(v.sourceStart+v.sourceLength) length \(p.duration), titles \(plan.picks.count)")
         log(plan.source)
         for item in plan.picks { log("\(item.angle ?? "") \(item.total) \(item.title.replacingOccurrences(of:"\n",with:" / "))") }

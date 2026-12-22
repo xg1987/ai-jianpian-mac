@@ -559,6 +559,14 @@ struct Project: Codable, Equatable {
     // A missing value on a decoded legacy document preserves its original canvas.
     var classroomBackground: Bool? = true
     var firstFrameCover: FirstFrameCover?
+    // A reviewed timeline can exist before any title is chosen or rendered.
+    var pendingHeadline: HeadlinePlan.Pending?
+    var headlinePlan: HeadlinePlan? {
+        firstFrameCover == nil ? pendingHeadline?.plan : firstFrameCover?.headlinePlan
+    }
+    var headlineReview: String? {
+        firstFrameCover == nil ? pendingHeadline?.notice : firstFrameCover?.headlineReview
+    }
     /// The original for an independent full-course reading project.
     var courseSourceID: UUID?
     var packagedMedia: Bool?

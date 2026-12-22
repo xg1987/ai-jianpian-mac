@@ -889,7 +889,7 @@ struct CoverDesigner: View {
         guard !classroom || plate != nil else { return }
         let cover = FirstFrameCover(sourceTime: sourceTime, excludesCaptions: sourceTime != nil, base: base, title: title, template: template,
                                    picture: picture, thumbnail: thumbnail, classroomPlate: plate, titleStyle: style, edgeFilled: true, pictureMatchesPreview: true)
-        model.mutate { $0.firstFrameCover = cover; $0.classroomBackground = classroom }
+        model.mutate { $0.firstFrameCover = cover; $0.pendingHeadline = nil; $0.classroomBackground = classroom }
         model.seek(to: 0)
         dismiss()
     }

@@ -65,6 +65,13 @@ struct HeadlinePlan: Codable, Equatable {
         }
     }
     var focus: Focus? = nil
+    // Only picks can be applied automatically. Keep other distinct, evidence-backed
+    // suggestions separate, including the actual (possibly sub-80) scores.
+    var alternatives: [Pick]? = nil
+    struct Pending: Codable, Equatable {
+        let plan: HeadlinePlan
+        let notice: String
+    }
     static let minimumScore = 80
     static let candidateLimit = 5
     static let limits = [25,20,15,15,15,10]
@@ -111,11 +118,15 @@ struct HeadlinePlan: Codable, Equatable {
     }
 
     static func valid(_ pick: Pick, source: String) -> Bool {
+        grounded(pick, source:source) && pick.total >= minimumScore
+    }
+
+    static func grounded(_ pick: Pick, source: String) -> Bool {
         let lines = pick.title.components(separatedBy:"\n")
         guard lines.count == 2, lines.allSatisfy({ (5...12).contains($0.count) }),
               key(lines[0]) != key(lines[1]), !pick.reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               pick.scores.count == limits.count, zip(pick.scores,limits).allSatisfy({ (0...$1).contains($0) }),
-              pick.scores[4] == 15, pick.total >= minimumScore, key(pick.quote).count >= 5, key(source).contains(key(pick.quote)) else { return false }
+              pick.scores[4] == 15, key(pick.quote).count >= 5, key(source).contains(key(pick.quote)) else { return false }
         let title = key(pick.title)
         // Require a shared phrase beyond generic question words and element labels.
         let quote = key(pick.quote)
@@ -210,6 +221,33 @@ struct HeadlinePlan: Codable, Equatable {
         return Array(ranked.prefix(candidateLimit))
     }
 
+    // Revalidate restored candidates against the same words, opening and theme.
+    // Never promote a manual suggestion to an automatic winner on reload.
+    func checked() -> HeadlinePlan {
+        func supported(_ item: Pick) -> Bool {
+            Self.angles.contains(item.angle ?? "") && Self.grounded(item, source:source) &&
+                focus?.supports(item.title,evidence:item.quote) != false
+        }
+        let verified = picks.filter(supported)
+        let selected = Self.winners(verified, source:source)
+        var seen = Set(selected.map { Self.key($0.title) })
+        let other = (verified + (alternatives ?? []).filter(supported))
+            .sorted { $0.total > $1.total }
+            .filter { seen.insert(Self.key($0.title)).inserted }
+        return HeadlinePlan(source:source,picks:selected,generatedBy:generatedBy,sound:sound,focus:focus,
+                            alternatives:other.isEmpty ? nil : other)
+    }
+
+    static func improvement(_ pick: Pick) -> String {
+        let tips = ["开头点出原话中的具体问题","用当事人的处境引发共鸣","提出片中能回答的疑问",
+                    "突出原话里的预期差，没有反转就直说","重新核对原话","缩短句子，换成口语"]
+        guard pick.scores.count == limits.count else { return "重新核对评分" }
+        let weak = limits.indices.filter { pick.scores[$0] < limits[$0] }.sorted {
+            pick.scores[$0] * limits[$1] < pick.scores[$1] * limits[$0]
+        }
+        return weak.prefix(2).map { tips[$0] }.joined(separator:"，")
+    }
+
     // A provisional cover is a verbatim excerpt, never a fabricated score or a
     // combination of words from unrelated cuts. Prefer a complete caption.
     static func excerptTitle(_ source: String, proposal: String?) -> String? {
@@ -282,7 +320,7 @@ struct HeadlinePlan: Codable, Equatable {
         let pair: [String:Any] = ["type":"object","properties":["first":line,"second":line],"required":["first","second"],"additionalProperties":false]
         let list: [String:Any] = ["type":"array","items":pair,"minItems":2,"maxItems":2]
         var picks = [Pick]()
-        var bestScore: Int?
+        var alternatives = [Pick]()
         var sound: Sound?
         var reviewedAny = false
         var invalidFormat = false
@@ -304,7 +342,7 @@ struct HeadlinePlan: Codable, Equatable {
             let schemaIdeas: [String:Any] = ["type":"object","properties":Dictionary(uniqueKeysWithValues:missing.map { ($0,list) }),"required":missing,"additionalProperties":false]
             let request = "偏好角度（不影响评分）："+preferred+"。指定类型：" + missing.joined(separator:"、") + "。格式示例：{\"类型名\":[{\"first\":\"上行\",\"second\":\"下行\"}, {...}]}。字幕：\n" + text + avoid + "\n参考选题：" + String((seed ?? "").prefix(45))
             var titles = [String](), categories = [String]()
-            var seen = Set(picks.map { key($0.title) })
+            var seen = Set((picks + alternatives).map { key($0.title) })
             // The original two-line proposal is a real candidate. Give it the same
             // evidence check and independent score as every other idea.
             if round == 1, let seed {
@@ -325,7 +363,7 @@ struct HeadlinePlan: Codable, Equatable {
             } catch {
                 try Task.checkCancellation()
                 if error is CancellationError || (error as? URLError)?.code == .cancelled { throw CancellationError() }
-                if !picks.isEmpty { break rounds }
+                if !picks.isEmpty || !alternatives.isEmpty { break rounds }
                 if error is DecodingError && round == 1 {
                     invalidFormat = true
                     avoid = "\n上轮格式有误。严格按指定类型名和 first、second 字段返回 JSON。"
@@ -355,7 +393,7 @@ struct HeadlinePlan: Codable, Equatable {
             categories = viable.map { categories[$0] }
             if CommandLine.arguments.contains("--selftest") { progress("初筛 \(ideas.values.flatMap { $0 }.count) 个提案，\(titles.count) 个进入审核") }
             guard !titles.isEmpty else {
-                avoid = "\n上次没有新标题通过。使用主题词和相邻原句中的具体词语，两行均须有原话依据。不要添加新的结论。"
+                avoid += "\n上次没有新标题通过。使用主题词和相邻原句中的具体词语，两行均须有原话依据。不要添加新的结论。"
                 continue
             }
             progress("\(engine) · 核对原话 · 百分制评选")
@@ -406,7 +444,7 @@ struct HeadlinePlan: Codable, Equatable {
                 } catch {
                     try Task.checkCancellation()
                     if error is CancellationError || (error as? URLError)?.code == .cancelled { throw CancellationError() }
-                    if reviewed.isEmpty && picks.isEmpty { throw error }
+                    if reviewed.isEmpty && picks.isEmpty && alternatives.isEmpty { throw error }
                     break
                 }
             }
@@ -434,31 +472,28 @@ struct HeadlinePlan: Codable, Equatable {
                     guard contrast(quote).contains(titles[r.id]) else { continue }
                 }
                 let pick = Pick(title:titles[r.id],quote:quote,reason:r.reason,scores:r.scores,angle:categories[r.id])
-                let accepted = valid(pick,source:source) && focus?.supports(pick.title,evidence:quote) != false
+                let supported = grounded(pick,source:source) && focus?.supports(pick.title,evidence:quote) != false
+                let accepted = supported && pick.total >= minimumScore
                 if CommandLine.arguments.contains("--selftest") {
                     progress("标题核验 \(r.id) \(pick.total) 真实性 \(r.truth) \(accepted) \(pick.title.replacingOccurrences(of:"\n",with:"/"))")
                 }
                 reviewedAny = true
                 if accepted { picks.append(pick) }
                 else {
-                    // Distinguish low scores from a rejected factual claim.
-                    if r.truth == limits[4], valid(Pick(title:pick.title,quote:quote,reason:r.reason,scores:limits),source:source) {
-                        bestScore = max(bestScore ?? 0, pick.total)
-                    }
-                    let labels = ["吸引","共鸣","悬念","反差","真实","易读"]
-                    let weak = zip(r.scores,limits).enumerated().filter { $0.element.0 < $0.element.1 }.map { labels[$0.offset] }
-                    feedback.append(categories[r.id]+"："+pick.title.replacingOccurrences(of:"\n",with:"/")+"；核对原话，改进"+weak.joined(separator:"、"))
+                    if supported { alternatives.append(pick) }
+                    let advice = supported ? improvement(pick) : "只用开头和连续原话支持的观点，核对主语、条件和结论"
+                    feedback.append(categories[r.id]+"「"+pick.title.replacingOccurrences(of:"\n",with:"/")+"」"+advice)
                 }
             }
             avoid = "\n请重写以下未通过标题，换角度并保留原意：" + feedback.joined(separator:"；")
         }
         try Task.checkCancellation()
-        guard !picks.isEmpty else {
-            if let bestScore { throw MCPToolError("原话核验通过，最高 \(bestScore) 分，未达到 \(minimumScore) 分。") }
+        guard !picks.isEmpty || !alternatives.isEmpty else {
             if invalidFormat && !reviewedAny { throw MCPToolError("返回的标题或评分格式不完整，请重试。") }
             throw MCPToolError(reviewedAny ? "候选标题未通过真实性或原话核验。" : "没有符合字数和原话要求的候选标题。")
         }
-        let result = HeadlinePlan(source:source,picks:winners(picks,source:source),generatedBy:route.identity,sound:sound,focus:focus)
+        let result = HeadlinePlan(source:source,picks:picks,generatedBy:route.identity,sound:sound,focus:focus,
+                                  alternatives:alternatives).checked()
         recent.append((cacheID,source,seed ?? "",result))
         if recent.count > 8 { recent.removeFirst() }
         return result
@@ -492,7 +527,13 @@ struct HeadlinePlan: Codable, Equatable {
         do {
             let result = try await generate(source,seed:proposal,route:route,refresh:refresh,focus:focus,progress:progress)
             try Task.checkCancellation()
-            guard let winner = result.picks.first else { throw MCPToolError("没有通过核验的标题。") }
+            guard let winner = result.picks.first else {
+                guard let best = result.alternatives?.first else { throw MCPToolError("没有通过核验的标题。") }
+                let kept = previous.flatMap { !key($0).isEmpty && focus?.matches($0) != false ? $0 : nil }
+                let notice = "标题最高 \(best.total) 分，未达到 \(minimumScore) 分。" +
+                    (kept == nil ? "封面暂不加标题。" : "已保留原标题。") + "可在「标题策划」中修改或重新生成。"
+                return Decision(title:kept ?? "",plan:result,notice:notice,provisional:kept == nil)
+            }
             let notice = result.picks.count == candidateLimit ? nil : "补写后共 \(result.picks.count)/\(candidateLimit) 类通过，未采用不符原话或重复的标题。"
             return Decision(title:winner.title,plan:result,notice:notice,provisional:false)
         } catch {
@@ -502,11 +543,9 @@ struct HeadlinePlan: Codable, Equatable {
             if let previous, !key(previous).isEmpty, focus?.matches(previous) != false {
                 return Decision(title:previous,plan:nil,notice:cause + "已保留原标题。",provisional:false)
             }
-            if let focus {
-                // A random quote from the end of a failed review can recreate the very mismatch we rejected.
-                let quote = excerptTitle(focus.lead,proposal:nil)
-                let title = quote.flatMap { focus.matches($0) && key(source).contains(key($0)) ? $0 : nil } ?? ""
-                return Decision(title:title,plan:nil,notice:cause + "未选定核验标题，请在标题策划中确认。",provisional:true)
+            if focus != nil {
+                // Never put a guessed or unreviewed headline onto a directed cut.
+                return Decision(title:"",plan:nil,notice:cause + "可在「标题策划」中单独重试或手填。",provisional:true)
             }
             if let title = excerptTitle(source,proposal:proposal) {
                 return Decision(title:title,plan:nil,notice:cause + "已从字幕提取原话，标题待确认。",provisional:true)
@@ -520,7 +559,6 @@ struct HeadlinePlan: Codable, Equatable {
 struct HeadlineButton: View {
     @ObservedObject var model: EditorModel
     @State private var show = false
-    @State private var fresh: HeadlinePlan?
     @State private var firstLine = ""
     @State private var secondLine = ""
     @State private var editingSource = ""
@@ -535,14 +573,8 @@ struct HeadlineButton: View {
         return "生成与评分 · 成片字幕将发送给 " + route.name + price
     }
     private var plan: HeadlinePlan? {
-        let saved = [fresh, model.project.firstFrameCover?.headlinePlan].compactMap { $0 }.first {
-            $0.source == source && ($0.generatedBy == route.identity || ($0.generatedBy == nil && route.isLocal))
-        }
-        guard let saved else { return nil }
-        let eligible = HeadlinePlan.winners(saved.picks.filter {
-            saved.focus?.supports($0.title,evidence:$0.quote) != false
-        },source:saved.source)
-        return eligible.isEmpty ? nil : HeadlinePlan(source:saved.source, picks:Array(eligible.prefix(HeadlinePlan.candidateLimit)),generatedBy:saved.generatedBy,sound:saved.sound,focus:saved.focus)
+        guard let saved = model.project.headlinePlan, saved.source == source else { return nil }
+        return saved.checked()
     }
     private func fill(_ text:String) {
         let lines = text.components(separatedBy:"\n")
@@ -555,9 +587,7 @@ struct HeadlineButton: View {
             .filter { !$0.isEmpty }.joined(separator:"\n")
     }
     var body: some View {
-        Button(model.project.firstFrameCover?.headlineReview == nil ? "标题策划" : "标题策划 · 待确认") {
-            status = model.project.firstFrameCover?.headlineReview ?? ""
-            fill(model.project.firstFrameCover?.title ?? "")
+        Button(model.project.headlineReview == nil ? "标题策划" : "标题策划 · 待确认") {
             show = true
         }
             .popover(isPresented:$show) {
@@ -571,46 +601,73 @@ struct HeadlineButton: View {
                             TextField("标题第一行",text:$firstLine)
                             TextField("第二行（可选）",text:$secondLine)
                         }
-                        Button("确认并应用") { apply(manual,plan:nil) }
+                        Button("确认并应用") { apply(manual,plan:plan) }
                             .disabled(job != nil || HeadlinePlan.key(manual).isEmpty)
                     }.disabled(job != nil)
                     Divider()
-                    if let plan {
-                        Text("已通过 \(plan.picks.count)/\(HeadlinePlan.candidateLimit) 类 · 每类保留一个不同标题").font(.caption)
+                    if let plan, !plan.picks.isEmpty || plan.alternatives != nil {
+                        Text("推荐 \(plan.picks.count) 类 · 其他候选 \(plan.alternatives?.count ?? 0) 个")
+                            .font(.caption).foregroundStyle(.secondary)
                         ScrollView {
-                            VStack(alignment:.leading,spacing:12) {
-                                ForEach(Array(plan.picks.prefix(HeadlinePlan.candidateLimit)),id:\.title) { pick in
-                                    Text((pick.angle ?? "") + (pick == plan.picks.first ? " · 首选" : "")).font(.caption.bold()).foregroundStyle(.orange)
-                                    HStack {
-                                        Text(pick.title).font(.title3.bold()).fixedSize(horizontal:false,vertical:true)
-                                        Spacer()
-                                        Text("\(pick.total) 分").foregroundStyle(.orange).bold()
-                                    }
-                                    Text(pick.reason)
-                                    Text("原话「\(pick.quote)」").foregroundStyle(.secondary)
-                                    Text(zip(["吸引","共鸣","悬念","反差","真实","易读"],pick.scores).map { "\($0)\($1)" }.joined(separator:" · ")).font(.caption)
-                                    let current = model.project.firstFrameCover?.title == pick.title
-                                    Button(current ? "当前封面" : "应用标题") {
-                                        guard HeadlinePlan.valid(pick,source:source) else { status = "字幕已变化，请重新生成"; return }
-                                        apply(pick.title,plan:plan)
-                                    }.disabled((current && model.project.firstFrameCover?.headlineReview == nil) || job != nil)
+                            LazyVStack(alignment:.leading,spacing:12) {
+                                ForEach(plan.picks + (plan.alternatives ?? []),id:\.title) { pick in
+                                    candidate(pick, in:plan)
                                     Divider()
                                 }
-                            }
+                            }.frame(maxWidth:.infinity,alignment:.leading)
                         }
                     } else if job == nil {
-                        Text("反常识、悬念好奇、痛点共鸣、认知冲突、价值获得，每类最多入选一个。").fixedSize(horizontal:false,vertical:true)
+                        Text("可手填标题，或只生成标题。视频、字幕和配乐保持不变。")
+                            .fixedSize(horizontal:false,vertical:true)
+                        Spacer()
                     }
                     HStack {
                         if job != nil { Button("取消") { job?.cancel() } }
                         else {
-                            Button(plan == nil ? "生成候选" : "重新生成") { generate() }.buttonStyle(.borderedProminent)
+                            Button(model.project.headlinePlan == nil ? "生成候选" : "重新生成标题") { generate() }.buttonStyle(.borderedProminent)
                         }
                         Spacer()
                         Button("关闭") { show = false }
                     }
                 }.padding().frame(width:400,height:530)
+                .onAppear {
+                    guard job == nil else { return }
+                    fill(model.project.firstFrameCover?.title ?? "")
+                    if let saved = model.project.headlinePlan, saved.source != editingSource {
+                        status = "字幕已变化，请重新生成标题。"
+                    } else {
+                        status = model.project.headlineReview ?? ""
+                    }
+                }
             }.onDisappear { job?.cancel() }
+    }
+    private func candidate(_ pick: HeadlinePlan.Pick, in plan: HeadlinePlan) -> some View {
+        let low = pick.total < HeadlinePlan.minimumScore
+        let current = model.project.firstFrameCover?.title == pick.title
+        let label = low ? (current ? "已手动确认" : "待优化") : pick == plan.picks.first ? "首选" : "已达标"
+        return VStack(alignment:.leading,spacing:5) {
+            HStack {
+                Text((pick.angle ?? "") + " · " + label).font(.caption.bold())
+                Spacer()
+                Text("\(pick.total) 分").bold()
+            }.foregroundStyle(low ? Color.orange : Color.accentColor)
+            Text(pick.title).font(.headline).fixedSize(horizontal:false,vertical:true)
+            Text(pick.reason)
+            Text("原话「\(pick.quote)」").foregroundStyle(.secondary).lineLimit(3).help(pick.quote)
+            Text(zip(["吸引","共鸣","悬念","反差","真实","易读"],pick.scores).map { "\($0)\($1)" }.joined(separator:" · "))
+                .font(.caption).foregroundStyle(.secondary)
+            if low {
+                Text(HeadlinePlan.improvement(pick)).font(.caption).foregroundStyle(.orange)
+                Button("填入编辑框") {
+                    fill(pick.title)
+                    status = "待优化标题仅填入编辑框。确认后才会应用到封面。"
+                }.disabled(job != nil)
+            } else {
+                Button(current ? "当前封面" : "应用标题") {
+                    apply(pick.title,plan:plan)
+                }.disabled(current || job != nil)
+            }
+        }
     }
     private func apply(_ title: String, plan: HeadlinePlan?) {
         let original = model.project, file = model.fileURL, selected = route
@@ -628,8 +685,10 @@ struct HeadlineButton: View {
                 }
                 result.firstFrameCover?.headlinePlan = plan
                 result.firstFrameCover?.headlineReview = nil
-                let saved = result.firstFrameCover
-                model.mutate { $0.firstFrameCover = saved }
+                model.mutate {
+                    $0.firstFrameCover = result.firstFrameCover
+                    $0.pendingHeadline = nil
+                }
                 fill(title)
                 status = "已更新封面，可撤销"
             } catch { status = Task.isCancelled ? "已取消" : error.localizedDescription }
@@ -641,24 +700,32 @@ struct HeadlineButton: View {
         job = Task { @MainActor in
             defer { job = nil }
             do {
-                let saved = p.firstFrameCover?.headlinePlan
+                let saved = p.headlinePlan
                 let focus = saved?.source == words ? saved?.focus : nil
                 let decision = try await HeadlinePlan.resolve(words,proposal:nil,previous:p.firstFrameCover?.title,route:selected,refresh:true,focus:focus) { status = $0 }
-                guard !Task.isCancelled, model.project == p, model.fileURL == file, source == words, route == selected else { status = "工程或助手已变更，请重新生成"; return }
+                try Task.checkCancellation()
+                guard Workspace.shared.active === model, model.project == p, model.fileURL == file, source == words, route == selected else { status = "工程或助手已变更，请重新生成"; return }
                 guard let result = decision.plan else {
                     status = decision.notice ?? "生成未完成。"
-                    if decision.provisional {
+                    if decision.provisional && !decision.title.isEmpty {
                         if manual.isEmpty { fill(decision.title) }
                         status += "请核对上方文字后应用。"
                     }
                     return
                 }
                 editingSource = words
-                fresh = result
-                status = "已入选 \(result.picks.count)/5 类 · 仅展示达标标题，选择后应用"
+                status = result.picks.isEmpty ? (decision.notice ?? "候选待优化。") :
+                    "已生成 \(result.picks.count) 类达标标题，请选择后应用。"
+                model.mutate { project in
+                    if project.firstFrameCover != nil {
+                        project.firstFrameCover?.headlinePlan = result
+                    } else {
+                        project.pendingHeadline = .init(plan:result,notice:status)
+                    }
+                }
             } catch {
                 status = Task.isCancelled ? "已取消" : error.localizedDescription
-                if !Task.isCancelled && plan != nil { status += " 下方为上次通过的标题。" }
+                if !Task.isCancelled && plan != nil { status += " 下方为上次保留的候选。" }
             }
         }
     }

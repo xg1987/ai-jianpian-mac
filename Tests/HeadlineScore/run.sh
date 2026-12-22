@@ -17,6 +17,26 @@ for total in [75,78,79,80,85,100] {
     precondition(allowed == (total >= 80))
     print(total, allowed)
 }
+let talk = "孩子越催越不动，到底在等什么？孩子担心一动笔就被挑错。"
+let focus = HeadlinePlan.Focus(subject:"孩子",opening:"孩子越催越不动",lead:talk)
+func rated(_ scores:[Int]) -> HeadlinePlan.Pick {
+    .init(title:"孩子越催越不动\n到底在等什么？",quote:talk,reason:"疑问",scores:scores,angle:"悬念好奇型")
+}
+let low = rated([15,16,11,10,15,8])
+let high = rated([20,16,11,10,15,8])
+let untrue = rated([25,20,15,15,14,10])
+let invalid = rated([25,20,15,15,15,11])
+let pending = HeadlinePlan(source:talk,picks:[],focus:focus,alternatives:[untrue,invalid,low,low]).checked()
+precondition(pending.picks.isEmpty && pending.alternatives == [low])
+precondition(HeadlinePlan.improvement(low).contains("开头"))
+precondition(HeadlinePlan(source:talk,picks:[high],focus:focus,alternatives:[low]).checked().alternatives == nil)
+precondition(HeadlinePlan(source:talk,picks:[low],focus:focus).checked().picks.isEmpty)
+let wrongOpening = HeadlinePlan.Focus(subject:"挑错",opening:"孩子越催越不动",lead:talk)
+precondition(HeadlinePlan(source:talk,picks:[high],focus:wrongOpening,alternatives:[low]).checked().alternatives == nil)
+precondition(HeadlinePlan(source:"无关选段",picks:[],focus:focus,alternatives:[low]).checked().alternatives == nil)
+let legacy = try JSONDecoder().decode(HeadlinePlan.self,from:Data(#"{"source":"旧稿","picks":[]}"#.utf8))
+precondition(legacy.alternatives == nil && legacy.focus == nil)
+print("PASS 75/80, duplicate, malformed ratings, stale quote, changed opening, old documents")
 let mismatch = HeadlinePlan.Pick(title:"卖农资为何属水不属木？\n流通买卖与制造本不同",quote:"老师，我是做医疗器械的，那我不应该属金吗？",reason:"反差",scores:HeadlinePlan.limits)
 precondition(!HeadlinePlan.valid(mismatch,source:mismatch.quote+"卖农资属水不属木"))
 print("Mismatched quote rejected")

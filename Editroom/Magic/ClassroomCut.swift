@@ -178,6 +178,8 @@ enum ClassroomCut {
             result.firstFrameCover = cover
         }
         result.firstFrameCover?.headlineReview = nil
+        result.firstFrameCover?.headlinePlan = p.headlinePlan
+        result.pendingHeadline = nil
         return result
     }
 
@@ -237,6 +239,7 @@ enum ClassroomCut {
             // A replacement can also arrive from an already prepared external draft.
             if excerpt.assetID != base.courseSelection?.assetID || excerpt.time != base.courseSelection?.time {
                 project.firstFrameCover = nil
+                project.pendingHeadline = nil
                 if project.captions == base.captions {
                     project.removeCaptionTrack(preservingCorrectionsFor:excerpt.assetID)
                 }
@@ -383,15 +386,22 @@ enum ClassroomCut {
         if !omitted(["标题", "封面"]), let first = videos.first {
             status("正在生成课堂封面和固定标题")
             let tolerance = 1 / project.fps
-            let fixedHeading = coveringHeadings(in: project).last { clip in
+            let fixedHeadings = coveringHeadings(in: project).filter { clip in
                 base.clip(clip.id)?.text.string != clip.text.string || project.firstFrameCover == nil
             }
             // Local Magic may supply the requested heading as a short opening title.
             let opening = project.clips.filter { $0.kind == .text && base.clip($0.id) == nil &&
                 !project.isLocked($0.trackID) && abs($0.start - first.start) <= tolerance }
-            let heading = fixedHeading ?? (project.firstFrameCover == nil && opening.count == 1 ? opening.first : nil)
+            let heading = fixedHeadings.last ?? (project.firstFrameCover == nil && opening.count == 1 ? opening.first : nil)
             var clean = project
-            if let heading { clean.clips.removeAll { $0.id == heading.id } }
+            if focus != nil {
+                // Only model-supplied overlays on a new, directed timeline.
+                let intro = opening.filter { $0.id == heading?.id || $0.text.string == proposedTitle }
+                let proposals = Set((fixedHeadings + intro).filter { base.clip($0.id) == nil }.map(\.id))
+                clean.clips.removeAll { proposals.contains($0.id) }
+            } else if let heading {
+                clean.clips.removeAll { $0.id == heading.id }
+            }
             let previous = project.firstFrameCover
             let sameSelection = excerpt == nil || (excerpt?.assetID == base.courseSelection?.assetID && excerpt?.time == base.courseSelection?.time)
             let explicit = story?.title ?? specifiedHeading(in: request)
@@ -405,15 +415,17 @@ enum ClassroomCut {
                 let seed = proposal.flatMap { focus?.supports($0,evidence:words) == false ? nil : $0 }
                 decision = try await HeadlinePlan.resolve(words, proposal:seed,
                                                           previous:original, route:headlineRoute, focus:focus, progress:status)
-                // A new automatic cut promises a choice. An unavailable provider or
-                // a single survivor cannot silently turn the proposal into a final cover.
-                if focus != nil, (decision?.plan?.picks.count ?? 0) < 2 {
-                    throw MCPToolError("自动剪辑未应用。通过核验的不同标题不足两个。" + (decision?.notice ?? "请重新生成。"))
-                }
                 if let notice = decision?.notice { warnings.append(notice) }
             }
             try Task.checkCancellation()
             let title = (explicit ?? decision?.title ?? original ?? "").trimmingCharacters(in:.whitespacesAndNewlines)
+            // The AI's draft may already have a proposed text clip or cover. It
+            // must not be visible when the final review rejects that proposal.
+            if focus != nil || (decision?.provisional == true && title.isEmpty) {
+                project = clean
+                project.firstFrameCover = nil
+                project.pendingHeadline = nil
+            }
             let reference = base.firstFrameCover?.titleStyle
             let style = reference?.fixedClassroomHeading == true ? reference! : CoverTitleStyle.classroomDefault
             if !title.isEmpty {
@@ -428,13 +440,14 @@ enum ClassroomCut {
                     if let rendered {
                         if rendered.usesLiveFirstFrame == true { warnings.append("未取得封面静帧，标题已叠加在原视频上") }
                         project.firstFrameCover = rendered
+                        project.pendingHeadline = nil
                     } else {
                         warnings.append("已取得标题《" + title + "》，封面取帧失败，请检查原视频后重试")
                     }
                 }
                 if project.firstFrameCover?.title == title, project.firstFrameCover?.classroomPlate != nil {
                     if let heading { project.clips.removeAll { $0.id == heading.id } }
-                    if let plan = decision?.plan {
+                    if let plan = decision?.plan, !plan.picks.isEmpty {
                         project.firstFrameCover?.headlinePlan = plan
                         project.firstFrameCover?.headlineReview = nil
                     } else if decision?.provisional == true {
@@ -445,11 +458,19 @@ enum ClassroomCut {
                     }
                 }
             }
-            if focus != nil {
-                guard let plan = project.firstFrameCover?.headlinePlan, plan.source == checkedWords,
-                      plan.focus == focus, plan.picks.count >= 2, project.firstFrameCover?.title == plan.picks.first?.title
-                else { throw MCPToolError("成片封面与核验结果不一致，未应用草稿。") }
-                continuityEdits.append("标题策划保留 \(plan.picks.count) 个不同标题")
+            if let decision, focus != nil || (title.isEmpty && decision.provisional) {
+                let words = checkedWords ?? HeadlinePlan.transcript(blocks)
+                let matched = decision.plan.flatMap { $0.source == words && $0.focus == focus ? $0 : nil }
+                if let plan = matched, let best = plan.picks.first,
+                   project.firstFrameCover?.headlinePlan == plan, project.firstFrameCover?.title == best.title {
+                    continuityEdits.append("标题策划保留 \(plan.picks.count) 个达标标题")
+                } else {
+                    let plan = matched ?? HeadlinePlan(source:words,picks:[],generatedBy:headlineRoute.identity,focus:focus)
+                    let notice = title.isEmpty ? decision.notice : nil
+                    project.firstFrameCover = nil
+                    project.pendingHeadline = .init(plan:plan,notice:notice ?? "封面未应用，请在「标题策划」中重新选择。")
+                    continuityEdits.append("已保留剪辑，可预览并单独补标题")
+                }
             }
         }
         status("正在铺配乐和提示音")
@@ -465,7 +486,7 @@ enum ClassroomCut {
             }
         }
         let text = HeadlinePlan.transcript(blocks)
-        let plan = project.firstFrameCover?.headlinePlan
+        let plan = project.headlinePlan
         let hint = plan?.source == text ? plan?.sound : nil
         let mood = hint?.mood ?? ClassroomSound.mood(text.isEmpty ? (excerpt?.text ?? request) : text)
         let voiceIDs = project.defaultCaptionTargets

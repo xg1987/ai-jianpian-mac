@@ -79,6 +79,15 @@ cat <<'SWIFT'
         case .qwen: Self.calls.append("local")
         case .apple: fatalError()
         }
+        if Self.testMode == "interrupted" {
+            if instruction.contains("独立审稿人") {
+                return Data(#"{"ratings":[{"id":0,"line":0,"reason":"反差","hook":15,"empathy":16,"curiosity":11,"contrast":10,"truth":15,"clarity":8}]}"#.utf8)
+            }
+            if Self.calls.count > 2 {
+                precondition(prompt.contains("开头点出原话中的具体问题"))
+                throw URLError(.timedOut)
+            }
+        }
         if Self.testMode == "timeout" { throw URLError(.timedOut) }
         if Self.testMode == "malformed" { return Data("{".utf8) }
         if Self.testMode == "invalid-rating" && instruction.contains("独立审稿人") {
@@ -132,20 +141,32 @@ cat <<'SWIFT'
         }
         let proposal = HeadlinePlan.contrast(source)[0]
         let api = agent.headlineRoute(for:.chatgpt)
-        for (mode,reason) in [("timeout","超时"),("malformed","格式"),("invalid-rating","格式"),("79","79"),("untrue","真实性"),("80","")] {
+        for (mode,reason) in [("timeout","超时"),("malformed","格式"),("invalid-rating","格式"),("75","75"),("79","79"),("untrue","真实性"),("80","")] {
             CourseTopics.testMode = mode
             CourseTopics.calls = []
             let decision = try await HeadlinePlan.resolve(source,proposal:proposal,previous:nil,route:api) { _ in }
-            precondition(!decision.title.isEmpty && CourseTopics.calls.allSatisfy { $0 == "test-openai" })
+            precondition(CourseTopics.calls.allSatisfy { $0 == "test-openai" })
             if mode == "80" {
                 precondition(!decision.provisional && decision.title == proposal && decision.notice?.contains("1/5") == true)
                 precondition(decision.plan?.picks.first?.total == 80 && CourseTopics.calls.count == 4)
+            } else if let score = Int(mode) {
+                precondition(decision.provisional && decision.title.isEmpty && decision.notice?.contains(reason) == true)
+                let plan = try JSONDecoder().decode(HeadlinePlan.self,from:JSONEncoder().encode(decision.plan!)).checked()
+                precondition(plan.picks.isEmpty && plan.alternatives?.count == 1 && plan.alternatives?.first?.total == score)
+                precondition(HeadlinePlan.grounded(plan.alternatives![0],source:source) && !HeadlinePlan.valid(plan.alternatives![0],source:source))
+                let keep = try await HeadlinePlan.resolve(source,proposal:proposal,previous:"手工标题",route:api,refresh:true) { _ in }
+                precondition(keep.title == "手工标题" && !keep.provisional)
             } else {
                 precondition(decision.provisional && decision.plan == nil && decision.notice?.contains(reason) == true, "\(mode) \(String(describing:decision.notice))")
                 precondition(source.contains(decision.title.replacingOccurrences(of:"\n",with:"")))
             }
             print("PASS",mode,decision.notice ?? "original proposal accepted")
         }
+        CourseTopics.testMode = "interrupted"
+        CourseTopics.calls = []
+        let partial = try await HeadlinePlan.resolve(source,proposal:proposal,previous:nil,route:api,refresh:true) { _ in }
+        precondition(partial.title.isEmpty && partial.plan?.alternatives?.first?.total == 75 && CourseTopics.calls.count == 3)
+        print("PASS targeted rewrite and candidate recovery after timeout")
         let stop = Task { try await HeadlinePlan.resolve(source,proposal:nil,previous:nil,route:.command(.init(kind:c.kind,executable:c.executable,model:"wait",effort:""))) { _ in } }
         try await Task.sleep(for:.milliseconds(200))
         stop.cancel()
