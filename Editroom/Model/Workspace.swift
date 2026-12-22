@@ -75,6 +75,19 @@ final class Workspace: ObservableObject {
         select(model)
     }
 
+    /// A reader has an independent timeline. Only source-bound word corrections
+    /// travel with the selected asset, never the previous cover or clip layout.
+    static func readingProject(for asset: MediaAsset, from parent: Project) -> Project {
+        var reader = Project()
+        reader.assets = [asset]
+        reader.courseSourceID = asset.id
+        if let original = parent.asset(asset.id), original.path == asset.path,
+           let fixes = parent.captionFixes?[asset.id], !fixes.isEmpty {
+            reader.captionFixes = [asset.id:fixes]
+        }
+        return reader
+    }
+
     /// Opens a separate reading project for this source, reusing its tab until it contains an edit.
     func openCourseReader(_ asset: MediaAsset) {
         guard !locked else { return }
@@ -89,6 +102,7 @@ final class Workspace: ObservableObject {
         }
         let key = ReverseAudio.cacheName(for: source).split(separator: "-").last.map(String.init) ?? asset.id.uuidString
         let folder = root.appendingPathComponent("讲稿工程").appendingPathComponent(key)
+        var project = Self.readingProject(for:asset,from:active.project)
         for tab in tabs {
             if tab.needsRestore {
                 guard let path = tab.openPath,
@@ -97,6 +111,8 @@ final class Workspace: ObservableObject {
             }
             guard let other = tab.project.readingSource,
                   URL(fileURLWithPath: other.path).standardizedFileURL.resolvingSymlinksInPath() == source else { continue }
+            // Do not overwrite another tab's edits or reuse a stale uncorrected reader.
+            if let fixes = project.captionFixes?[asset.id], tab.project.captionFixes?[other.id] != fixes { continue }
             select(tab)
             tab.openReadingPanel()
             return
@@ -106,9 +122,6 @@ final class Workspace: ObservableObject {
             try fm.createDirectory(at: directory, withIntermediateDirectories: true)
             let stem = String(Project.exportFileStem(asset.name).prefix(48))
             let file = directory.appendingPathComponent("原课讲稿 · " + stem).appendingPathExtension("room")
-            var project = Project()
-            project.assets = [asset]
-            project.courseSourceID = asset.id
             project.stampRelativePaths(projectDir: directory)
             try JSONEncoder().encode(SavedDocument(project: project)).write(to: file, options: .atomic)
             open(file)

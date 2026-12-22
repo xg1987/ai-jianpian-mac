@@ -329,12 +329,14 @@ extension Project {
         if captionFixes?.isEmpty == true { captionFixes = nil }
     }
 
-    /// Removes the caption track, every clip's captions, and every word fixed or left out.
-    mutating func removeCaptionTrack() {
+    /// A new selection discards timeline layout, but spelling corrections belong to
+    /// the source asset. Explicit deletion still clears the entire caption track.
+    mutating func removeCaptionTrack(preservingCorrectionsFor source: UUID? = nil) {
+        let kept = source.flatMap { id in captionFixes?[id].map { [id:$0] } }
         savedCaptionTracks = nil
         for i in clips.indices { clips[i].savedCaptionPasses = nil }
         captions = nil
-        captionFixes = nil
+        captionFixes = kept
         for i in clips.indices { clips[i].captioned = nil }
     }
 

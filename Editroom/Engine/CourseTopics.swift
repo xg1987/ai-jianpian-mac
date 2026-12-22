@@ -389,7 +389,7 @@ final class CourseTopics: ObservableObject {
         let retained = supplement ? recommendations[source].flatMap { valid($0) ? $0 : nil } ?? picks : nil
         var previous: [CourseRecommendation]?
         if picks == nil {
-            for revision in [5, 4] {
+            for revision in [8, 7, 6, 5, 4] {
                 let oldFile = folder.appendingPathComponent(key + "-picks-v\(revision).json")
                 let oldCache = (try? Data(contentsOf: oldFile)).flatMap { try? JSONDecoder().decode([CourseRecommendation].self, from: $0) }
                 previous = [reading?.recommendationRevision == revision ? reading?.recommendations : nil, oldCache]

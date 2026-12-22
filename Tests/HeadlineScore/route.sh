@@ -103,7 +103,7 @@ cat <<'SWIFT'
         func check(_ route:HeadlineRoute, _ id:String) async throws {
             CourseTopics.calls = []
             let plan = try await HeadlinePlan.generate(source,seed:nil,route:route) { _ in }
-            precondition(CourseTopics.calls == [id,id], "\(route) \(CourseTopics.calls)")
+            precondition(CourseTopics.calls == [id,id,id,id], "\(route) \(CourseTopics.calls)")
             precondition(plan.generatedBy == route.identity && plan.picks.first?.total == 100)
             if case .command = route { precondition(plan.sound == nil) } else {
                 precondition(plan.sound?.mood == "开阔" && plan.sound?.effect == "反转" && plan.sound?.line == 0)
@@ -138,8 +138,8 @@ cat <<'SWIFT'
             let decision = try await HeadlinePlan.resolve(source,proposal:proposal,previous:nil,route:api) { _ in }
             precondition(!decision.title.isEmpty && CourseTopics.calls.allSatisfy { $0 == "test-openai" })
             if mode == "80" {
-                precondition(!decision.provisional && decision.title == proposal && decision.notice == nil)
-                precondition(decision.plan?.picks.first?.total == 80 && CourseTopics.calls.count == 1)
+                precondition(!decision.provisional && decision.title == proposal && decision.notice?.contains("1/5") == true)
+                precondition(decision.plan?.picks.first?.total == 80 && CourseTopics.calls.count == 4)
             } else {
                 precondition(decision.provisional && decision.plan == nil && decision.notice?.contains(reason) == true, "\(mode) \(String(describing:decision.notice))")
                 precondition(source.contains(decision.title.replacingOccurrences(of:"\n",with:"")))

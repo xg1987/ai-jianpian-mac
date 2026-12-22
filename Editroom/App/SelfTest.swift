@@ -241,6 +241,16 @@ enum SelfTest {
             }
             return
         }
+        if args.contains("--selftest"), let i = args.firstIndex(of:"--classroom-auto"), args.count > i+2 {
+            Task { @MainActor in
+                do {
+                    try await classroomAuto(input:URL(fileURLWithPath:args[i+1]),directory:URL(fileURLWithPath:args[i+2]),
+                                            useChatGPT:args.contains("--chatgpt"),reselect:args.contains("--reselect"))
+                    exit(0)
+                } catch { log("FAIL classroom-auto: " + error.localizedDescription); exit(1) }
+            }
+            return
+        }
         if args.contains("--selftest"), let i = args.firstIndex(of: "--classroom-cut"), args.count > i + 2 {
             Task { @MainActor in
                 do {
@@ -738,6 +748,102 @@ enum SelfTest {
             try check(followup.project == saved, "Rejected trim changed the cut")
         }
         log("Classroom title, saved scope, undo and reopen passed")
+    }
+
+    // Exercise the actual application, including the chosen provider, saved project,
+    // animated timeline changes, player and native exporter. No editor or model mocks.
+    private static func classroomAuto(input:URL, directory:URL, useChatGPT:Bool, reselect:Bool) async throws {
+        func check(_ ok:Bool, _ reason:String) throws {
+            if !ok { throw MCPToolError(reason) }
+        }
+        let fm = FileManager.default
+        try fm.createDirectory(at:directory, withIntermediateDirectories:true)
+        try check(try fm.contentsOfDirectory(atPath:directory.path).isEmpty, "Choose an empty test output directory")
+        let saved = try JSONDecoder().decode(SavedDocument.self,from:Data(contentsOf:input)).project
+        guard let excerpt = saved.courseSelection, let asset = saved.asset(excerpt.assetID) else {
+            throw MCPToolError("Choose a lesson with its original selection")
+        }
+        await BaseVideo.load()
+        let model = Workspace.shared.active
+        try check(model.project.clips.isEmpty, "Test requires a fresh window")
+        // Use the same fresh project as the transcript button. Opening the full
+        // reader UI would start unrelated whole-course recommendation jobs.
+        var parent = saved
+        if !reselect {
+            parent.clips = []
+            parent.courseSelection = nil
+            parent.firstFrameCover = nil
+            parent.captions = nil
+        } else {
+            try check(!parent.clips.isEmpty, "Reselection requires an existing timeline")
+        }
+        let reading = Workspace.readingProject(for:asset,from:parent)
+        try check(reading.clips.isEmpty && reading.firstFrameCover == nil &&
+            reading.captionFixes?[asset.id] == parent.captionFixes?[asset.id],"Missing corrections or stale timeline")
+        _ = await model.media.restore(reading.assets)
+        try check(model.media.soundURL(asset.id) != nil,"Source audio is unavailable")
+        model.mutate { $0 = reading }
+        let base = model.project
+        model.prepareCourseEdit(excerpt)
+        try check(model.courseExcerpt == excerpt, "Transcript hand-off failed")
+        log(reselect ? "RESELECT existing timeline into fresh reader" : "NEW empty timeline")
+        var draft = base
+        excerpt.install(model.clips(for:excerpt), in:&draft)
+        try check(excerpt.containsSpeech(in:draft),"Missing linked source")
+        try check(draft.captionFixes?[asset.id] == saved.captionFixes?[asset.id],"Lost source corrections on selection")
+        let route:HeadlineRoute = useChatGPT ? MagicAgent.shared.headlineRoute(for:.chatgpt) : .local
+        if useChatGPT {
+            guard case .command(let command) = route, command.kind == .chatgpt else {
+                throw MCPToolError("This check requires the signed-in ChatGPT client")
+            }
+        }
+        log("AUTO \(route.identity) source \(draft.duration)")
+        let result = try await ClassroomCut.finish(draft,base:base,request:"严格按选段剪成短片。\n",
+            model:model,excerpt:excerpt,proposedTitle:reselect ? nil : saved.firstFrameCover?.title,headlineRoute:route) { log($0) }
+        try check(model.project == base, "Review changed the original timeline")
+        let p = result.project
+        log(result.summary)
+        guard let v = p.clips.first(where:{ $0.kind == .video }), let plan = p.firstFrameCover?.headlinePlan,
+              let focus = plan.focus else { throw MCPToolError("No verified cover or video") }
+        let blocks = CaptionLayout.blocks(p) { model.media.transcript($0.id) }
+        try check(excerpt.containsSpeech(in:p) && v.start == 0 && !blocks.isEmpty, "Source alignment")
+        try check(ClassroomDirector.speech(blocks,until:3) == focus.opening && !CourseClaim.weakOpening(focus.opening),"Opening changed")
+        try check(HeadlinePlan.transcript(blocks) == plan.source && plan.generatedBy == route.identity,"Unverified subtitles or provider")
+        try check(plan.picks.count >= 2 && Set(plan.picks.map { HeadlinePlan.key($0.title) }).count == plan.picks.count &&
+            Set(plan.picks.map { HeadlinePlan.openingKey($0.title) }).count == plan.picks.count &&
+            plan.picks.allSatisfy { focus.supports($0.title,evidence:$0.quote) && HeadlinePlan.valid($0,source:plan.source) } &&
+            p.firstFrameCover?.title == plan.picks.first?.title,"Title verification")
+        log("CUT \(v.sourceStart) to \(v.sourceStart+v.sourceLength) length \(p.duration), titles \(plan.picks.count)")
+        log(plan.source)
+        for item in plan.picks { log("\(item.angle ?? "") \(item.total) \(item.title.replacingOccurrences(of:"\n",with:" / "))") }
+        let show = MCPDraft.resultPlan(base:base, edits:[.change(nil,"自动剪辑") { $0 = p }])
+        var played = show.base
+        for task in show.tasks { task.edit.apply(&played, 1) }
+        try check(Set(played.clips) == Set(p.clips) && played.clips.count == p.clips.count,"Lost clips in timeline")
+        played.clips = p.clips
+        try check(played == p, "Wrong timeline after applying draft")
+        let file = directory.appendingPathComponent("自动剪辑.room")
+        try JSONEncoder().encode(SavedDocument(project:p)).write(to:file,options:.withoutOverwriting)
+        let reopened = try JSONDecoder().decode(SavedDocument.self,from:Data(contentsOf:file)).project
+        try check(reopened == p, "Reopened project differs")
+        model.mutate { $0 = reopened }
+        model.courseExcerpt = nil
+        model.returnToEditedPreview()
+        model.seek(to:0)
+        try await Task.sleep(for:.seconds(1))
+        model.play()
+        try await Task.sleep(for:.seconds(4))
+        model.pause()
+        log("PLAYER \(model.playhead)")
+        let film = directory.appendingPathComponent("自动剪辑.mp4")
+        try check(await export(reopened,model.media,ExportSettings(),to:film),"Native export failed")
+        let movie = AVURLAsset(url:film)
+        let duration = try await movie.load(.duration).seconds
+        let tracks = try await movie.load(.tracks)
+        try check(tracks.contains { $0.mediaType == .audio } && tracks.contains { $0.mediaType == .video }
+                  && abs(duration-p.duration) <= 1/p.fps + 0.01,"Exported tracks or duration do not match")
+        try check(model.playhead >= 2.9, "Playback did not reach three seconds")
+        log("PASS native automatic classroom edit, review, subtitles, titles, playback, save and export")
     }
 
     /// A real speech-led draft that previously had a timeline heading, custom caption overrides and no mix.

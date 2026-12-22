@@ -30,7 +30,7 @@ struct CourseExcerpt: Codable, Equatable {
     func install(_ clips: [Clip], in draft: inout Project) {
         if draft.courseSelection?.assetID != assetID || draft.courseSelection?.time != time {
             draft.firstFrameCover = nil
-            draft.removeCaptionTrack()
+            draft.removeCaptionTrack(preservingCorrectionsFor:assetID)
         }
         draft.clips = clips
         draft.courseSelection = self

@@ -237,7 +237,9 @@ enum ClassroomCut {
             // A replacement can also arrive from an already prepared external draft.
             if excerpt.assetID != base.courseSelection?.assetID || excerpt.time != base.courseSelection?.time {
                 project.firstFrameCover = nil
-                if project.captions == base.captions { project.removeCaptionTrack() }
+                if project.captions == base.captions {
+                    project.removeCaptionTrack(preservingCorrectionsFor:excerpt.assetID)
+                }
             }
             project.courseSelection = excerpt
         }
@@ -254,6 +256,22 @@ enum ClassroomCut {
         let customMix = ["音量", "分贝", "淡入", "淡出"].contains(where: request.contains)
         let customTransition = request.contains("加转场") || request.contains("加叠化")
         let customGrade = ["滤镜", "调色", "曝光", "黑白画面"].contains(where: request.contains)
+        var focus: HeadlinePlan.Focus?
+        var checkedWords: String?
+        var continuityEdits = [String]()
+        if story == nil, let excerpt, specifiedHeading(in:request) == nil, !protectsTitle(request),
+           ClassroomDirector.shouldDirect(request,excerpt:excerpt,fresh:base.clips.isEmpty) {
+            status("正在分析原选段的开场和主题")
+            if model.media.transcript(excerpt.assetID) == nil, let url = model.media.soundURL(excerpt.assetID) {
+                _ = await Transcripts.shared.ready(url)
+            }
+            guard let script = model.media.transcript(excerpt.assetID) else { throw MCPToolError("讲稿未就绪，无法核对前三秒。") }
+            let directed = try await ClassroomDirector.edit(project,excerpt:excerpt,script:script,route:headlineRoute,status:status)
+            project = directed.project
+            focus = directed.focus
+            checkedWords = HeadlinePlan.transcript(directed.lines)
+            continuityEdits.append("第 \(directed.attempt) 轮复审通过，前三秒「\(directed.focus.opening)」，主线「\(directed.focus.subject)」")
+        }
         let speech = project.defaultCaptionTargets
         for index in project.clips.indices where base.clip(project.clips[index].id) == nil {
             let clip = project.clips[index]
@@ -286,7 +304,6 @@ enum ClassroomCut {
             }
         }
         var localCaptions: Transcript?
-        var continuityEdits = [String]()
         if let story {
             guard let excerpt, base.clips.isEmpty, let script = model.media.transcript(excerpt.assetID),
                   story == CourseStoryPlan.propose(excerpt, transcript:script, fps:base.fps) else {
@@ -312,7 +329,7 @@ enum ClassroomCut {
                 project.captionFixes = fixes
                 continuityEdits.append("已按预览校正成语用字")
             }
-        } else if let excerpt, base.clips.isEmpty, let script = model.media.transcript(excerpt.assetID) {
+        } else if focus == nil, let excerpt, base.clips.isEmpty, let script = model.media.transcript(excerpt.assetID) {
             var proposal = project
             let edits = CourseContinuity.refine(&proposal, excerpt:excerpt, script:script, request:request)
             if !edits.isEmpty {
@@ -357,6 +374,9 @@ enum ClassroomCut {
         }
         if missedFollow { warnings.append("有片段未能确定老师，需核对取景") }
         let blocks = CaptionLayout.blocks(project) { model.media.transcript($0.id) }
+        if let checkedWords, !omitted(["字幕"]), HeadlinePlan.transcript(blocks) != checkedWords {
+            throw MCPToolError("最终字幕发生变化，未应用未经复核的剪辑。")
+        }
         if blocks.isEmpty && !omitted(["字幕"]) { warnings.append("本次未取得可显示的原声字幕") }
         try Task.checkCancellation()
         let end = videos.map(\.end).max() ?? 0
@@ -376,13 +396,20 @@ enum ClassroomCut {
             let sameSelection = excerpt == nil || (excerpt?.assetID == base.courseSelection?.assetID && excerpt?.time == base.courseSelection?.time)
             let explicit = story?.title ?? specifiedHeading(in: request)
             let keepTitle = protectsTitle(request)
-            let original = (keepTitle || sameSelection) ? base.firstFrameCover?.title : nil
+            let original = (keepTitle || (focus == nil && sameSelection)) ? base.firstFrameCover?.title : nil
             let empty = HeadlinePlan.key(original ?? "").isEmpty
             var decision: HeadlinePlan.Decision?
             if explicit == nil && !keepTitle && (proposedTitle != nil || empty || !sameSelection || base.clips.isEmpty) {
-                let words = HeadlinePlan.transcript(blocks)
-                decision = try await HeadlinePlan.resolve(words, proposal:proposedTitle ?? heading?.text.string ?? excerpt?.topic,
-                                                          previous:original, route:headlineRoute, progress:status)
+                let words = checkedWords ?? HeadlinePlan.transcript(blocks)
+                let proposal = proposedTitle ?? heading?.text.string ?? (focus == nil ? excerpt?.topic : nil)
+                let seed = proposal.flatMap { focus?.supports($0,evidence:words) == false ? nil : $0 }
+                decision = try await HeadlinePlan.resolve(words, proposal:seed,
+                                                          previous:original, route:headlineRoute, focus:focus, progress:status)
+                // A new automatic cut promises a choice. An unavailable provider or
+                // a single survivor cannot silently turn the proposal into a final cover.
+                if focus != nil, (decision?.plan?.picks.count ?? 0) < 2 {
+                    throw MCPToolError("自动剪辑未应用。通过核验的不同标题不足两个。" + (decision?.notice ?? "请重新生成。"))
+                }
                 if let notice = decision?.notice { warnings.append(notice) }
             }
             try Task.checkCancellation()
@@ -390,13 +417,13 @@ enum ClassroomCut {
             let reference = base.firstFrameCover?.titleStyle
             let style = reference?.fixedClassroomHeading == true ? reference! : CoverTitleStyle.classroomDefault
             if !title.isEmpty {
-                let needsCover = !sameSelection || previous == nil || previous?.title != title ||
+                let needsCover = focus != nil || !sameSelection || previous == nil || previous?.title != title ||
                     previous?.classroomPlate == nil || previous?.titleStyle != style
                 if needsCover {
                     let time = first.start + (story == nil ? 0 : min(1.5,first.duration/2))
                     var rendered = await FirstFrameCover.classroom(for:clean,title:title,at:time,model:model,style:style)
                     try Task.checkCancellation()
-                    if sameSelection, rendered == nil || rendered?.usesLiveFirstFrame == true,
+                    if focus == nil, sameSelection, rendered == nil || rendered?.usesLiveFirstFrame == true,
                        let restored = base.firstFrameCover?.replacingClassroomTitle(title) { rendered = restored }
                     if let rendered {
                         if rendered.usesLiveFirstFrame == true { warnings.append("未取得封面静帧，标题已叠加在原视频上") }
@@ -417,6 +444,12 @@ enum ClassroomCut {
                         project.firstFrameCover?.headlinePlan = base.firstFrameCover?.headlinePlan
                     }
                 }
+            }
+            if focus != nil {
+                guard let plan = project.firstFrameCover?.headlinePlan, plan.source == checkedWords,
+                      plan.focus == focus, plan.picks.count >= 2, project.firstFrameCover?.title == plan.picks.first?.title
+                else { throw MCPToolError("成片封面与核验结果不一致，未应用草稿。") }
+                continuityEdits.append("标题策划保留 \(plan.picks.count) 个不同标题")
             }
         }
         status("正在铺配乐和提示音")
@@ -544,7 +577,10 @@ enum ClassroomCut {
             summary += named ? "已使用指定配乐。" : "配乐依据：" + (hint == nil ? "本机分析" : "模型建议") + "·" + mood + "。"
         }
         if !continuityEdits.isEmpty { summary += continuityEdits.joined(separator: "；") + "。" }
-        if !warnings.isEmpty { summary += "待核对：" + warnings.joined(separator: "；") + "。" }
+        if !warnings.isEmpty {
+            let notes = warnings.map { $0.trimmingCharacters(in: CharacterSet(charactersIn:"。；")) }
+            summary += "待核对：" + notes.joined(separator: "；") + "。"
+        }
         return Outcome(project: project, summary: summary)
     }
 

@@ -62,7 +62,7 @@ struct Project {
     var courseSelection:CourseExcerpt?
     var firstFrameCover:String? = "旧封面"
     var manual = ["旧手打字幕"], saved = ["旧字幕行"]
-    mutating func removeCaptionTrack(){ manual=[]; saved=[] }
+    mutating func removeCaptionTrack(preservingCorrectionsFor source:UUID? = nil){ manual=[]; saved=[] }
     func asset(_ id:UUID) -> Asset? { Asset() }
     func track(_ id:UUID) -> Track? { tracks.first { $0.id == id } }
     func isAudible(_ t:Track) -> Bool { !t.muted && (t.solo || !tracks.contains { $0.solo }) }
