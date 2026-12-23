@@ -14,6 +14,15 @@ final class ScrubCache {
         let data: Data
         let ranges: [Range<Int>]
         let times: [Double]
+        // Mapped pages remain accounted for until all readers release them.
+        private let readLease: ScrubDiskCache.ReadLease?
+
+        init(data: Data, ranges: [Range<Int>], times: [Double], readLease: ScrubDiskCache.ReadLease? = nil) {
+            self.data = data
+            self.ranges = ranges
+            self.times = times
+            self.readLease = readLease
+        }
 
         /// Forward playback includes a sample at its start. Reverse playback needs the
         /// sample ending at the boundary, just like ReverseFrames.frame(before:limit:).
@@ -45,7 +54,9 @@ final class ScrubCache {
     private var recent: [Page] = []
     private var queue: [Page] = []
     private var working: Page?
-    private var failed = Set<Page>()
+    private var retryAfter: [Page: Date] = [:]
+    private var suspended = false
+    private static let mappedByteLimit = 1_000_000_000
     private var lastImage: (page: Page, index: Int, image: CIImage)?
 
     func register(_ id: UUID, url: URL, duration: Double) {
@@ -60,13 +71,26 @@ final class ScrubCache {
         for page in recent where page.asset == id { pages[page] = nil }
         recent.removeAll { $0.asset == id }
         queue.removeAll { $0.asset == id }
-        failed = failed.filter { $0.asset != id }
+        retryAfter = retryAfter.filter { $0.key.asset != id }
     }
 
+    /// Background tabs shouldn't pin decoded preview files against the disk
+    /// quota. Keep the source registration so the visible tab can warm again.
+    func suspend() {
+        suspended = true
+        pages.removeAll()
+        recent.removeAll()
+        queue.removeAll()
+        retryAfter.removeAll()
+        lastImage = nil
+    }
+
+    func resume() { suspended = false }
+
     private func request(_ page: Page, urgent: Bool = false) {
-        guard let source = sources[page.asset], page.number >= 0,
+        guard !suspended, let source = sources[page.asset], page.number >= 0,
               Double(page.number) * Self.span < source.duration,
-              pages[page] == nil, working != page, !failed.contains(page) else { return }
+              pages[page] == nil, working != page, (retryAfter[page] ?? .distantPast) <= Date() else { return }
         if urgent {
             queue.removeAll { $0 == page }
             queue.insert(page, at: 0)
@@ -142,7 +166,10 @@ final class ScrubCache {
         guard recent.last != page else { return }
         recent.removeAll { $0 == page }
         recent.append(page)
-        if recent.count > 32 { pages[recent.removeFirst()] = nil }
+        var bytes = pages.values.reduce(0) { $0 + $1.data.count }
+        while recent.count > 1 && (recent.count > 32 || bytes > Self.mappedByteLimit) {
+            if let removed = pages.removeValue(forKey: recent.removeFirst()) { bytes -= removed.data.count }
+        }
     }
 
     // Tabs can request the same file and page concurrently. Decode and publish it once.
@@ -160,7 +187,7 @@ final class ScrubCache {
     }
 
     private func next() {
-        guard working == nil, !queue.isEmpty else { return }
+        guard !suspended, working == nil, !queue.isEmpty else { return }
         let page = queue.removeFirst()
         guard let source = sources[page.asset] else { return }
         working = page
@@ -168,11 +195,12 @@ final class ScrubCache {
             let made = await Self.sharedBuild(source, page: page.number)
             guard let self else { return }
             self.working = nil
-            if self.sources[page.asset] == source {
+            if !self.suspended && self.sources[page.asset] == source {
                 if let made {
                     self.pages[page] = made
                     self.touch(page)
-                } else { self.failed.insert(page) }
+                    self.retryAfter[page] = nil
+                } else { self.retryAfter[page] = Date().addingTimeInterval(30) }
             }
             self.next()
         }
@@ -180,12 +208,7 @@ final class ScrubCache {
 
     // MARK: Making them
 
-    nonisolated private static var folder: URL {
-        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("AIJianpianMac/Scrub", isDirectory: true)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir
-    }
+    nonisolated private static var disk: ScrubDiskCache { .shared }
 
     /// Shares the unmanaged Metal-backed CIContext from `TimelineCompositor` to avoid duplicate GPU caches.
     nonisolated private static var context: CIContext { TimelineCompositor.context }
@@ -200,8 +223,8 @@ final class ScrubCache {
               let reader = try? AVAssetReader(asset: asset) else { return nil }
         let alpha = (try? await track.load(.mediaCharacteristics))?.contains(.containsAlphaChannel) ?? false
         // Never read the old fixed-rate table as a timestamp index.
-        let file = folder.appendingPathComponent(ReverseAudio.cacheName(for: url) + "-p\(page)" + (alpha ? ".scrubPTSalpha" : ".scrubPTS"))
-        if let saved = load(file) { return saved }
+        let file = disk.folder.appendingPathComponent(ReverseAudio.cacheName(for: url) + "-p\(page)" + (alpha ? ".scrubPTSalpha" : ".scrubPTS"))
+        if let saved = load(file) { disk.recordUse(file); return saved }
         let output = AVAssetReaderTrackOutput(track: track, outputSettings: [
             kCVPixelBufferPixelFormatTypeKey as String: alpha ? kCVPixelFormatType_32BGRA : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
         ])
@@ -213,13 +236,10 @@ final class ScrubCache {
                                        end: CompositionBuilder.time(min(start + span, duration)))
         guard reader.startReading() else { return nil }
         defer { reader.cancelReading() }
-        let partial = file.appendingPathExtension(UUID().uuidString + ".part")
-        guard FileManager.default.createFile(atPath: partial.path, contents: nil),
-              let handle = try? FileHandle(forWritingTo: partial) else { return nil }
-        defer {
-            try? handle.close()
-            try? FileManager.default.removeItem(at: partial)
-        }
+        guard let lease = disk.begin(file) else { return nil }
+        let handle = lease.handle
+        // Keep the lease alive through every early return and error path.
+        defer { withExtendedLifetime(lease) {} }
         var index = Data()
         var offset: UInt64 = 0
         var lastTime = -Double.infinity
@@ -233,7 +253,7 @@ final class ScrubCache {
                 guard t.isFinite, t >= lastTime, let buffer = sample.imageBuffer,
                       let frame = autoreleasepool(invoking: { encode(buffer, alpha: alpha) }) else { return nil }
                 offset += UInt64(frame.count)
-                guard offset <= 512_000_000 else { return nil }
+                guard disk.canWrite(Int64(offset) + Int64(index.count) + 24, nextBytes: Int64(frame.count)) else { return nil }
                 try handle.write(contentsOf: frame)
                 var bits = t.bitPattern
                 index.append(Data(bytes: &bits, count: 8))
@@ -243,39 +263,16 @@ final class ScrubCache {
             guard reader.status == .completed, !index.isEmpty else { return nil }
             var count = UInt64(index.count / 16)
             index.append(Data(bytes: &count, count: 8))
+            guard disk.canWrite(Int64(offset) + Int64(index.count), nextBytes: Int64(index.count)) else { return nil }
             try handle.write(contentsOf: index)
-            try handle.close()
-            if FileManager.default.fileExists(atPath: file.path) {
-                _ = try FileManager.default.replaceItemAt(file, withItemAt: partial)
-            } else {
-                try FileManager.default.moveItem(at: partial, to: file)
-            }
+            guard disk.publish(lease) else { return nil }
         } catch { return nil }
-        let saved = load(file)
-        trim()
-        return saved
-    }
-
-    /// Keeps the folder under 6 GB: the files used longest ago go first (they're made again if needed).
-    nonisolated private static func trim() {
-        let keys: [URLResourceKey] = [.contentAccessDateKey, .fileSizeKey]
-        guard let files = try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: keys) else { return }
-        // (Older kinds of scrub file are just removed.)
-        for old in files where ["scrubhd", "scrub10"].contains(old.pathExtension) { try? FileManager.default.removeItem(at: old) }
-        let scrub = files.filter { ["scrub709", "scrub709alpha", "scrubPTS", "scrubPTSalpha"].contains($0.pathExtension) }.compactMap { url -> (URL, Date, Int)? in
-            guard let v = try? url.resourceValues(forKeys: Set(keys)) else { return nil }
-            return (url, v.contentAccessDate ?? .distantPast, v.fileSize ?? 0)
-        }.sorted { $0.1 < $1.1 }
-        var total = scrub.reduce(0) { $0 + $1.2 }
-        for (url, _, size) in scrub where total > 6_000_000_000 {
-            try? FileManager.default.removeItem(at: url)
-            total -= size
-        }
+        return load(file)
     }
 
     /// A saved file, mapped rather than read, with its frames' places.
     nonisolated private static func load(_ file: URL) -> Store? {
-        guard let data = try? Data(contentsOf: file, options: .alwaysMapped), data.count > 8 else { return nil }
+        guard let (data, readLease) = disk.read(file), data.count > 8 else { return nil }
         return data.withUnsafeBytes { bytes -> Store? in
             func word(_ at: Int) -> UInt64 { bytes.loadUnaligned(fromByteOffset: at, as: UInt64.self) }
             let count = word(data.count - 8)
@@ -293,7 +290,7 @@ final class ScrubCache {
                 start = Int(end)
             }
             guard start == table else { return nil }
-            return Store(data: data, ranges: ranges, times: times)
+            return Store(data: data, ranges: ranges, times: times, readLease: readLease)
         }
     }
 

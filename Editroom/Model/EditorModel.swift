@@ -1008,6 +1008,7 @@ final class EditorModel: ObservableObject {
         rebuildOnWake = true
         engine.unload()
         scrubber.shutDown()
+        media.scrubCache.suspend()
     }
 
     /// Brought to the front again: the settings shared by all tabs are read again and the player is rebuilt.
@@ -1024,6 +1025,7 @@ final class EditorModel: ObservableObject {
         if d.bool(forKey: "audioScrub") != audioScrub { audioScrub = d.bool(forKey: "audioScrub") }
         guard isBackground else { return }
         isBackground = false
+        media.scrubCache.resume()
         if audioScrub { scrubber.warmUp() }
         if AppDelegate.shared?.launching != true { restoreIfNeeded() }
         if rebuildOnWake { rebuildOnWake = false; setNeedsRebuild() }

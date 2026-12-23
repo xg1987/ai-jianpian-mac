@@ -5,6 +5,7 @@ import SwiftUI
 final class AppDelegate: NSObject, NSApplicationDelegate {
     static weak var shared: AppDelegate?
     private var pending: [URL] = []
+    private var previewMaintenance: Timer?
     /// Files dropped on the icon or opened from Finder while Editroom was quit: it starts on a new
     /// project with them, instead of reopening the last one.
     private(set) var openedAtLaunch = false
@@ -73,7 +74,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Symbols to the Edit menu. None of them help with editing video, so they come out once the menus
         // exist, and again whenever they're put back (SwiftUI rebuilds menus as commands change).
         DispatchQueue.main.async { MenuCleanup.removeExtras() }
-        DispatchQueue.global(qos: .utility).async { CacheMaintenance.pruneOldUpdateArchives() }
+        DispatchQueue.global(qos: .utility).async {
+            CacheMaintenance.pruneOldUpdateArchives()
+            CacheMaintenance.maintainPreviews()
+        }
+        previewMaintenance = Timer.scheduledTimer(withTimeInterval: 15 * 60, repeats: true) { _ in
+            DispatchQueue.global(qos: .utility).async { CacheMaintenance.maintainPreviews() }
+        }
         if CommandLine.arguments.contains("--dump-menu") {
             DispatchQueue.main.asyncAfter(deadline: .now() + 4) {
                 for top in NSApp.mainMenu?.items ?? [] {
@@ -96,6 +103,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        previewMaintenance?.invalidate()
         model?.magicVoice.cancel()
     }
 

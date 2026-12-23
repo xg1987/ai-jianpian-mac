@@ -112,6 +112,7 @@ private struct GeneralSettings: View {
     @AppStorage(FCPXMLExporter.enabledKey) private var fcpxmlExport = false
     @AppStorage(ClassroomDefaults.enabledKey) private var learnExports = false
     @State private var cacheBytes: Int64 = CacheMaintenance.cacheSizeBytes()
+    @State private var previewBytes: Int64 = CacheMaintenance.previewSizeBytes()
 
     var body: some View {
         ScrollView {
@@ -180,9 +181,19 @@ private struct GeneralSettings: View {
                 }
             }
             SettingsSection("缓存管理") {
-                SettingsRow("本地临时缓存", detail: "包含转写文本、音频波形、倒放片段和旧版安装包（\(ByteCountFormatter.string(fromByteCount: cacheBytes, countStyle: .file))）。") {
+                SettingsRow("视频预览缓存", detail: "已占用 \(ByteCountFormatter.string(fromByteCount: previewBytes, countStyle: .file))；上限 2 GB，自动回收废弃文件和 7 天未使用的预览。磁盘空间不足 5 GB 时暂停生成。保留正在使用或生成的预览，清理不会删除原素材、工程和字幕。") {
+                    Button("清理预览缓存") {
+                        CacheMaintenance.clearPreviews()
+                        previewBytes = CacheMaintenance.previewSizeBytes()
+                        cacheBytes = CacheMaintenance.cacheSizeBytes()
+                    }
+                    .controlSize(.small)
+                }
+                Divider().overlay(Theme.stroke)
+                SettingsRow("本地临时缓存", detail: "包含视频预览、转写缓存、音频波形、倒放片段和旧版安装包（合计 \(ByteCountFormatter.string(fromByteCount: cacheBytes, countStyle: .file))）。") {
                     Button("清理缓存") {
                         CacheMaintenance.clearCaches()
+                        previewBytes = CacheMaintenance.previewSizeBytes()
                         cacheBytes = CacheMaintenance.cacheSizeBytes()
                     }
                     .controlSize(.small)
@@ -192,6 +203,10 @@ private struct GeneralSettings: View {
         }
         .padding(.horizontal, 24)
         .padding(.vertical, 16)
+        .onAppear {
+            previewBytes = CacheMaintenance.previewSizeBytes()
+            cacheBytes = CacheMaintenance.cacheSizeBytes()
+        }
         }
     }
 }

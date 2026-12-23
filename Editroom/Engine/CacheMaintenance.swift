@@ -29,9 +29,15 @@ enum CacheMaintenance {
         }
     }
 
+    static func previewSizeBytes() -> Int64 { ScrubDiskCache.shared.sizeBytes() }
+
+    static func maintainPreviews() { ScrubDiskCache.shared.maintain() }
+
+    static func clearPreviews() { ScrubDiskCache.shared.maintain(clear: true) }
+
     static func cacheSizeBytes() -> Int64 {
         let fm = FileManager.default
-        var total: Int64 = 0
+        var total: Int64 = previewSizeBytes()
         for dir in cacheDirectories {
             guard let enumerator = fm.enumerator(at: dir, includingPropertiesForKeys: [.fileSizeKey], options: [.skipsHiddenFiles]) else { continue }
             for case let url as URL in enumerator {
@@ -44,6 +50,7 @@ enum CacheMaintenance {
     }
 
     static func clearCaches() {
+        clearPreviews()
         let fm = FileManager.default
         for dir in cacheDirectories {
             guard let items = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else { continue }
