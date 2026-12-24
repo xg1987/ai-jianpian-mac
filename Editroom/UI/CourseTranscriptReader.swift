@@ -299,6 +299,7 @@ private struct CourseSourceReader: View {
     @State private var courseReading: CourseReadingArchive?
     @State private var selected: CourseExcerpt?
     @State private var mode = CourseReaderMode.fullText
+    @State private var stepStarted = Date()
     @AppStorage("course.order.v2") private var scoreOrder = 1
     @AppStorage(CourseTopicRoute.key) private var route = CourseTopicRoute.selected.rawValue
     @State private var expressions = [String:CourseExpression]()
@@ -477,14 +478,14 @@ private struct CourseSourceReader: View {
             Hairline()
             if let document, !document.words.isEmpty {
                 HStack(spacing: 6) {
-                    CourseReaderFilters(mode: mode, count: allPicks == nil ? nil : list.pending.count,
+                    CourseReaderFilters(mode: mode, count: (allPicks == nil || (topics.isGenerating(asset.url) && list.pending.isEmpty)) ? nil : list.pending.count,
                                         completedCount: topics.completed[sourceKey]?.count ?? 0) { next in
                         mode = next
                         selected = nil
                     }
                     Spacer(minLength: 2)
-                    if topics.recommendations[asset.url] != nil {
-                        Text(topics.isGenerating(asset.url) ? "已通读 \(document.headings.count) 段" : "已通读 \(document.headings.count) 段 · 100%")
+                    if topics.recommendations[asset.url] != nil, topics.status[asset.url] == nil {
+                        Text("已通读 \(document.headings.count) 段")
                             .font(.system(size: 11)).foregroundStyle(Theme.textDim).lineLimit(1)
                     }
                 }
@@ -584,6 +585,7 @@ private struct CourseSourceReader: View {
             }
             loadTranscript()
         }
+        .onChange(of: topics.status[asset.url]?.title) { _,_ in stepStarted = Date() }
         .onChange(of: route) { _,_ in
             guard let document else { return }
             selected = nil
@@ -646,10 +648,21 @@ private struct CourseSourceReader: View {
             HStack {
                 Text(state.title)
                 Spacer(minLength: 4)
+                if topics.isGenerating(asset.url) {
+                    TimelineView(.periodic(from:stepStarted,by:1)) { context in
+                        let elapsed = max(0,Int(context.date.timeIntervalSince(stepStarted)))
+                        if elapsed >= 5 {
+                            Text("\(elapsed) 秒").font(.caption).monospacedDigit().foregroundStyle(Theme.textDim)
+                        }
+                    }
+                    ProgressView().controlSize(.small)
+                }
                 if let percent = state.percent { Text(percent).fontWeight(.semibold).monospacedDigit() }
             }
             if let fraction = state.fraction {
                 ProgressView(value: fraction).tint(Theme.accent)
+            }
+            if !state.detail.isEmpty {
                 Text(state.detail).font(.caption).monospacedDigit().foregroundStyle(Theme.textDim)
             }
         }
@@ -671,7 +684,8 @@ private struct CourseSourceReader: View {
                         analysisProgress(state).frame(maxWidth: 320).padding(.horizontal, 20)
                     }
                 } else if topics.recommendations[asset.url] != nil {
-                    Text("暂无新的可剪选题，可从全文选段。")
+                    Text(allPicks?.isEmpty == false ? "本轮通过的选题均已剪辑，可在「已剪辑」中查看。" : "本轮没有通过完整性检查的新选题，可点「再找选题」或从全文选段。")
+                        .multilineTextAlignment(.center).padding(.horizontal,20)
                 } else {
                     Text("推荐尚未生成")
                 }
@@ -714,7 +728,7 @@ private struct CourseSourceReader: View {
                                     (Text(pick.isSourceAlternative ? "原话依据　" : "推荐理由　").fontWeight(.semibold) + Text(pick.reason))
                                         .font(.system(size: 14)).lineSpacing(3)
                                     let evidence = pick.evidence ?? pick.last
-                                    Text("原话 " + CourseReadingDocument.clock(doc.reviewSentences[evidence].start) + "　" + pick.originalText(at:evidence,in:doc.reviewSentences)).font(.system(size: 12)).lineSpacing(2)
+                                    Text("原话 " + CourseReadingDocument.clock(doc.reviewSentences[evidence].start) + "　" + pick.proofText(in:doc.reviewSentences)).font(.system(size: 12)).lineSpacing(2)
                                         .foregroundStyle(Theme.textDim).lineLimit(2)
                                 }
                                 .foregroundStyle(Theme.text).multilineTextAlignment(.leading)

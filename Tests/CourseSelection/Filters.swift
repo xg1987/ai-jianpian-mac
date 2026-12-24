@@ -9,7 +9,7 @@ struct Filters {
             CourseReviewSentence(paragraph: i, start: Double(i*30), end: Double(i*30+28), text: "孩子的选择谁负责？如何分清经营方式？这里有一个完整的课堂实例，通过具体做法说明这个问题。")
         }
         let review = CourseAudienceReview(theme:"其他",audience:"家长",motive:"动机",opening:"开场",risk:"风险",takeaway:"收获",
-                                          line:0,riskLine:0,hook:18,empathy:18,insight:18,value:18,coherence:18)
+                                          line:0,riskLine:0,hook:18,empathy:18,insight:18,value:18,coherence:18,completeness:"完整")
         let picks = sentences.indices.map { i in
             CourseRecommendation(paragraph: i, first: i, last: i, title: "推荐\(i)", reason: "理由",audienceReview:review,trialPassed:true)
         }
@@ -86,11 +86,14 @@ struct Filters {
         failed.trialFailure = "无法试剪"
         stale.trialPassed = nil
         weak.audienceReview = .init(theme:"其他",audience:"家长",motive:"动机",opening:"开场",risk:"风险",takeaway:"收获",
-                                     line:0,riskLine:0,hook:15,empathy:16,insight:16,value:16,coherence:16)
-        let mixed = CoursePickList([picks[0], picks[1], other, missing, failed, stale, weak], sentences: sentences,
+                                     line:0,riskLine:0,hook:15,empathy:16,insight:16,value:16,coherence:16,completeness:"完整")
+        var incomplete = picks[7]
+        incomplete.audienceReview = .init(theme:"其他",audience:"家长",motive:"动机",opening:"开场",risk:"风险",takeaway:"收获",
+                                          line:0,riskLine:0,hook:20,empathy:20,insight:20,value:20,coherence:10,completeness:"问题未回答")
+        let mixed = CoursePickList([picks[0], picks[1], other, missing, failed, stale, weak, incomplete], sentences: sentences,
                                    completed: [keys[0]], mode: .includingCompleted)
-        precondition(mixed.pending == [picks[1]] && mixed.visible == [picks[0]])
-        precondition(mixed.summary == "推荐选题 1 · 已剪辑 1")
-        print("PASS: 10 tab cycles, full text, completed, alternatives, missing, failed, stale and 79 hidden")
+        precondition(mixed.pending == [picks[1],weak] && mixed.visible == [picks[0]])
+        precondition(mixed.summary == "推荐选题 2 · 已剪辑 1")
+        print("PASS: 10 tab cycles, full text, completed, alternatives, missing, failed, stale and incomplete 90 hidden, complete 79 visible")
     }
 }

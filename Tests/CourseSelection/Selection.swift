@@ -1,12 +1,10 @@
 // Compile alongside Editroom/Engine/CourseRecommendations.swift. No API calls.
 import Foundation
-struct CourseAnalysisProgress {
-    init(_ title:String,_ count:Int,of:Int,unit:String) {}
-}
 final class CourseTopics {
-    enum Provider { case fixture }
+    enum Provider { case fixture, grouped; var groupsCourseReviews:Bool { self == .grouped } }
     enum TopicError: Error { case badResponse }
     var requests = 0
+    var batches = [[String:Any]]()
     var audienceAnswers = [[String:Any]]()
     var audiencePrompts = [String]()
     var followWindow = false
@@ -14,6 +12,11 @@ final class CourseTopics {
     var reviewed = [[Int]]()
     func reply(instruction:String,prompt:String,schema:[String:Any],with provider:Provider,temperature:Double,outputTokens:Int=450) async throws -> Data {
         let fields = schema["required"] as! [String]
+        if provider == .grouped {
+            if fields.contains("reviews") { precondition(!prompt.contains("标题证据测试")) }
+            guard let key = fields.first, batches.first?[key] != nil else { throw TopicError.badResponse }
+            return try JSONSerialization.data(withJSONObject:batches.removeFirst())
+        }
         if fields.contains("riskLine") {
             audiencePrompts.append(prompt)
             guard !audienceAnswers.isEmpty else { throw TopicError.badResponse }
@@ -45,8 +48,57 @@ final class CourseTopics {
         }
         let answer: [String:Any] = ["theme":"亲子教育","audience":"陪写作业的家长","motive":"怕孩子落下",
             "opening":"直接提出困境","risk":"中间解释过长","takeaway":"先听孩子怎么选",
-            "line":0,"riskLine":0,"hook":18,"empathy":17,"insight":16,"value":19,"coherence":20]
+            "line":0,"riskLine":0,"completeness":"完整","hook":18,"empathy":17,"insight":16,"value":19,"coherence":20]
         let accepted = try JSONDecoder().decode(CourseAudienceReview.self,from:JSONSerialization.data(withJSONObject:answer))
+        let batch = CourseTopics()
+        let lines = ["孩子的选择谁负责？这里有一个完整的课堂实例。","很多孩子不知道自己为什么要学习，家长也不知道怎么回答。","让孩子自己选择，再对这个选择负责。"]
+        let claim = "这里有一个完整的课堂实例。\n很多孩子不知道自己为什么要学习"
+        precondition(CourseRecommendation.proofRange(claim,in:lines) == 0...1)
+        precondition(CourseRecommendation.proofRange("完整的课堂实例让孩子自己选择",in:lines) == nil)
+        precondition(CourseRecommendation.proofRange("很多孩子知道自己为什么要学习",in:lines) == nil)
+        precondition(CourseRecommendation.proofRange("投入的金额是125万元",in:["投入的金额是12.5万元。"]) == nil)
+        let rows = (0..<6).map { i in
+            let start = Double(i/3)*1500 + Double(i%3)*11
+            return CourseReviewSentence(paragraph:i/3,start:start,end:start+11,text:lines[i%3])
+        }
+        let proposal:[String:Any] = ["first":1,"last":3,"evidence":1,"verdict":"推荐","title":"标题证据测试","reason":"从课堂原话看孩子的选择"]
+        let decision:[String:Any] = ["id":0,"first":0,"last":2,"complete":true,"title":"孩子的选择谁负责","reason":"从课堂原话看孩子的选择","quote":claim]
+        let ordinary = answer.merging(["hook":5,"empathy":16,"insight":13,"value":12,"coherence":14]) { _,new in new }
+        batch.batches = [["picks":[proposal]],["decisions":[decision]],["reviews":[["id":0,"review":ordinary]]],["picks":[]]]
+        var fractions = [Double](), sawEarly = false
+        var savedBlock: CourseReviewCheckpoint?
+        let complete = try await batch.shortlist(titles:["讲解","练习"],sentences:rows,with:.grouped,
+            save:{ if $0.completedBlocks == 1 { savedBlock = $0 } },verify:{ item in
+            var pick = item
+            pick.trialPassed = true
+            return pick
+        }) { state,items in
+            if let fraction = state.fraction { fractions.append(fraction) }
+            if state.fraction == 0.5 && items.count == 1 { sawEarly = true }
+        }
+        precondition(sawEarly && fractions == fractions.sorted() && fractions.last == 1)
+        precondition(complete.count == 1 && complete[0].audienceReview?.score == 60 && complete[0].proofText(in:rows) == lines[0]+lines[1])
+        let resumed = CourseTopics()
+        resumed.batches = [["picks":[]]]
+        let encoded = try JSONEncoder().encode(savedBlock)
+        let resume = try JSONDecoder().decode(CourseReviewCheckpoint.self,from:encoded)
+        let restoredPicks = try await resumed.shortlist(titles:["讲解","练习"],sentences:rows,with:.grouped,
+            resume:resume,verify:{ $0 }) { phase,items in
+                precondition((phase.fraction ?? 0) >= 0.5 && items.count == 1)
+            }
+        precondition(restoredPicks == complete && resumed.batches.isEmpty)
+        print("PASS resumed after first batch, existing trial revalidated, no repeated first request")
+        let duplicate = CourseTopics()
+        duplicate.batches = [["picks":[proposal]],["decisions":[decision,decision]],["decisions":[decision,decision]]]
+        do {
+            _ = try await duplicate.shortlist(titles:["第一段"],sentences:rows,with:.grouped,verify:{ _ in fatalError() }) { _,items in
+                precondition(items.isEmpty)
+            }
+            fatalError("duplicate decisions accepted")
+        } catch CourseTopics.TopicError.badResponse { precondition(duplicate.batches.isEmpty) }
+        let marker = CourseAnalysisProgress(stage:"核对",read:41,total:255,checked:1,passed:0)
+        precondition(marker.percent == "16%" && marker.detail.contains("41/255"))
+        print("PASS 41/255 progress, early real-time visibility, 60 with low hook and complete explanation, adjacent proof, negatives, decimals, duplicate IDs")
         engine.audienceAnswers = [answer,answer]
         let prior = saved.map { old -> CourseRecommendation in
             var item = old
@@ -67,7 +119,7 @@ final class CourseTopics {
         print("PASS 18 retained + 2 new, no provisional or source alternatives")
         let retry = CourseTopics()
         retry.followWindow = true
-        retry.audienceAnswers = [answer.merging(["coherence":9]) { _,new in new }, answer]
+        retry.audienceAnswers = [answer.merging(["coherence":9,"completeness":"问题未回答"]) { _,new in new }, answer]
         let context = [sentences[0],CourseReviewSentence(paragraph:1,start:28,end:37,text:"孩子的选择谁负责？应该由作决定的人承担结果。")]
         var trials = 0
         let repaired = try await retry.shortlist(titles:[],sentences:context,with:.fixture,previous:[saved[0]],verify:{ item in
@@ -116,7 +168,7 @@ final class CourseTopics {
         precondition(CourseClaim.supportedPitch(title:"孩子越催越不动，原来是怕被挑错",reason:"家长担心孩子",source:homework))
         let audience = CourseTopics()
         let variations: [[String:Any]] = [[:],["riskLine":1],["line":-1],["theme":" "],
-                                         ["hook":21],["takeaway":"  "],["coherence":8],["hook":5],["value":6]]
+                                         ["hook":21],["takeaway":"  "],["completeness":"问题未回答"],["completeness":"依赖前文"],["completeness":"缺少解释"]]
         audience.audienceAnswers = variations.map { answer.merging($0) { _,new in new } }
         let sample = Array(saved.prefix(variations.count)) + [saved.last!]
         let ranked = await audience.rankedRecommendations(sample,sentences:sentences,with:.fixture) { _ in }

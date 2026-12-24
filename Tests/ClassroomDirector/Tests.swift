@@ -22,7 +22,47 @@ enum DirectorTests {
         exit(0)
     }
 
+    // Opt in explicitly. Reads a supplied transcript and checks only isolated trial projects.
+    static func courseRun() async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let path = env["QA_COURSE"], let cli = env["QA_COURSE_CLI"],
+              let model = env["QA_COURSE_MODEL"], let effort = env["QA_COURSE_EFFORT"] else {
+            throw MCPToolError("missing course test parameters")
+        }
+        let archive = try JSONDecoder().decode(CourseReadingArchive.self,from:Data(contentsOf:URL(fileURLWithPath:path)))
+        let script = archive.transcript, doc = CourseReadingDocument(script)
+        let rows = doc.reviewSentences
+        try require(doc.paragraphs.count == archive.topics.count && !rows.isEmpty,"incomplete headings")
+        let source = MediaAsset(path:env["QA_VIDEO"] ?? "fixture.mov",name:"Course",kind:.video,
+                                duration:rows.last!.end+0.1,width:1920,height:1080,fps:30,hasAudio:true)
+        let provider = CourseTopics.Provider.headlineCLI(.init(kind:.chatgpt,executable:URL(fileURLWithPath:cli),model:model,effort:effort))
+        var fraction = 0.0, visible = Set<Int>()
+        print("START",doc.headings.count,rows.count,model,effort)
+        let picks = try await CourseTopics.shared.shortlist(titles:archive.topics,sentences:rows,with:provider,verify:{ item in
+            let tested = Director.simulate([item],in:rows,source:source,script:script,fps:30)[0]
+            if !tested.isReady(in:rows) { print("REJECT trial",item.first,tested.trialFailure ?? "invalid") }
+            return tested
+        }) { phase, items in
+            let current = phase.fraction ?? 0
+            try require(current >= fraction && current <= 1, "course progress regressed")
+            fraction = current
+            try require(items.allSatisfy { $0.isReady(in:rows) },"incomplete item exposed")
+            for item in items where visible.insert(item.first).inserted {
+                print("READY",item.first,item.last,item.audienceReview?.score ?? -1,item.evidence ?? -1,item.evidenceEnd ?? -1)
+            }
+            print(Date(),phase.description)
+        }
+        try require(fraction == 1 && !picks.isEmpty && visible == Set(picks.map(\.first)), "missing verified results")
+        let annotated = CourseReadingDocument(script,topics:archive.topics,recommendations:picks)
+        for pick in picks {
+            let excerpt = annotated.excerpt(for:pick,asset:source.id)
+            try require(excerpt?.time == pick.time(in:rows) && excerpt?.reviewIssue == nil,"selection changed")
+        }
+        print("PASS complete lecture, cumulative progress and verified reader selections",picks.count)
+    }
+
     static func test() async throws {
+        if CommandLine.arguments.contains("--course-run") { try await courseRun(); return }
         if CommandLine.arguments.contains("--sounds") { try await sounds(); return }
         try await selectionTests()
         if let i = CommandLine.arguments.firstIndex(of:"--cli"), i+1 < CommandLine.arguments.count {
@@ -245,7 +285,7 @@ enum DirectorTests {
         try require(LessonLength.maximum == 300,"five minute ceiling")
         print("PASS two linked sections, original order and protected qualification")
         let review = CourseAudienceReview(theme:"亲子教育",audience:"父母",motive:"沟通",opening:"问题",risk:"无误",takeaway:"倾听",
-                                          line:4,riskLine:2,hook:18,empathy:18,insight:18,value:18,coherence:18)
+                                          line:4,riskLine:2,hook:18,empathy:18,insight:18,value:18,coherence:18,completeness:"完整")
         // The mock sentence above spans four seconds as one indivisible token.
         // Use two actual timestamps to make the opening audible within three seconds.
         var preciseWords = script.words
@@ -275,10 +315,10 @@ enum DirectorTests {
             }
             try require(!check(sample).isReady(in:rows),"partial result leaked")
             sample.audienceReview = .init(theme:"其他",audience:"听众",motive:"动机",opening:"开场",risk:"风险",takeaway:"收获",
-                                          line:0,riskLine:0,hook:8,empathy:8,insight:7,value:8,coherence:8)
+                                          line:0,riskLine:0,hook:8,empathy:8,insight:7,value:8,coherence:8,completeness:"缺少解释")
             try require(!check(sample).isReady(in:rows),"low score leaked")
             sample.audienceReview = .init(theme:"其他",audience:"听众",motive:"动机",opening:"开场",risk:"风险",takeaway:"收获",
-                                          line:0,riskLine:0,hook:18,empathy:18,insight:18,value:18,coherence:18)
+                                          line:0,riskLine:0,hook:18,empathy:18,insight:18,value:18,coherence:18,completeness:"完整")
             let verified = check(sample)
             try require(verified.isReady(in:rows),"positive trial: " + (verified.reviewIssue(in:rows) ?? "unknown"))
             let marked = CourseReadingDocument(archive.transcript,topics:archive.topics,recommendations:[verified])

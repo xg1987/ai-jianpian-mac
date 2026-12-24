@@ -29,33 +29,6 @@ struct CourseReadingArchive: Codable {
     }
 }
 
-struct CourseAnalysisProgress: Equatable, CustomStringConvertible {
-    let title: String
-    let fraction: Double?
-    let detail: String
-
-    init(_ title: String) {
-        self.title = title
-        fraction = nil
-        detail = ""
-    }
-
-    init(_ title: String, _ done: Int, of total: Int, unit: String) {
-        self.title = title
-        let count = min(max(0, done), max(0, total))
-        fraction = total > 0 ? Double(count) / Double(total) : nil
-        if unit == "字节" {
-            detail = [count, total].map { ByteCountFormatter.string(fromByteCount: Int64($0), countStyle: .file) }
-                .joined(separator: " / ")
-        } else {
-            detail = "\(count)/\(total) \(unit)"
-        }
-    }
-
-    var percent: String? { fraction.map { "\(Int(($0 * 100).rounded(.down)))%" } }
-    var description: String { [title, percent, detail].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ") }
-}
-
 enum CourseTopicRoute: String, CaseIterable {
     case local = "本机", chatGPT = "ChatGPT", api = "云端 API"
     static let key = "courseTopics.route"
@@ -426,6 +399,7 @@ final class CourseTopics: ObservableObject {
         let portable = reading?.topics
         var labels = [cache, portable].compactMap { $0 }.filter { $0.count == paragraphs.count }
             .max { $0.filter { !$0.isEmpty }.count < $1.filter { !$0.isEmpty }.count } ?? Array(repeating: "", count: paragraphs.count)
+        let checkpoint = folder.appendingPathComponent(key + "-course-progress.json")
         let cachedPicks = (try? Data(contentsOf: picksFile)).flatMap { try? JSONDecoder().decode([CourseRecommendation].self, from: $0) }
         func valid(_ values: [CourseRecommendation]) -> Bool {
             values.allSatisfy { pick in
@@ -459,8 +433,8 @@ final class CourseTopics: ObservableObject {
         #endif
         let titled = paragraphs.count - missing.count
         status[source] = cloud != nil
-            ? .init("正在使用云端模型分析讲稿", titled, of: paragraphs.count, unit: "段")
-            : (apple ? .init("正在准备段落主题", titled, of: paragraphs.count, unit: "段") : runtime.preparationProgress)
+            ? .init("正在准备讲稿选题")
+            : (apple ? .init("正在准备段落主题") : runtime.preparationProgress)
         tasks[source] = Task {
             defer {
                 if !Task.isCancelled && jobs[source] == key {
@@ -488,7 +462,7 @@ final class CourseTopics: ObservableObject {
                 guard !Task.isCancelled, jobs[source] == key else { return }
                 for start in stride(from: 0, to: missing.count, by: 6) {
                     let batch = Array(missing[start..<min(start + 6, missing.count)])
-                    status[source] = .init("正在整理段落主题", titled + start, of: paragraphs.count, unit: "段")
+                    status[source] = .init("正在整理第 \(titled + start + 1)–\(titled + start + batch.count) 个段落主题")
                     let batchTitles = try await summarize(batch.map { paragraphs[$0] }, with: provider)
                     guard !Task.isCancelled, jobs[source] == key else { return }
                     for (i, title) in zip(batch, batchTitles) { labels[i] = title }
@@ -496,10 +470,16 @@ final class CourseTopics: ObservableObject {
                     saveCompanions(source, labels)
                     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
                     try JSONEncoder().encode(labels).write(to: file, options: .atomic)
-                    status[source] = .init("正在整理段落主题", titled + start + batch.count, of: paragraphs.count, unit: "段")
+                    status[source] = .init("正在整理段落主题（\(titled + start + batch.count)/\(paragraphs.count)）")
                 }
                 if !sentences.isEmpty, picks == nil || retained != nil {
-                    let candidates = try await shortlist(titles: labels, sentences: sentences, with: provider, retained:retained, verify:{ verified([$0]).first }) { message, verified in
+                    let resume = (try? Data(contentsOf:checkpoint)).flatMap { try? JSONDecoder().decode(CourseReviewCheckpoint.self,from:$0) }
+                    let candidates = try await shortlist(titles: labels, sentences: sentences, with: provider, retained:retained,
+                        resume:resume, save:{ partial in
+                            guard !Task.isCancelled, self.jobs[source] == key else { throw CancellationError() }
+                            try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
+                            try JSONEncoder().encode(partial).write(to:checkpoint,options:.atomic)
+                        }, verify:{ verified([$0]).first }) { message, verified in
                         guard !Task.isCancelled, self.jobs[source] == key else { throw CancellationError() }
                         if self.provisional[source] != verified { self.provisional[source] = verified }
                         self.status[source] = message
@@ -509,6 +489,7 @@ final class CourseTopics: ObservableObject {
                     let result = verified(candidates)
                     guard result.count == candidates.count else { throw TopicError.badResponse }
                     try JSONEncoder().encode(result).write(to: picksFile, options: .atomic)
+                    try? FileManager.default.removeItem(at:checkpoint)
                     recommendations[source] = result
                     provisional[source] = nil
                     saveCompanions(source, labels)
@@ -558,7 +539,13 @@ final class CourseTopics: ObservableObject {
         }
     }
 
-    enum Provider { case apple, qwen(URL), online(OnlineEditor, String, URL, String), headlineCLI(HeadlineCommand) }
+    enum Provider {
+        case apple, qwen(URL), online(OnlineEditor, String, URL, String), headlineCLI(HeadlineCommand)
+        var groupsCourseReviews: Bool {
+            if case .headlineCLI = self { return true }
+            return false
+        }
+    }
     enum TopicError: LocalizedError {
         case noModel, badResponse
         var errorDescription: String? {

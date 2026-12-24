@@ -92,6 +92,8 @@ with tempfile.TemporaryDirectory(dir=folder) as work:
     if version == "0.1.36":
         ET.SubElement(item, "description").text = "智能剪辑沿用课堂人物调色、固定封面和已保存的字幕字体，自动铺配乐与提示音。片头保留发音前的自然间隙，播放器会预读原声再起播。"
 
+    if version == "1.4.55":
+        ET.SubElement(item, "description").text = "修复整课讲稿核对时进度反复归零、跨句原话被误删的问题。选题总分用于排序，保留内容完整性、原声和字幕检查。ChatGPT 批量核对并逐批显示可剪选题。"
     if version == "1.4.54":
         ET.SubElement(item, "description").text = "整课讲稿自动判断内容、补足上下文并试剪。推荐选题只显示通过检查的片段，已剪辑单独查看。空白视频时间线支持一键智能剪辑。"
     if version == "1.4.53":

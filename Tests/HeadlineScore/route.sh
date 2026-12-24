@@ -67,7 +67,7 @@ cat <<'SWIFT'
     static var calls:[String] = []
     static var testMode = ""
 SWIFT
-sed -n '/^    enum Provider /p' Editroom/Engine/CourseTopics.swift
+sed -n '/^    enum Provider {$/,/^    }/p' Editroom/Engine/CourseTopics.swift
 cat <<'SWIFT'
     func reply(instruction:String,prompt:String,schema:[String:Any],with provider:Provider,temperature:Double,outputTokens:Int,headline:Bool) async throws -> Data {
         precondition(headline)

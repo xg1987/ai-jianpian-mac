@@ -39,7 +39,7 @@ struct Topics {
     let runtime = Runtime()
     let usesApple = false
 SWIFT
-sed -n '/    enum Provider {/p; /    enum TopicError:/,/^    }/p; /    func reply(instruction:/,/^    }/p' Editroom/Engine/CourseTopics.swift
+sed -n '/^    enum Provider {$/,/^    }/p; /    enum TopicError:/,/^    }/p; /    func reply(instruction:/,/^    }/p' Editroom/Engine/CourseTopics.swift
 cat <<'SWIFT'
 }
 @main struct Test {
