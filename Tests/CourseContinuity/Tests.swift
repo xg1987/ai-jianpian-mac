@@ -315,14 +315,13 @@ enum ContinuityTests {
     static func run(_ p:Project, _ file:URL, _ script:Transcript, _ dest:URL) async throws {
         let doc = CourseReadingDocument(script)
         guard let source = p.courseSelection, let asset = p.asset(source.assetID),
-              let archive = CourseReadingArchive.read(file,assetID:asset.id),
-              let pick = archive.currentRecommendations?.first(where:{ doc.reviewSentences[$0.first].start == source.time.lowerBound })
-        else { throw ProjectFileIssue("Need a selected project and cached recommendations") }
+              let archive = CourseReadingArchive.read(file,assetID:asset.id)
+        else { throw ProjectFileIssue("Need a selected project and transcript") }
         let fm = FileManager.default
         guard !fm.fileExists(atPath:dest.path) else { throw ProjectFileIssue("Use a new empty output path") }
         let copy = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathExtension("room")
         var copyArchive = archive
-        copyArchive.recommendations = [pick]
+        copyArchive.recommendations = []
         try JSONEncoder().encode(copyArchive).write(to:CourseReadingArchive.companion(to:copy))
         defer { try? fm.removeItem(at:copy); try? fm.removeItem(at:CourseReadingArchive.companion(to:copy)) }
         var blank = Project()
@@ -337,7 +336,7 @@ enum ContinuityTests {
         for _ in 0..<100 where model.media.soundURL(asset.id) == nil { try await Task.sleep(for:.milliseconds(100)) }
         try ContinuityTests.check(model.media.transcript(asset.id) == script,"transcript cache mismatch")
         let reader = CourseTranscriptReader(model:model,close:{})
-        let view = NSHostingView(rootView:reader.environment(\.colorScheme,.dark))
+        let view = NSHostingView(rootView:AnyView(reader.environment(\.colorScheme,.dark)))
         let window = NSWindow(contentRect:NSRect(x:0,y:0,width:580,height:1650),styleMask:[.borderless],backing:.buffered,defer:false)
         window.isReleasedWhenClosed = false
         window.contentView = view
@@ -369,28 +368,29 @@ enum ContinuityTests {
         func wait(_ ms:Int=280) async throws { try await Task.sleep(for:.milliseconds(ms)) }
         try await wait(850)
         try snapshot("01-reader")
-        try press("只看推荐")
+        try press("推荐选题")
         try await wait(550)
-        if MagicAnchors.rect("显示已剪") != nil {try press("显示已剪");try await wait()}
         try snapshot("02-list")
-        try press(pick.title)
+        try ContinuityTests.check(MagicAnchors.rect("复核问答") == nil &&
+                                  MagicAnchors.rect("补入上文") == nil,"manual review leaked")
+        try press("已剪辑")
         try await wait()
-        try snapshot("03-selected")
-        try press("复核问答")
+        try press("全文")
         try await wait()
-        try snapshot("03-insufficient")
+        try ContinuityTests.check(model.project.clips.isEmpty,"tabs edited project")
+        // Keep the legacy dialogue repair view under test independently of the reader.
+        func showStory(_ selection:CourseExcerpt) {
+            let plan = CourseStoryPlan.propose(selection,transcript:script,fps:p.fps)
+            let story = CourseStoryPreview(model:model,asset:asset,original:source,expanded:selection,story:plan) {}
+            view.rootView = AnyView(story.id(selection.time).environment(\.colorScheme,.dark))
+        }
+        showStory(source)
+        try await wait()
         try ContinuityTests.check(MagicAnchors.rect("本机试剪三段原声") == nil,"out-of-range reply offered")
-        try press("还原选段")
-        try await wait()
-        try press("补入上文")
+        guard let context = doc.includingPriorContext(source) else { throw ProjectFileIssue("missing context") }
+        showStory(context)
         try await wait()
         try snapshot("04-expanded")
-        try press("还原选段")
-        try await wait()
-        try ContinuityTests.check(MagicAnchors.rect("补入上文") != nil && MagicAnchors.rect("还原选段") == nil,"failed to restore")
-        try snapshot("05-restored")
-        try press("补入上文")
-        try await wait()
         try press("引流")
         try await wait()
         try snapshot("06-intent")

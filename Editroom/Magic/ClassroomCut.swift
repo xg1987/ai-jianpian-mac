@@ -65,9 +65,13 @@ enum ClassroomCut {
         MagicState.shared.stage = nil
     }
 
-    static func startExcerpt(_ excerpt: CourseExcerpt, request: String, model: EditorModel, story: CourseStoryPlan? = nil, repair: CourseStoryPlan.Repair = .init(), trialOnly: Bool = false) {
+    static func startExcerpt(_ excerpt: CourseExcerpt, request: String, model: EditorModel, story: CourseStoryPlan? = nil, repair: CourseStoryPlan.Repair = .init(), trialOnly: Bool = false, approvedPick: Bool = false) {
         let state = MagicState.shared
-        guard excerptTask == nil, !state.busy, state.stage == nil, !MagicAgent.shared.running else { return }
+        guard excerptTask == nil, !state.busy, state.stage == nil, !MagicAgent.shared.running else {
+            if approvedPick { model.magicNote = .init(agent:nil,text:"正在处理其他剪辑，请稍后重试。",changed:false) }
+            return
+        }
+        guard !approvedPick || (model.project.clips.isEmpty && model.courseExcerpt == excerpt) else { return }
         var clips = model.clips(for: excerpt)
         if let story {
             guard model.project.clips.isEmpty, let script = model.media.transcript(excerpt.assetID),
@@ -114,10 +118,17 @@ enum ClassroomCut {
                     model.magicNote = .init(agent: nil, text: "原课声音未就绪，请检查原片后重试。", changed: false)
                     return
                 }
-                let result = try await finish(draft, base: base, request: "严格按选段剪成短片。\n" + request, model: model, excerpt: excerpt, story: story, repair: repair, trialOnly:trialOnly) { state.status = $0 }
+                let result = try await finish(draft, base: base, request: "严格按选段剪成短片。\n" + request, model: model, excerpt: excerpt, story: story, repair: repair, trialOnly:trialOnly, approvedPick:approvedPick) { state.status = $0 }
                 try Task.checkCancellation()
+                let scope = approvedPick ? result.project.courseSelection : excerpt
+                if approvedPick {
+                    guard let scope, scope.assetID == excerpt.assetID, scope.time == excerpt.time,
+                          scope.reviewPassed == true, scope.isEditoriallyComplete(in:result.project) else {
+                        throw MCPToolError("成片检查未通过，原时间线保持不变。")
+                    }
+                }
                 guard model.project == base, model.fileURL == file, Workspace.shared.active === model,
-                      model.courseExcerpt == excerpt, excerpt.containsSpeech(in: result.project) else {
+                      model.courseExcerpt == excerpt, scope?.containsSpeech(in: result.project) == true else {
                     model.magicNote = .init(agent: nil, text: "工程或选段有变化，请核对后重试。", changed: false)
                     return
                 }
@@ -254,7 +265,7 @@ enum ClassroomCut {
     }
 
     static func finish(_ input: Project, base: Project, request: String, model: EditorModel, excerpt: CourseExcerpt? = nil, proposedTitle: String? = nil, headlineRoute: HeadlineRoute = .local, story: CourseStoryPlan? = nil, repair: CourseStoryPlan.Repair = .init(),
-                       trialOnly:Bool = false, status: (String) -> Void) async throws -> Outcome {
+                       trialOnly:Bool = false, approvedPick:Bool = false, status: (String) -> Void) async throws -> Outcome {
         guard !assessmentOnly(request) else { throw MCPToolError("本次只分析，未修改时间线。") }
         var project = input
         project.classroomBackground = true
@@ -288,7 +299,48 @@ enum ClassroomCut {
         var pendingReview: String?
         let wantsReview = UserDefaults.standard.bool(forKey:MediaAssistant.enabled)
         var sourceChecked = false
-        if trialOnly {
+        if approvedPick {
+            guard base.clips.isEmpty, let excerpt, let topic = excerpt.topic, excerpt.reviewIssue == nil,
+                  let script = model.media.transcript(excerpt.assetID), excerpt.containsSpeech(in:project) else {
+                throw MCPToolError("选段或原片已改变，请重新打开讲稿。")
+            }
+            let original = ClassroomDirector.lines(project,script:script,source:excerpt.assetID)
+            guard !original.isEmpty,
+                  CourseClaim.normalized(HeadlinePlan.transcript(original)) == CourseClaim.normalized(excerpt.text) else {
+                throw MCPToolError("当前原声字幕与选题不一致，未更改时间线。")
+            }
+            status("正在检查整课的同题讲解")
+            let rows = CourseReadingDocument(script).reviewSentences
+            let options = CourseAssembly.suggestions(for:excerpt,in:rows).filter {
+                $0.time.lowerBound > excerpt.time.upperBound &&
+                $0.time.upperBound - $0.time.lowerBound + project.duration <= LessonLength.maximum
+            }
+            if let combined = try? await CourseTopics.shared.supplement(for:excerpt,options:options,base:base,script:script) {
+                project = combined
+                project.classroomBackground = true
+                continuityEdits.append("已按原顺序补入同题讲解")
+            }
+            try Task.checkCancellation()
+            let actual = ClassroomDirector.lines(project,script:script,source:excerpt.assetID)
+            let opening = ClassroomDirector.speech(actual,until:3)
+            guard !CourseClaim.weakOpening(opening), !CourseContinuity.dependsOnSubject(opening),
+                  project.courseSelection?.containsSpeech(in:project) == true else {
+                throw MCPToolError("原声或开头已改变，未更改时间线。")
+            }
+            checkedWords = HeadlinePlan.transcript(actual)
+            focus = .init(subject:topic,opening:opening,lead:excerpt.text)
+            if wantsReview {
+                status("正在检查选段画面和声音")
+                let check = try await MediaAssistant.review(project,media:model.media,source:true)
+                guard check.issue != "待确认", check.issue != "原意" else {
+                    throw MCPToolError("音视频检查未通过，未更改时间线。")
+                }
+                sourceChecked = true
+                project.courseSelection?.markReview(.pending)
+            } else {
+                project.courseSelection?.markReview(.transcript)
+            }
+        } else if trialOnly {
             let notice = "已按你的选择保留整段原声，未执行 AI 复审。"
             guard base.clips.isEmpty, story == nil, let excerpt,
                   let original = ClassroomDirector.reviewDraft(project,excerpt:excerpt,reason:notice,manual:true)
@@ -472,7 +524,7 @@ enum ClassroomCut {
             }
             let previous = project.firstFrameCover
             let sameSelection = excerpt == nil || (excerpt?.assetID == base.courseSelection?.assetID && excerpt?.time == base.courseSelection?.time)
-            let explicit = story?.title ?? specifiedHeading(in: request)
+            let explicit = (approvedPick ? excerpt?.topic : nil) ?? story?.title ?? specifiedHeading(in: request)
             let keepTitle = protectsTitle(request)
             let original = (keepTitle || (focus == nil && sameSelection)) ? base.firstFrameCover?.title : nil
             let empty = HeadlinePlan.key(original ?? "").isEmpty

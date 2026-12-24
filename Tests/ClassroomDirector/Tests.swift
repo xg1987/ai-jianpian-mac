@@ -257,6 +257,63 @@ enum DirectorTests {
         if let reason = simulated.first?.reviewIssue(in:trialReader.reviewSentences) {
             throw MCPToolError("reader preflight incorrectly rejected: " + reason)
         }
+        try require(simulated.first?.isReady(in:trialReader.reviewSentences) == true &&
+                    !pick.isReady(in:trialReader.reviewSentences),"unverified trial promoted")
+        if let path = ProcessInfo.processInfo.environment["QA_COURSE"], !path.isEmpty {
+            let archive = try JSONDecoder().decode(CourseReadingArchive.self,from:Data(contentsOf:URL(fileURLWithPath:path)))
+            let doc = CourseReadingDocument(archive.transcript)
+            let rows = doc.reviewSentences
+            guard let first = rows.firstIndex(where:{ abs($0.start-1026.06)<0.05 }),
+                  let last = rows.firstIndex(where:{ abs($0.end-1052.10)<0.05 }) else {
+                throw MCPToolError("missing regression range")
+            }
+            var sample = CourseRecommendation(paragraph:rows[first].paragraph,first:first,last:last,title:"真实选段",reason:"回归")
+            var media = asset
+            media.duration = (rows.last?.end ?? 0) + 1
+            func check(_ pick:CourseRecommendation) -> CourseRecommendation {
+                Director.simulate([pick],in:rows,source:media,script:archive.transcript,fps:30)[0]
+            }
+            try require(!check(sample).isReady(in:rows),"partial result leaked")
+            sample.audienceReview = .init(theme:"其他",audience:"听众",motive:"动机",opening:"开场",risk:"风险",takeaway:"收获",
+                                          line:0,riskLine:0,hook:8,empathy:8,insight:7,value:8,coherence:8)
+            try require(!check(sample).isReady(in:rows),"low score leaked")
+            sample.audienceReview = .init(theme:"其他",audience:"听众",motive:"动机",opening:"开场",risk:"风险",takeaway:"收获",
+                                          line:0,riskLine:0,hook:18,empathy:18,insight:18,value:18,coherence:18)
+            let verified = check(sample)
+            try require(verified.isReady(in:rows),"positive trial: " + (verified.reviewIssue(in:rows) ?? "unknown"))
+            let marked = CourseReadingDocument(archive.transcript,topics:archive.topics,recommendations:[verified])
+            let selected = marked.excerpt(for:verified,asset:media.id)
+            try require(selected?.time == verified.time(in:rows) && selected?.reviewIssue == nil,"range changed")
+            if let video = ProcessInfo.processInfo.environment["QA_VIDEO"], CommandLine.arguments.contains("--single") {
+                let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+                try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
+                defer { try? FileManager.default.removeItem(at:folder) }
+                let url = folder.appendingPathComponent("test.mp4")
+                try FileManager.default.createSymbolicLink(at:url,withDestinationURL:URL(fileURLWithPath:video))
+                _ = NSApplication.shared
+                let model = EditorModel(background:true)
+                guard let live = await model.media.importFile(url), let sound = model.media.soundURL(live.id),
+                      let excerpt = marked.excerpt(for:verified,asset:live.id) else { throw MCPToolError("media unavailable") }
+                // Limit the test transcript to this one selection. No model calls or outside material.
+                let words = archive.transcript.words.filter { $0.start >= excerpt.time.lowerBound && $0.end <= excerpt.time.upperBound }
+                Transcripts.shared.cache(Transcript(words:words,language:"zh"),for:sound)
+                var base = Project()
+                base.fps = 30
+                base.assets = [live]
+                var draft = base
+                let start = floor(excerpt.time.lowerBound * base.fps)/base.fps
+                let length = ceil(excerpt.time.upperBound * base.fps)/base.fps - start
+                excerpt.install([Clip(trackID:base.videoTracks[0].id,kind:.video,assetID:live.id,start:0,duration:length,sourceStart:start,linkID:link),
+                                 Clip(trackID:base.audioTracks[0].id,kind:.audio,assetID:live.id,start:0,duration:length,sourceStart:start,linkID:link)],in:&draft)
+                let outcome = try await ClassroomCut.finish(draft,base:base,request:"只保留原声",model:model,excerpt:excerpt,approvedPick:true) { _ in }
+                let cut = outcome.project
+                try require(cut.courseSelection?.reviewMode == .transcript && cut.courseSelection?.isEditoriallyComplete(in:cut) == true &&
+                            cut.firstFrameCover?.title == excerpt.topic && cut.captions != nil &&
+                            abs(cut.duration-length)<0.04 && base.clips.isEmpty,"one-click cut did not pass")
+                print("PASS video one-click finish, linked sound, caption text, title cover, \(cut.duration)s, no source edits")
+            }
+            print("PASS lecture \(doc.headings.count) paragraphs, \(doc.words.count) words, 17:06–17:32, pending/39 hidden, synthetic 90 trial and reader selection")
+        }
         var muted = asset
         muted.hasAudio = false
         let rejected = Director.simulate([pick],in:trialReader.reviewSentences,source:muted,script:precise,fps:p.fps)

@@ -108,6 +108,7 @@ enum ClassroomDirector {
         return picks.map { pick in
             var result = pick
             result.trialFailure = nil
+            result.trialPassed = nil
             guard !pick.isSourceAlternative, result.reviewIssue(in:sentences) == nil,
                   let time = pick.time(in:sentences) else { return result }
             func fail(_ reason:String) -> CourseRecommendation {
@@ -138,6 +139,7 @@ enum ClassroomDirector {
             guard !CourseClaim.weakOpening(opening), !CourseContinuity.dependsOnSubject(opening) else {
                 return fail("试剪开头依赖上文，请补入具体问题")
             }
+            result.trialPassed = true
             return result
         }
     }

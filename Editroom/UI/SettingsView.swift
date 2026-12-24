@@ -172,9 +172,6 @@ private struct GeneralSettings: View {
                 SettingsRow("整课选题模型", detail: "本机优先用 Apple 或千问。ChatGPT 使用 Codex 登录，云端 API 使用已配置的密钥。切换模型后会重新选题。") {
                     CourseModelMenu()
                 }
-                SettingsRow("目标观众", detail: "根据原话判断具体处境和收获，切换后重新选题。") {
-                    CourseAudienceMenu()
-                }
             }
             SettingsSection("Export") {
                 SettingsRow("FCPXML timeline", detail: "Adds FCPXML (.fcpxml) to the Export format list for Final Cut Pro and DaVinci Resolve.") {
@@ -281,24 +278,8 @@ struct CourseModelMenu: View {
             Button("启用 " + choice.rawValue) { CourseTopics.shared.cancelAnalysis(); route = choice.rawValue }
         } message: { choice in
             let recipient = choice == .chatGPT ? "已登录的 ChatGPT（Codex）" : "配置了密钥的 API 服务商"
-            Text("当前和今后打开的整课讲稿将分段发送给\(recipient)，用于选题、标题和观众复评，可能消耗额度。含讲稿文字、选题依据、受众设置及节奏信息，不传音视频和发布报表。切换回本机可停止后续发送。")
+            Text("当前和今后打开的整课讲稿将分段发送给\(recipient)，用于选题、标题和观众复评，可能消耗额度。含讲稿文字、选题依据、节奏信息，不传音视频和发布报表。切换回本机可停止后续发送。")
         }
-    }
-}
-
-struct CourseAudienceMenu: View {
-    @AppStorage(CourseAudience.key) private var audience = CourseAudience.core.rawValue
-    var body: some View {
-        Menu {
-            ForEach(CourseAudience.allCases, id:\.self) { choice in
-                Button(choice.rawValue) {
-                    guard choice.rawValue != audience else { return }
-                    CourseTopics.shared.cancelAnalysis()
-                    audience = choice.rawValue
-                }
-            }
-        } label: { Text("受众 · " + audience) }
-        .fixedSize().help(CourseAudience.selected.focus + "。切换后重新选题。")
     }
 }
 

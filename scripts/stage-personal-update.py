@@ -92,6 +92,8 @@ with tempfile.TemporaryDirectory(dir=folder) as work:
     if version == "0.1.36":
         ET.SubElement(item, "description").text = "智能剪辑沿用课堂人物调色、固定封面和已保存的字幕字体，自动铺配乐与提示音。片头保留发音前的自然间隙，播放器会预读原声再起播。"
 
+    if version == "1.4.54":
+        ET.SubElement(item, "description").text = "整课讲稿自动判断内容、补足上下文并试剪。推荐选题只显示通过检查的片段，已剪辑单独查看。空白视频时间线支持一键智能剪辑。"
     if version == "1.4.53":
         ET.SubElement(item, "description").text = "新增个人云端声音库。配乐和音效可试听、收藏、跨设备复用和同步删除，已加入工程的副本保留。课堂剪辑支持同题多段试剪，修复更换开头后闪现旧封面的问题。可按需启用 Sound 原创配乐与音效、GPT-6.3 Astra 选段分析和成片复审。联网功能需相应账号和插件，自动生成与联网复审默认关闭。"
     if version == "1.4.52":
