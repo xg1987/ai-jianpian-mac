@@ -374,7 +374,7 @@ final class CourseTopics: ObservableObject {
         SHA256.hash(data: Data(value.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 
-    func generate(_ paragraphs: [String], sentences: [CourseReviewSentence] = [], source: URL, file: URL? = nil, reading: CourseReadingArchive? = nil, supplement: Bool = false) {
+    func generate(_ paragraphs: [String], sentences: [CourseReviewSentence] = [], source: URL, media:MediaAsset? = nil, fps:Double = 30, file: URL? = nil, reading: CourseReadingArchive? = nil, supplement: Bool = false) {
         guard !paragraphs.isEmpty else { return }
         let textKey = Self.digest(paragraphs.joined(separator: "\u{1f}"))
         let timingKey = Self.digest(sentences.map { sentence in
@@ -435,7 +435,11 @@ final class CourseTopics: ObservableObject {
             } && Set(values.map(\.id)).count == values.count
         }
         let archived = reading?.recommendationContext == key ? reading?.currentRecommendations : nil
-        let picks = [cachedPicks, archived].compactMap { $0 }.first(where: valid).map(CourseRecommendation.editorialOrder)
+        func verified(_ values:[CourseRecommendation]) -> [CourseRecommendation] {
+            guard let media, let reading, reading.assetID == media.id, media.url == source else { return values }
+            return ClassroomDirector.simulate(values,in:sentences,source:media,script:reading.transcript,fps:fps)
+        }
+        let picks = [cachedPicks, archived].compactMap { $0 }.first(where: valid).map(CourseRecommendation.editorialOrder).map(verified)
         let retained = supplement && unchanged ? recommendations[source].flatMap { valid($0) ? $0 : nil } ?? picks : nil
         // Pre-v10 lists may have omitted relevant sections. Start a full pass after a route or audience change.
         provisional[source] = nil
@@ -491,13 +495,14 @@ final class CourseTopics: ObservableObject {
                     status[source] = .init("正在整理段落主题", titled + start + batch.count, of: paragraphs.count, unit: "段")
                 }
                 if !sentences.isEmpty, picks == nil || retained != nil {
-                    let result = try await shortlist(titles: labels, sentences: sentences, with: provider, retained:retained) { message, verified in
+                    let candidates = try await shortlist(titles: labels, sentences: sentences, with: provider, retained:retained) { message, verified in
                         guard !Task.isCancelled, self.jobs[source] == key else { throw CancellationError() }
                         if self.provisional[source] != verified { self.provisional[source] = verified }
                         self.status[source] = message
                     }
                     guard !Task.isCancelled, jobs[source] == key else { return }
                     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                    let result = verified(candidates)
                     try JSONEncoder().encode(result).write(to: picksFile, options: .atomic)
                     recommendations[source] = result
                     provisional[source] = nil

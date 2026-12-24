@@ -28,6 +28,7 @@ struct MagicRequestForm: View {
     @AppStorage("classroomEditingPreference") private var editingPreference = ""
     @State private var usePreference = true
     @State private var editingPreferences = false
+    @State private var confirming: Project?
 
     private func preferredRequest(_ request: String) -> String {
         let preference = editingPreference.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -41,9 +42,20 @@ struct MagicRequestForm: View {
         VStack(alignment: .leading, spacing: 8) {
             if hasEdit {
                 if let selection = model.project.courseSelection, selection.reviewPassed == false {
-                    Label("待复核草稿 · 已保留原选段，可继续编辑", systemImage:"pencil.line")
-                        .font(.caption).foregroundStyle(.orange)
-                        .help(selection.reviewIssue ?? "请核对原声开头和结尾")
+                    HStack {
+                        Label("待复核草稿",systemImage:"pencil.line").foregroundStyle(.orange)
+                        Button("我已复核") { confirming = model.project }
+                            .disabled(!selection.containsSpeech(in:model.project) || ai.running || editState.busy)
+                    }.font(.caption)
+                    .alert("确认已回听原声并检查当前成片？",isPresented:Binding(get:{ confirming != nil },set:{ if !$0 { confirming = nil } })) {
+                        Button("继续编辑",role:.cancel) {}
+                        Button("确认复核") {
+                            guard confirming == model.project, selection.containsSpeech(in:model.project) else { return }
+                            model.mutate { $0.courseSelection?.markReview(.manual) }
+                            CourseTopics.shared.recordCut(model.project)
+                        }
+                    } message: { Text(selection.reviewIssue ?? "请核对原声、字幕、画面和剪口。") }
+                    Text(selection.reviewIssue ?? "请核对原声开头和结尾").font(.caption).lineLimit(2).foregroundStyle(.orange)
                 }
                 HStack {
                     CutReviewBar(model: model, review: model.cutReview)

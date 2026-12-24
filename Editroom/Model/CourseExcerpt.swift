@@ -12,9 +12,18 @@ struct CourseExcerpt: Codable, Equatable {
     var reviewIssue: String? = nil
     var originalWindow: ClosedRange<Double>? = nil
     var reviewPassed: Bool? = nil
+    var sections:[ClosedRange<Double>]? = nil
+    var reviewMode: ReviewMode? = nil
+    enum ReviewMode: String, Codable { case transcript, audiovisual, manual, pending }
+
+    mutating func markReview(_ mode:ReviewMode, issue:String? = nil) {
+        reviewMode = mode
+        reviewPassed = mode != .pending
+        reviewIssue = issue
+    }
 
     func isEditoriallyComplete(in draft: Project) -> Bool {
-        guard reviewPassed != false, containsSpeech(in:draft) else { return false }
+        guard reviewMode != .pending, reviewPassed != false, containsSpeech(in:draft) else { return false }
         guard selectionAngle != nil || reviewIssue != nil else { return true }
         let voice = draft.clips.filter { $0.assetID == assetID && $0.kind == .audio && $0.playsSource }
         let span = (voice.map(\.end).max() ?? 0) - (voice.map(\.start).min() ?? 0)
@@ -34,7 +43,9 @@ struct CourseExcerpt: Codable, Equatable {
         return draft.clips.allSatisfy { clip in
             if clip.assetID != assetID, clip.kind == .video || (clip.kind == .audio && draft.asset(clip.assetID)?.kind == .video) { return false }
             guard clip.assetID == assetID, clip.kind == .audio || clip.kind == .video else { return true }
-            return clip.sourceStart >= time.lowerBound - tolerance && clip.sourceStart + clip.sourceLength <= time.upperBound + tolerance
+            return (sections ?? [time]).contains {
+                clip.sourceStart >= $0.lowerBound - tolerance && clip.sourceStart + clip.sourceLength <= $0.upperBound + tolerance
+            }
         }
     }
 

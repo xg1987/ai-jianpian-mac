@@ -4,37 +4,59 @@ import AVFoundation
 /// Finish a speech-led classroom cut on its private draft before the timeline is revealed.
 @MainActor
 enum ClassroomCut {
+    // Keeping the title when trimming a lesson must not flash the previous opening for one frame.
+    // Leave an explicitly sampled later frame and newly authored covers alone.
+    static func alignOpening(_ project: inout Project, with base: Project) {
+        guard let cover = project.firstFrameCover, cover.classroomPlate != nil,
+              cover.id == base.firstFrameCover?.id, cover.sourceTime == 0,
+              let old = base.clips.filter({ $0.kind == .video }).min(by: { $0.start < $1.start }),
+              let first = project.clips.filter({ $0.kind == .video }).min(by: { $0.start < $1.start }),
+              first.start == 0, old.assetID != first.assetID || old.start != 0 ||
+              abs(old.sourceTime(at: 0) - first.sourceTime(at: 0)) >= 0.5 / max(1, project.fps)
+        else { return }
+        project.firstFrameCover?.usesLiveFirstFrame = true
+    }
+
     private static var excerptTask: Task<Void, Never>?
 
     // Session rotation includes accepted drafts. Durable preferences still require a successful export.
-    private static var sessionBeds = [String]()
-    private static var lastAccent: String?
+    private struct Use {
+        let bed, accent:String
+    }
+    private static var rotation:[Use]?
+    private static var recentWorks:[Use] {
+        if let rotation { return rotation }
+        guard UserDefaults.standard.bool(forKey:ClassroomDefaults.enabledKey) else { return [] }
+        return ClassroomDefaults.samples.suffix(30).map { Use(bed:$0.settings.bed ?? "",accent:$0.accent ?? "") }
+    }
     static func lastEffect(in project: Project, excluding existing: Set<UUID> = []) -> String? {
         let effects = PersonalLibrary.shared.recordings.filter { $0.group == "特效音" }
         for clip in project.clips.sorted(by:{ $0.start > $1.start }) where clip.kind == .audio && !existing.contains(clip.id) {
             guard let track = project.track(clip.trackID), project.isAudible(track),
                   let asset = project.asset(clip.assetID), asset.kind == .audio else { continue }
+            if SoundLibrary.shared.items.contains(where:{ !$0.music && $0.key == asset.name }) { return asset.name }
             if let effect = effects.first(where:{ $0.name == asset.name }) { return effect.id }
         }
         return nil
     }
 
     static func noteAppliedAudio(_ project:Project, replacing old:Project) {
+        guard project.courseSelection?.reviewPassed != false else { return }
         let library = PersonalLibrary.shared.recordings
         let existing = Set(old.clips.map(\.id))
         let names = project.clips.filter { $0.kind == .audio && !existing.contains($0.id) }.sorted { $0.start < $1.start }
             .compactMap { project.asset($0.assetID)?.name }
-        if let name = names.first(where:{ name in library.contains { $0.isNarrationMusic && $0.name == name } }),
-           name != sessionBeds.last {
-            sessionBeds = Array((sessionBeds + [name]).suffix(5))
+        let cloud = SoundLibrary.shared
+        cloud.used(Set(names))
+        let bed = names.first { name in
+            cloud.items.contains { $0.music && $0.key == name } || library.contains { $0.isNarrationMusic && $0.name == name }
         }
-        lastAccent = lastEffect(in:project, excluding:existing) ?? lastAccent
+        let accent = lastEffect(in:project,excluding:existing)
+        guard bed != nil || accent != nil || project.clips.contains(where:{ $0.kind == .video && !existing.contains($0.id) }) else { return }
+        rotation = Array((recentWorks + [Use(bed:bed ?? "",accent:accent ?? "")]).suffix(30))
     }
 
-    static func clearRotation() {
-        sessionBeds.removeAll()
-        lastAccent = nil
-    }
+    static func clearRotation() { rotation = nil }
 
     static func stopExcerpt() {
         guard let task = excerptTask else { return }
@@ -104,7 +126,7 @@ enum ClassroomCut {
                 model.courseExcerpt = nil
                 model.seek(to: 0)
                 model.zoomToFit()
-                model.magicNote = .init(agent: nil, text: result.summary, changed: true, detail: "讲稿选段 · 在本机完成")
+                model.magicNote = .init(agent: nil, text: result.summary, changed: true, detail: "讲稿选段 · 可编辑草稿")
             } catch {
                 guard !Task.isCancelled else { return }
                 model.magicNote = .init(agent: nil, text: "选段剪辑未完成。" + error.localizedDescription, changed: false)
@@ -264,6 +286,8 @@ enum ClassroomCut {
         var checkedWords: String?
         var continuityEdits = [String]()
         var pendingReview: String?
+        let wantsReview = UserDefaults.standard.bool(forKey:MediaAssistant.enabled)
+        var sourceChecked = false
         if trialOnly {
             let notice = "已按你的选择保留整段原声，未执行 AI 复审。"
             guard base.clips.isEmpty, story == nil, let excerpt,
@@ -279,9 +303,28 @@ enum ClassroomCut {
             }
             guard let script = model.media.transcript(excerpt.assetID) else { throw MCPToolError("讲稿未就绪，无法核对前三秒。") }
             do {
-                let directed = try await ClassroomDirector.edit(project,excerpt:excerpt,script:script,route:headlineRoute,status:status)
+                var observation = ""
+                if wantsReview,
+                   ClassroomDirector.reviewDraft(project,excerpt:excerpt,reason:"") != nil {
+                    status("正在分析所选片段的语气、动作和停顿")
+                    do {
+                        let result = try await MediaAssistant.review(project,media:model.media,source:true)
+                        observation = String(format:"%.1f 秒 · ",result.second) + result.reason
+                        continuityEdits.append("选段观察：" + observation)
+                        sourceChecked = result.issue != "待确认" && result.issue != "原意"
+                    } catch {
+                        try Task.checkCancellation()
+                        warnings.append("选段音视频理解不可用，已继续按原声时间码与讲稿剪辑：" + error.localizedDescription)
+                    }
+                }
+                let directed = try await ClassroomDirector.edit(project,excerpt:excerpt,script:script,route:headlineRoute,
+                                                             observation:observation,status:status)
                 project = directed.project
-                project.courseSelection?.reviewPassed = true
+                if wantsReview {
+                    project.courseSelection?.markReview(.pending, issue:sourceChecked ? "成片音视频尚未复核" : "选段音视频未确认，请回听原声")
+                } else { project.courseSelection?.markReview(.transcript) }
+                let sectionCount = project.clips.filter { $0.kind == .video }.count
+                if sectionCount > 1 { continuityEdits.append("已按原顺序组合 \(sectionCount) 段同步原声") }
                 focus = directed.focus
                 checkedWords = HeadlinePlan.transcript(directed.lines)
                 continuityEdits.append("第 \(directed.attempt) 轮复审通过，前三秒「\(directed.focus.opening)」，主线「\(directed.focus.subject)」，收获「\(directed.gain)」")
@@ -498,10 +541,12 @@ enum ClassroomCut {
                 }
             }
         }
+        alignOpening(&project, with: base)
         status("正在铺配乐和提示音")
         let library = PersonalLibrary.shared
-        let beds = library.recordings.filter(\.isNarrationMusic)
-        let effects = library.recordings.filter { $0.group == "特效音" }
+        let cloud = SoundLibrary.shared
+        var beds = library.recordings.filter(\.isNarrationMusic)
+        var effects = library.recordings.filter { $0.group == "特效音" }
         let originalOnly = ["只要原声","只保留原声","仅保留原声","只用原声","仅用原声","纯原声"].contains(where: commands.contains)
         func containsRecording(_ choices: [PersonalLibrary.Recording]) -> Bool {
             project.clips.contains { c in
@@ -509,6 +554,15 @@ enum ClassroomCut {
                 let filename = URL(fileURLWithPath: asset.path).deletingPathExtension().lastPathComponent
                 return choices.contains { asset.name == $0.name || filename == $0.name || filename == $0.id }
             }
+        }
+        let intent = ClassroomSound.Intent(request)
+        effects.removeAll { intent.excludes($0.displayName) }
+        let musicAllowed = !originalOnly && intent.allows(true)
+        let effectsAllowed = !originalOnly && intent.allows(false)
+        if cloud.configured && (musicAllowed || effectsAllowed) {
+            status("正在核对云端声音库")
+            await cloud.sync(force:true)
+            try Task.checkCancellation()
         }
         let text = HeadlinePlan.transcript(blocks)
         let plan = project.headlinePlan
@@ -519,26 +573,49 @@ enum ClassroomCut {
         let primary = narration.max { $0.duration < $1.duration }?.trackID
         let voiceTrack = !customMix && Set(narration.map(\.trackID)).count == 1 ? primary : nil
         let learned = ClassroomDefaults.current
-        let samples = learned == nil ? [] : ClassroomDefaults.samples
+        let works = recentWorks
         var newBed: UUID?
-        if !originalOnly, !omitted(["配乐","背景音乐","背景音","音乐","BGM"]), !containsRecording(beds) {
+        if musicAllowed, end > 0, !containsRecording(beds) {
             let supplied = project.clips.contains { c in
                 c.kind == .audio && project.asset(c.assetID)?.kind == .audio && c.duration >= min(8, end * 0.8)
             }
             if !supplied {
-                var recent = Array(samples.compactMap { $0.settings.bed }.suffix(5))
-                for name in sessionBeds {
-                    recent.removeAll { $0 == name }
-                    recent.append(name)
-                }
-                let ordered = ClassroomSound.beds(beds.map(\.name), request:request,mood:mood,
+                let recent = works.map(\.bed)
+                var ordered = ClassroomSound.beds(beds.map(\.name), request:request,mood:mood,
                     seed:text + (project.firstFrameCover?.title ?? request),recent:recent,favorite:learned?.bed)
+                let namedCloud = cloud.items.contains { $0.music && intent.names($0.name) }
+                let namedLocal = beds.contains { intent.names($0.displayName) }
+                if namedCloud && !namedLocal { ordered = [] }
+                if !namedLocal,
+                   let chosen = await cloud.choose(music:true,style:mood,duration:end,recentKeys:recent,request:request,allowGeneration:!namedCloud) {
+                    beds.append(chosen)
+                    let named = intent.names(chosen.displayName)
+                    let window = cloud.cooldown(for:chosen.id,style:mood)
+                    if named { ordered = [chosen.id] }
+                    else if cloud.recentlyUsed(chosen.id,in:recent,window:window),
+                            ordered.contains(where:{ !recent.suffix(5).contains($0) }) { ordered.append(chosen.id) }
+                    else { ordered.insert(chosen.id,at:0) }
+                }
                 for name in ordered {
                     try Task.checkCancellation()
                     guard let choice = beds.first(where:{ $0.name == name }),
                           let track = try? await asset(for:choice,in:&project,model:model),
                           track.duration >= 1 / project.fps else { continue }
-                    newBed = add(track,to:&project,from:0,until:end,gain:-18,loop:true)
+                    let intro = !customMix && end >= 12 ? min(2,max(0.6,blocks.first?.end ?? 1.2)) : 0
+                    newBed = add(track,to:&project,from:intro,until:end,gain:-18,loop:true)
+                    if let newBed, !customMix {
+                        let lines = blocks.map { ClassroomSound.Line(start:$0.start-intro,end:$0.end-intro,text:$0.text) }
+                        let levels = ClassroomSound.envelope(lines,duration:end-intro)
+                        for i in project.clips.indices where project.clips[i].trackID == newBed {
+                            let clip = project.clips[i]
+                            let offset = clip.start-intro
+                            var knots = levels.filter { $0.time > offset && $0.time < offset+clip.duration }
+                                .map { ClassroomSound.Level(time:$0.time-offset,db:$0.db) }
+                            knots.insert(.init(time:0,db:ClassroomSound.attenuation(levels,at:offset)),at:0)
+                            knots.append(.init(time:clip.duration,db:ClassroomSound.attenuation(levels,at:offset+clip.duration)))
+                            project.clips[i].bedLevels = knots
+                        }
+                    }
                     if let newBed, let voiceTrack, let i = project.audioTracks.firstIndex(where:{ $0.id == newBed }) {
                         project.audioTracks[i].duckUnder = voiceTrack
                         project.audioTracks[i].duckDB = -5
@@ -552,7 +629,7 @@ enum ClassroomCut {
             var voice = project
             voice.clips.removeAll { !voiceIDs.contains($0.id) }
             let mixes = project.clips.filter { c in
-                c.kind == .audio && project.asset(c.assetID)?.kind == .audio && base.clip(c.id) == nil &&
+                c.kind == .audio && project.asset(c.assetID)?.kind == .audio && base.clip(c.id) == nil && !project.isLocked(c.trackID) &&
                     (c.duration >= min(8, end * 0.8) || beds.contains { $0.name == project.asset(c.assetID)?.name })
             }
             if !mixes.isEmpty,
@@ -578,17 +655,29 @@ enum ClassroomCut {
             c.kind == .audio && project.asset(c.assetID)?.kind == .audio && c.duration < min(8, end * 0.8)
                 && c.trackID != newBed && !beds.contains { $0.name == project.asset(c.assetID)?.name }
         }
-        if !originalOnly, !suppliedAccent, !omitted(["提示音","音效","特效音","特效声","声音特效"]), !containsRecording(effects) {
-            let named = effects.first { ClassroomSound.audioRequest(request).contains($0.displayName) }
+        if effectsAllowed, !suppliedAccent, !containsRecording(effects) {
+            if let named = cloud.items.first(where:{ !$0.music && $0.name.count >= 2 && intent.names($0.name) }),
+               let recording = try? await cloud.recording(named) { effects.insert(recording,at:0) }
+            let named = effects.first { intent.names($0.displayName) }
             // Titles are reviewed line by line. A two-line subtitle still has one start time.
             let lines = blocks.flatMap { block in
                 block.text.components(separatedBy:"\n").map { ClassroomSound.Line(start:block.start,end:block.end,text:$0) }
             }
-            let previous = lastAccent ?? samples.reversed().compactMap(\.accent).first
+            let previous = works.last?.accent
             let cues = ClassroomSound.cues(lines,duration:end,hint:hint,explicit:named?.id,lastEffect:previous)
-            for cue in cues {
+            var usedEffects = Set<String>()
+            for (offset,cue) in cues.enumerated() {
                 try Task.checkCancellation()
-                guard let choice = effects.first(where:{ $0.id == cue.effect }),
+                var selected = cue.effect
+                if named == nil,
+                   let sound = await cloud.choose(music:false,style:cue.purpose,duration:1,recentKeys:works.map(\.accent),
+                                                  request:request,allowGeneration:offset == 0),
+                   !usedEffects.contains(sound.id), previous != sound.id {
+                    selected = sound.id
+                    effects.append(sound)
+                    usedEffects.insert(sound.id)
+                }
+                guard let choice = effects.first(where:{ $0.id == selected }),
                       let sound = try? await asset(for:choice,in:&project,model:model) else {
                     warnings.append("提示音文件无法读取")
                     continue
@@ -600,7 +689,72 @@ enum ClassroomCut {
             }
         }
         try Task.checkCancellation()
+        if wantsReview, focus != nil, let excerpt, UserDefaults.standard.bool(forKey:MediaAssistant.enabled) {
+            let initial = project
+            let initialBed = newBed
+            for round in 1...2 {
+                try Task.checkCancellation()
+                status("第 \(round) 轮 · 正在渲染并复核成片画面和声音")
+                do {
+                    let verdict = try await MediaAssistant.review(project,media:model.media)
+                    try Task.checkCancellation()
+                    if verdict.issue == "通过" {
+                        if sourceChecked { project.courseSelection?.markReview(.audiovisual) }
+                        continuityEdits.append("第 \(round) 轮成片音视频抽检通过")
+                        break
+                    }
+                    let detail = String(format:"%.1f 秒 · ",verdict.second) + verdict.issue + " · " + verdict.reason
+                    if round == 1 {
+                        if let track = newBed, !customMix, !beds.contains(where:{ intent.names($0.displayName) }),
+                           verdict.issue == "配乐过响" || verdict.issue == "配乐不符" {
+                            if verdict.issue == "配乐过响" {
+                                for i in project.clips.indices where project.clips[i].trackID == track {
+                                    project.clips[i].gainDB = max(-48,project.clips[i].gainDB-5)
+                                }
+                                continuityEdits.append("复审后配乐降低 5 dB")
+                            } else {
+                                project.clips.removeAll { $0.trackID == track }
+                                newBed = nil
+                                continuityEdits.append("复审后移除不合适的自动配乐，保留原声")
+                            }
+                            continue
+                        }
+                        if verdict.issue == "标题", !protectsTitle(request), specifiedHeading(in:request) == nil,
+                           let cover = project.firstFrameCover, let plan = cover.headlinePlan,
+                           let next = plan.picks.first(where:{ $0.title != cover.title }),
+                           var updated = cover.replacingClassroomTitle(next.title) {
+                            updated.headlinePlan = plan
+                            project.firstFrameCover = updated
+                            continuityEdits.append("复审后换用已核对原话的备选标题")
+                            continue
+                        }
+                    }
+                    if verdict.issue == "原意", let original = ClassroomDirector.reviewDraft(input,excerpt:excerpt,reason:detail) {
+                        return Outcome(project:original,summary:"成片可能改变原意，已恢复原选段供复核。" + detail)
+                    }
+                    project.courseSelection?.markReview(.pending,issue:detail)
+                    warnings.append(detail)
+                    break
+                } catch {
+                    try Task.checkCancellation()
+                    if round == 2 {
+                        project = initial
+                        newBed = initialBed
+                        continuityEdits.removeLast()
+                    }
+                    project.courseSelection?.markReview(.pending, issue:round == 2 ? "复审中断，已恢复修片前草稿" : "成片音视频抽检未完成")
+                    warnings.append("成片音视频抽检未完成：" + error.localizedDescription)
+                    break
+                }
+            }
+        }
+        if project.courseSelection?.reviewPassed == false {
+            warnings.append("待复核草稿，未标为已剪。" + (project.courseSelection?.reviewIssue ?? ""))
+        }
         let audio = project.clips.filter { $0.kind == .audio }.compactMap { project.asset($0.assetID) }
+        if (musicAllowed || effectsAllowed) && cloud.configured && !cloud.failure.isEmpty {
+            warnings.append("云端声音未完全同步，已保留可用素材：" + cloud.failure)
+        }
         let usedNames = Set(audio.map(\.name))
         let audibleItems = (beds + effects).filter { usedNames.contains($0.name) }.map(\.displayName)
         if excerpt != nil, base.clips.isEmpty {
@@ -619,7 +773,7 @@ enum ClassroomCut {
         summary += String(format: "，%.1f 秒", project.duration) + "，\(blocks.count) 条字幕。"
         if !audibleItems.isEmpty { summary += "已铺入" + audibleItems.joined(separator: "、") + "。" }
         if newBed != nil {
-            let named = beds.contains { ClassroomSound.audioRequest(request).contains($0.displayName) }
+            let named = beds.contains { intent.names($0.displayName) }
             summary += named ? "已使用指定配乐。" : "配乐依据：" + (hint == nil ? "本机分析" : "模型建议") + "·" + mood + "。"
         }
         if !continuityEdits.isEmpty { summary += continuityEdits.joined(separator: "；") + "。" }

@@ -75,7 +75,9 @@ final class CutReview: ObservableObject {
             await frames(p, model)
             guard !Task.isCancelled else { return }
             guard p == model.project else { return }
-            if automatic, round < 2, applyVerifiedFixes(p, lines: lines, model: model, round: round) { return }
+            // Keep the revision that was actually watched. Further changes require explicit review.
+            if automatic, p.courseSelection?.reviewMode != .audiovisual, p.courseSelection?.reviewPassed != false,
+               round < 2, applyVerifiedFixes(p, lines: lines, model: model, round: round) { return }
             // Review the final revision once, after any verified technical fixes.
             await semantics(lines)
             guard !Task.isCancelled, p == model.project else { return }
@@ -118,6 +120,9 @@ final class CutReview: ObservableObject {
         }
         // Do not silently ripple-delete pacing pauses from AI cuts; gaps are reported in notes instead.
         guard revised != project else { return false }
+        if project.courseSelection?.reviewMode == .audiovisual || project.courseSelection?.reviewMode == .manual {
+            revised.courseSelection?.markReview(.pending,issue:"混音或字幕已变更，请复核新版成片")
+        }
         model.mutate { $0 = revised }
         start(model, automatic: round < 3, round: min(3, round + 1), initial: original, changes: edits)
         return true
@@ -187,7 +192,7 @@ final class CutReview: ObservableObject {
         let names = Set(PersonalLibrary.shared.recordings.filter(\.isNarrationMusic).map(\.name))
         let beds = p.clips.filter { c in
             c.kind == .audio && !voices.contains(c.id) && p.track(c.trackID)?.muted == false &&
-            p.asset(c.assetID).map { $0.kind == .audio && names.contains($0.name) } == true
+            p.asset(c.assetID).map { $0.kind == .audio && (names.contains($0.name) || ($0.name.hasPrefix("cloud-") && (c.bedLevels != nil || c.duration >= 8))) } == true
         }
         func mix(_ ids: Set<UUID>) -> BuiltTimeline? {
             var q = p

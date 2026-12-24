@@ -300,6 +300,7 @@ private struct CourseSourceReader: View {
     @State private var showReview = false
     @State private var selected: CourseExcerpt?
     @State private var priorSelection: CourseExcerpt?
+    @State private var assembly = false
     @State private var trial: CourseStoryPlan?
     @State private var mode = CourseReaderMode.fullText
     @AppStorage("course.order.v2") private var scoreOrder = 1
@@ -432,7 +433,7 @@ private struct CourseSourceReader: View {
                     analysisProgress(state)
                     if !topics.isGenerating(asset.url), let document {
                         Button("继续生成") {
-                            topics.generate(document.paragraphs, sentences: document.reviewSentences, source: asset.url,
+                            topics.generate(document.paragraphs, sentences: document.reviewSentences, source: asset.url, media:asset, fps:model.project.fps,
                                             file: model.fileURL, reading: courseReading)
                         }
                             .font(.system(size: 11))
@@ -476,7 +477,7 @@ private struct CourseSourceReader: View {
                            let start = document.reviewSentences.first?.start, let end = document.reviewSentences.last?.end,
                            list.ready.count < CourseSelectionScore.target(seconds:end-start) {
                             Button("再找选题") {
-                                topics.generate(document.paragraphs, sentences:document.reviewSentences, source:asset.url,
+                                topics.generate(document.paragraphs, sentences:document.reviewSentences, source:asset.url, media:asset, fps:model.project.fps,
                                                 file:model.fileURL, reading:courseReading, supplement:true)
                             }.font(.caption).help("保留已有选段，用当前模型从其余段落找有完整讲解的选题。")
                         }
@@ -528,6 +529,13 @@ private struct CourseSourceReader: View {
                     } else if let selected {
                         if let issue = selected.reviewIssue {
                             Text("需复核 · " + issue).font(.caption).foregroundStyle(.orange).lineLimit(3)
+                        }
+                        if magicEnabled, priorSelection == nil, asset.kind == .video, model.project.clips.isEmpty {
+                            Button("整课同题试剪") { assembly = true }
+                                .sheet(isPresented:$assembly) {
+                                    CourseAssemblyPanel(model:model,asset:asset,anchor:selected,
+                                        choices:CourseAssembly.suggestions(for:selected,in:document.reviewSentences))
+                                }
                         }
                         if magicEnabled, let expanded = document.contextProposal(selected) {
                             Button("补入上下文并复审  " + expanded.timeLabel) {
@@ -610,7 +618,7 @@ private struct CourseSourceReader: View {
             selected = nil
             priorSelection = nil
             trial = nil
-            topics.generate(document.paragraphs,sentences:document.reviewSentences,source:asset.url,
+            topics.generate(document.paragraphs,sentences:document.reviewSentences,source:asset.url, media:asset, fps:model.project.fps,
                             file:model.fileURL,reading:courseReading)
         }
         .onChange(of: transcripts.state(for: asset.url)) { _, state in
@@ -649,7 +657,7 @@ private struct CourseSourceReader: View {
             courseReading = archive
             let reading = CourseReadingDocument(existing, topics: oldTitles, recommendations: oldPicks ?? [])
             document = reading
-            topics.generate(reading.paragraphs, sentences: reading.reviewSentences, source: asset.url, file: model.fileURL, reading: archive)
+            topics.generate(reading.paragraphs, sentences: reading.reviewSentences, source: asset.url, media:asset, fps:model.project.fps, file: model.fileURL, reading: archive)
             let picks = pickList.pending
             if let labels = topics.titles[asset.url], labels != oldTitles || picks != (oldPicks ?? []) {
                 document = CourseReadingDocument(existing, topics: labels, recommendations: picks)

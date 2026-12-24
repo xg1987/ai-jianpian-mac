@@ -29,7 +29,7 @@ while IFS= read -r -d '' path; do files+=("$path"); done < <(find Editroom -name
 xcrun swiftc -swift-version 5 -D PERSONAL_SDK26 -F "$app/Contents/Frameworks" -framework Sparkle \
     -Xlinker -rpath -Xlinker @executable_path/../Frameworks -whole-module-optimization -num-threads 6 \
     -module-cache-path "${CLANG_MODULE_CACHE_PATH:-$out/modules}" -parse-as-library -target arm64-apple-macos14.0 -sdk "$(xcrun --sdk macosx26.5 --show-sdk-path)" \
-    -module-name Editroom "${files[@]}" "$out/EditroomApp.swift" "$out/AudioScrubber.swift" "$out/AudioStream.swift" "$out/CoverDesigner.swift" Tests/ClassroomDirector/Tests.swift -o "$app/Contents/MacOS/Editroom"
+    -module-name Editroom "${files[@]}" "$out/EditroomApp.swift" "$out/AudioScrubber.swift" "$out/AudioStream.swift" "$out/CoverDesigner.swift" Tests/ClassroomDirector/Tests.swift Tests/CloudAudio/Client.swift -o "$app/Contents/MacOS/Editroom"
 codesign --force --sign - "$app"
 codesign --verify --deep --strict "$app"
 mkdir -p "$out/home"

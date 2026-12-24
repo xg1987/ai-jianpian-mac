@@ -111,6 +111,7 @@ private struct GeneralSettings: View {
     @AppStorage(EditorModel.autosaveKey) private var autosave = true
     @AppStorage(FCPXMLExporter.enabledKey) private var fcpxmlExport = false
     @AppStorage(ClassroomDefaults.enabledKey) private var learnExports = false
+    @AppStorage(MediaAssistant.enabled) private var reviewVideo = false
     @State private var cacheBytes: Int64 = CacheMaintenance.cacheSizeBytes()
     @State private var previewBytes: Int64 = CacheMaintenance.previewSizeBytes()
 
@@ -157,12 +158,16 @@ private struct GeneralSettings: View {
                         .onChange(of:learnExports) { _,enabled in
                             if !enabled {
                                 ClassroomCut.clearRotation()
+                                UserDefaults.standard.removeObject(forKey:SoundLibrary.preferences)
                                 // Retain an empty marker so that a later launch cannot repopulate cleared preferences.
                                 UserDefaults.standard.set(Data(),forKey:ChannelReports.priorAnglesKey)
                                 UserDefaults.standard.removeObject(forKey:ClassroomDefaults.storageKey)
                                 UserDefaults.standard.removeObject(forKey:ClassroomDefaults.samplesKey)
                             }
                         }
+                }
+                SettingsRow("联网理解选段与成片复审",detail:"通过 Codex 视频理解插件发送所选片段和剪后预览（含声音），最多 5 分钟。可能消耗额度，关闭后仍在本机检查剪口与混音。") {
+                    Toggle("",isOn:$reviewVideo).labelsHidden().toggleStyle(.switch)
                 }
                 SettingsRow("整课选题模型", detail: "本机优先用 Apple 或千问。ChatGPT 使用 Codex 登录，云端 API 使用已配置的密钥。切换模型后会重新选题。") {
                     CourseModelMenu()
@@ -190,7 +195,7 @@ private struct GeneralSettings: View {
                     .controlSize(.small)
                 }
                 Divider().overlay(Theme.stroke)
-                SettingsRow("本地临时缓存", detail: "包含视频预览、转写缓存、音频波形、倒放片段和旧版安装包（合计 \(ByteCountFormatter.string(fromByteCount: cacheBytes, countStyle: .file))）。") {
+                SettingsRow("本地临时缓存", detail: "包含云端试听缓存、视频预览、转写缓存、音频波形、倒放片段和旧版安装包（合计 \(ByteCountFormatter.string(fromByteCount: cacheBytes, countStyle: .file))）。") {
                     Button("清理缓存") {
                         CacheMaintenance.clearCaches()
                         previewBytes = CacheMaintenance.previewSizeBytes()

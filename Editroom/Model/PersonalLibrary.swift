@@ -30,9 +30,11 @@ final class PersonalLibrary: ObservableObject {
         var theme: String?
         var localURL: URL?
         var resource: String?
+        var cloudTitle: String? = nil
         var key: String { "song-" + id }
         var isNarrationMusic: Bool { group == "音乐" && theme == "口播配乐" }
         var displayName: String {
+            if let cloudTitle { return cloudTitle }
             guard localURL != nil else { return name }
             return name.replacingOccurrences(of: #"^\d{2}\s+"#, with: "", options: .regularExpression)
         }
@@ -176,7 +178,7 @@ final class PersonalLibrary: ObservableObject {
     func timelineURL(for r: Recording) throws -> URL {
         let source = audioURL(for: r)
         let dir = Self.folder.appendingPathComponent("音频文件")
-        let dest = dir.appendingPathComponent(r.name).appendingPathExtension(source.pathExtension)
+        let dest = dir.appendingPathComponent(r.cloudTitle == nil ? r.name : r.id).appendingPathExtension(source.pathExtension)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         if !FileManager.default.fileExists(atPath: dest.path) { try FileManager.default.copyItem(at: source, to: dest) }
         return dest
@@ -185,9 +187,17 @@ final class PersonalLibrary: ObservableObject {
     func add(_ r: Recording, to model: EditorModel) {
         do {
             let dest = try timelineURL(for: r)
-            if let existing = model.project.assets.first(where: { $0.path == dest.path }) { model.addAtPlayhead(.asset(existing.id)); return }
+            func insert(_ asset: MediaAsset) {
+                let count = model.project.clips.count
+                model.addAtPlayhead(.asset(asset.id))
+                if r.cloudTitle != nil && model.project.clips.count > count { SoundLibrary.shared.used([r.id]) }
+            }
+            if let existing = model.project.assets.first(where: { $0.path == dest.path }) {
+                insert(existing)
+                return
+            }
             model.importFiles([dest], offerMatch: false) { assets in
-                if let asset = assets.first { model.addAtPlayhead(.asset(asset.id)) }
+                if let asset = assets.first { insert(asset) }
             }
         } catch { problem = error.localizedDescription }
     }

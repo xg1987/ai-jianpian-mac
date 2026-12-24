@@ -128,10 +128,13 @@ final class MediaStore: ObservableObject {
         guard let (rt, info) = probed else { return nil }
         if let old, old.kind != (rt.videoTrack != nil ? .video : .audio) { return nil }
         forget(id)
-        let asset = MediaAsset(id: id, path: url.path, playablePath: playable, name: name,
+        var asset = MediaAsset(id: id, path: url.path, playablePath: playable, name: name,
                                kind: rt.videoTrack != nil ? .video : .audio,
                                duration: info.duration, width: info.width, height: info.height,
                                fps: info.fps, hasAudio: rt.audioTrack != nil)
+        if name.hasPrefix("cloud-"), asset.kind == .audio {
+            asset.soundTitle = old?.soundTitle ?? SoundLibrary.shared.items.first { $0.key == name }?.name
+        }
         adopt(rt, for: asset)
         return asset
     }

@@ -23,6 +23,7 @@ enum DirectorTests {
     }
 
     static func test() async throws {
+        if CommandLine.arguments.contains("--sounds") { try await sounds(); return }
         try await selectionTests()
         if let i = CommandLine.arguments.firstIndex(of:"--cli"), i+1 < CommandLine.arguments.count {
             let path = URL(fileURLWithPath:CommandLine.arguments[i+1])
@@ -55,6 +56,48 @@ enum DirectorTests {
         let link = UUID()
         p.clips = [Clip(trackID:p.videoTracks[0].id,kind:.video,assetID:asset.id,start:0,duration:36,linkID:link),
                    Clip(trackID:p.audioTracks[0].id,kind:.audio,assetID:asset.id,start:0,duration:36,linkID:link)]
+        var previous = p
+        previous.firstFrameCover = FirstFrameCover(sourceTime:0,base:Data(),title:"原标题",template:.plain,
+                                                  picture:Data(),thumbnail:Data(),classroomPlate:Data())
+        var recut = previous
+        ClassroomCut.alignOpening(&recut,with:previous)
+        try require(recut == previous,"unchanged cover")
+        recut.clips[0].sourceStart = 2
+        ClassroomCut.alignOpening(&recut,with:previous)
+        try require(recut.firstFrameCover?.usesLiveFirstFrame == true &&
+                    recut.firstFrameCover?.title == "原标题","stale opening frame")
+        recut.firstFrameCover = previous.firstFrameCover
+        recut.firstFrameCover?.sourceTime = 4
+        ClassroomCut.alignOpening(&recut,with:previous)
+        try require(recut.firstFrameCover?.usesLiveFirstFrame != true,"explicit cover changed")
+        print("PASS updated opening with retained title and protected custom cover")
+        let videoEvent = #"{"type":"item.completed","item":{"type":"mcp_tool_call","server":"codex_apps","tool":"video_understanding.video_view","status":"completed","result":{"isError":false,"content":[{"type":"image"},{"type":"audio"}]}}}"#
+        try require(MediaAssistant.confirmed(Data(videoEvent.utf8),generating:false) &&
+                    !MediaAssistant.confirmed(Data(videoEvent.utf8),generating:true) &&
+                    !MediaAssistant.confirmed(Data(videoEvent.replacingOccurrences(of:"image",with:"text").utf8),generating:false) &&
+                    !MediaAssistant.confirmed(Data(videoEvent.replacingOccurrences(of:"false",with:"true").utf8),generating:false) &&
+                    !MediaAssistant.confirmed(Data(#"{"seen":true,"heard":true}"#.utf8),generating:false),"plugin evidence")
+        var sourceProject = p
+        sourceProject.clips = []
+        let firstPart = CourseExcerpt(assetID:asset.id,time:0...12,text:"茶园采茶要等露水干。",topic:"茶园采茶")
+        let distant = Transcript(words:[.init(start:0,end:12,text:firstPart.text),
+                                      .init(start:12,end:22,text:"下一节再讲。"),
+                                      .init(start:22,end:34,text:"茶园采茶必须避开雨天。")],language:"zh")
+        let suggestions = CourseAssembly.suggestions(for:firstPart,in:CourseReadingDocument(distant).reviewSentences)
+        guard suggestions.count == 1, let combined = CourseAssembly.trial(base:sourceProject,anchor:firstPart,additions:suggestions,script:distant),
+              var scope = combined.courseSelection else { throw MCPToolError("whole-course assembly") }
+        try require(combined.clips.count == 4 && combined.duration == 24 && scope.containsSpeech(in:combined)
+                    && !scope.isEditoriallyComplete(in:combined),"unverified trial or incorrect length")
+        var leak = combined
+        leak.clips[0].sourceStart = 12
+        try require(!scope.containsMedia(in:leak),"unselected gap admitted")
+        scope.markReview(.manual)
+        try require(scope.isEditoriallyComplete(in:combined),"cannot manually confirm")
+        var changed = distant
+        changed.words[2].text = "茶园采茶无需避开雨天。"
+        try require(CourseAssembly.trial(base:sourceProject,anchor:firstPart,additions:suggestions,script:changed) == nil,
+                    "stale transcript accepted")
+        print("PASS tool event verification, whole-course search, selected sections, changed transcript and manual review")
         let lines = ["看看有没有机会。","孩子为什么不说话？","因为他担心说错。","每次开口就被打断。","说得越多越怕出错。","可以换一种问法。","让孩子挑自己想说的。","先听他说完再给建议。","下次再讲。"]
         let script = Transcript(words:lines.enumerated().map { i,text in
             Transcript.Word(start:Double(i)*4,end:Double(i+1)*4,text:text)
@@ -187,6 +230,49 @@ enum DirectorTests {
         let blocks = Director.lines(p,script:script,source:asset.id)
         guard let a = blocks.firstIndex(where:{ $0.text.contains("孩子") }),
               let b = blocks.firstIndex(where:{ $0.text.contains("先听") }) else { throw MCPToolError("missing fixture") }
+        let splice = Director.RangeChoice(first:a,last:b,subject:"孩子",omit:[.init(first:a+2,last:a+2)])
+        let assembled = try Director.candidate(splice,input:p,blocks:blocks,excerpt:excerpt,script:script,attempt:1)
+        try require(assembled.project.clips.count == 4 && assembled.project.duration == 24 &&
+                    Set(assembled.project.clips.compactMap(\.linkID)).count == 2 &&
+                    excerpt.containsSpeech(in:assembled.project) &&
+                    !assembled.lines.map(\.text).joined().contains("每次开口"),"two linked sections")
+        var unsafe = blocks
+        unsafe[a+2].words[0].text = "但是前提是他没说错。"
+        do {
+            _ = try Director.candidate(splice,input:p,blocks:unsafe,excerpt:excerpt,script:script,attempt:1)
+            throw MCPToolError("dangerous omission accepted")
+        } catch let e as MCPToolError { try require(e.message.contains("前提"),"wrong omission rejection") }
+        try require(LessonLength.maximum == 300,"five minute ceiling")
+        print("PASS two linked sections, original order and protected qualification")
+        let review = CourseAudienceReview(theme:"亲子教育",audience:"父母",motive:"沟通",opening:"问题",risk:"无误",takeaway:"倾听",
+                                          line:4,riskLine:2,hook:18,empathy:18,insight:18,value:18,coherence:18)
+        // The mock sentence above spans four seconds as one indivisible token.
+        // Use two actual timestamps to make the opening audible within three seconds.
+        var preciseWords = script.words
+        preciseWords.replaceSubrange(1...1,with:[.init(start:4,end:6,text:"孩子为什么"),.init(start:6,end:8,text:"不说话？")])
+        let precise = Transcript(words:preciseWords,language:"zh")
+        let trialReader = CourseReadingDocument(precise)
+        let pick = CourseRecommendation(paragraph:trialReader.reviewSentences[1].paragraph,first:1,last:7,title:"孩子为什么不说话",reason:"回听原声",audienceReview:review)
+        let simulated = Director.simulate([pick],in:trialReader.reviewSentences,source:asset,script:precise,fps:p.fps)
+        if let reason = simulated.first?.reviewIssue(in:trialReader.reviewSentences) {
+            throw MCPToolError("reader preflight incorrectly rejected: " + reason)
+        }
+        var muted = asset
+        muted.hasAudio = false
+        let rejected = Director.simulate([pick],in:trialReader.reviewSentences,source:muted,script:precise,fps:p.fps)
+        try require(rejected.first?.trialFailure != nil && rejected.first?.priority == false,"missing source passed preflight")
+        var extended = p
+        extended.assets[0].duration = 144
+        for i in extended.clips.indices { extended.clips[i].duration = 144 }
+        let longScript = Transcript(words:lines.enumerated().map { i,text in
+            Transcript.Word(start:Double(i)*16,end:Double(i)*16+4,text:text)
+        },language:"zh")
+        let longExcerpt = CourseExcerpt(assetID:asset.id,time:0...144,text:lines.joined(),topic:"孩子为什么不说话",selectionAngle:"提问")
+        let longLines = Director.lines(extended,script:longScript,source:asset.id)
+        try require(Director.windows(longLines,excerpt:longExcerpt,fps:p.fps).contains {
+            $0.first == a && $0.last == b && longLines[b].end-longLines[a].start > 90
+        },"long lecture window truncated")
+        print("PASS reader simulation, silent source withheld and >90 second window")
         let short = CourseExcerpt(assetID:asset.id,time:0...17.34,text:"短选题",selectionAngle:"提问")
         var fragmentOnly = p
         for i in fragmentOnly.clips.indices { fragmentOnly.clips[i].duration = 6.13 }

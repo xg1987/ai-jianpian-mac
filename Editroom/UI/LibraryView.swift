@@ -504,7 +504,7 @@ private struct AssetRow: View {
                 .background(MagicAnchor(key: asset.id.uuidString))
                 .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
             VStack(alignment: .leading, spacing: 2) {
-                Text(asset.name)
+                Text(asset.displayName)
                     .font(EditorTypeface.ui(size: 11.5, weight: .medium))
                     .foregroundStyle(hovering || selected || picked ? Theme.text : Theme.textDim)
                     .lineLimit(1)
@@ -573,7 +573,7 @@ private struct AssetTile: View {
                 .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous)
                     .strokeBorder(picked ? Theme.ink.opacity(0.85) : Theme.control.opacity(selected ? 1 : 0), lineWidth: picked ? 1.5 : 1))
-            Text(asset.name)
+            Text(asset.displayName)
                 .font(EditorTypeface.ui(size: 11, weight: .medium))
                 .foregroundStyle(hovering || selected || picked ? Theme.text : Theme.textDim)
                 .lineLimit(1)

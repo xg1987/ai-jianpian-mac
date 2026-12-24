@@ -377,7 +377,8 @@ enum CompositionBuilder {
                         // sound starts on this track no earlier.
                         rolls[r].cursor = CMTimeMaximum(rolls[r].cursor, time(clip.end))
                         let gain = gain * Float(source.share)
-                        if !spans.isEmpty || !x.isNone {
+                        let levels = clip.bedLevels ?? []
+                        if !spans.isEmpty || !x.isNone || !levels.isEmpty {
                             // Breakpoint-based piecewise-linear ramps: fine steps only inside fades, crossfades and
                             // duck attack/release transitions, with single flat ramps across steady stretches.
                             var marks: [Double] = [clip.start, clip.end]
@@ -399,6 +400,10 @@ enum CompositionBuilder {
                                     marks.append(pt)
                                 }
                             }
+                            for level in levels {
+                                let t = edges.start + level.time
+                                if t > clip.start && t < clip.end { marks.append(t) }
+                            }
                             marks.sort()
                             // Deduplicate points closer than 1e-4s so AVFoundation never gets a zero-length ramp.
                             var pts: [Double] = []
@@ -407,7 +412,8 @@ enum CompositionBuilder {
                             func level(_ t: Double) -> Float {
                                 let own = edges.fadeGain(at: min(max(t, edges.start), edges.end))
                                 let duck = relevant.isEmpty ? 1 : AudioLevels.duckGain(at: t, spans: relevant, low: duckLow)
-                                return gain * Float(own * x.gain(at: t) * duck)
+                                let bed = ClassroomSound.attenuation(levels,at:t-edges.start)
+                                return gain * Float(own * x.gain(at: t) * duck * dbToLinear(min(0,bed)))
                             }
                             for i in 0..<(pts.count - 1) {
                                 let t0 = pts[i], t1 = pts[i + 1]
@@ -569,6 +575,7 @@ enum CompositionBuilder {
         hasher.combine(clip.speed)
         hasher.combine(clip.reversed)
         hasher.combine(clip.ramp)
+        hasher.combine(clip.bedLevels)
     }
 
     /// Places one clip's media on a composition track, applying speed by scaling the inserted range.

@@ -2129,7 +2129,7 @@ final class TimelineCanvas: NSView {
                     let s = c.text.string.replacingOccurrences(of: "\n", with: " ")
                     return s.isEmpty ? "Text" : s
                 case .solid: return "Solid"
-                default: return asset?.name ?? "Missing"
+                default: return asset?.displayName ?? "Missing"
                 }
             }()
             if c.isFreeze { label += "   Freeze" } else if abs(c.speed - 1) > 0.001 { label += "   \(Int((c.speed * 100).rounded()))%" }

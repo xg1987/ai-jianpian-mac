@@ -7,6 +7,7 @@ struct EditingLibrary: View {
     let directoryWidth: CGFloat
     let resizeDirectory: (CGFloat) -> Void
     @ObservedObject private var library = PersonalLibrary.shared
+    @ObservedObject private var cloud = SoundLibrary.shared
     @State private var picked: String?
     @State private var folded: Set<String> = []
     @State private var fontChoice = ""
@@ -177,7 +178,10 @@ struct EditingLibrary: View {
             let rows = library.recordings.filter {
                 $0.group == (sounds ? "特效音" : "音乐") && (!favorites || library.items.favorites.contains($0.key)) && (active != "口播配乐" || $0.isNarrationMusic)
             }
-            if rows.isEmpty { empty(favorites ? (sounds ? "还没有收藏音效" : "还没有收藏音乐") : "暂无音频") }
+            CloudAudioPanel(model:model,music:!sounds,favoritesOnly:favorites).id(active)
+            if rows.isEmpty && !cloud.items.contains(where:{ $0.music != sounds && (!favorites || $0.favorite == 1) }) {
+                empty(favorites ? (sounds ? "还没有收藏音效" : "还没有收藏音乐") : "暂无音频")
+            }
             ForEach(rows) { r in
                 HStack(spacing: 6) {
                     Button { library.preview(r) } label: {

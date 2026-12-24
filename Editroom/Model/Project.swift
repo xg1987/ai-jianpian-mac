@@ -182,6 +182,7 @@ struct Clip: Identifiable, Codable, Hashable {
     var fadeInCurve: FadeCurve?
     var fadeOutCurve: FadeCurve?
     var gainDB: Double = 0
+    var bedLevels: [ClassroomSound.Level]?
     var linkID: UUID?
     var color = RGBA(r: 0.16, g: 0.16, b: 0.2, a: 1)
     var text = TextStyle()
@@ -464,6 +465,9 @@ struct MediaAsset: Identifiable, Codable, Hashable {
     var hasAudio: Bool
     /// Finds the file again after it's renamed or moved on its drive.
     var bookmark: Data?
+    /// Preserve the name used when this sound was imported, even after account or library changes.
+    var soundTitle: String? = nil
+    var displayName: String { soundTitle ?? name }
 
     var url: URL { URL(fileURLWithPath: playablePath ?? path) }
 }

@@ -1066,12 +1066,25 @@ final class EditorModel: ObservableObject {
         return true
     }
 
+    // Approval belongs to the watched revision. Navigation and save metadata do not change it.
+    private func invalidateChangedReview(_ revised:inout Project, from base:Project) {
+        guard let prior = base.courseSelection, revised.courseSelection == prior,
+              prior.reviewMode == .audiovisual || prior.reviewMode == .manual else { return }
+        if revised.clips != base.clips || revised.audioTracks != base.audioTracks || revised.videoTracks != base.videoTracks ||
+            revised.firstFrameCover != base.firstFrameCover || revised.captions != base.captions ||
+            revised.captionFixes != base.captionFixes || revised.fps != base.fps || revised.width != base.width ||
+            revised.height != base.height || revised.classroomBackground != base.classroomBackground {
+            revised.courseSelection?.markReview(.pending,issue:"画面、字幕或声音有变动，请复核当前版本。")
+        }
+    }
+
     /// One undoable change.
     func mutate(origin: EditOrigin = .manual, _ body: (inout Project) -> Void) {
         commitLive()
         var p = project
         body(&p)
         p.sanitize()
+        invalidateChangedReview(&p,from:project)
         guard p != project else { return }
         if origin == .smartEdit {
             ClassroomCut.noteAppliedAudio(p, replacing: project)
@@ -1143,6 +1156,9 @@ final class EditorModel: ObservableObject {
         guard let snapshot = liveSnapshot else { return }
         liveSnapshot = nil
         if snapshot != project {
+            var revised = project
+            invalidateChangedReview(&revised,from:snapshot)
+            if revised.courseSelection != project.courseSelection { project = revised }
             if origin == .smartEdit {
                 ClassroomCut.noteAppliedAudio(project, replacing: snapshot)
                 CourseTopics.shared.recordCut(project)

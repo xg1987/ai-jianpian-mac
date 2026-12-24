@@ -8,7 +8,7 @@ enum CacheMaintenance {
     }
 
     private static var cacheDirectories: [URL] {
-        ["Transcripts", "Waveforms", "ReverseAudio", "Updates"].map {
+        return [FileManager.default.urls(for:.cachesDirectory,in:.userDomainMask)[0].appendingPathComponent("AIJianpianMac/CloudAudio")] + ["Transcripts", "Waveforms", "ReverseAudio", "Updates"].map {
             appSupport.appendingPathComponent($0, isDirectory: true)
         }
     }

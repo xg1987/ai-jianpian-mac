@@ -10,6 +10,7 @@ enum ClassroomSound {
         let index: Int
         let effect: String
         let gain: Double
+        var purpose: String = ""
     }
 
     // Tags for the bundled catalogue. Personal recordings without a tag still participate in rotation.
@@ -42,6 +43,76 @@ enum ClassroomSound {
         request.replacingOccurrences(of: #"(?:标题|题目|选题|主题)(?:改成|换成|设置为|为|用|叫|是|[:：])?\s*[“「『《"][^”」』》"]*[”」』》"]"#, with:"", options:.regularExpression)
     }
 
+    struct Intent {
+        let words:String
+        init(_ request:String) {
+            words = ClassroomSound.audioRequest(request).filter { !$0.isWhitespace }.lowercased()
+        }
+        private static let negative = "(?:不想|不要|不用|不必|禁止|无需|别|不需要|不允许|不准|不再|不)"
+        private func matches(_ pattern:String) -> Bool {
+            words.range(of:pattern,options:.regularExpression) != nil
+        }
+        func excludes(_ name:String) -> Bool {
+            let title = ClassroomSound.label(name).filter { !$0.isWhitespace }.lowercased()
+            guard !title.isEmpty, words.contains(title) else { return false }
+            let key = NSRegularExpression.escapedPattern(for:title)
+            return matches(Self.negative + "(?:再|给我|帮我|使用|用|放|添加|加|选|播放|配|这首|那首|音乐|配乐|音效|[《“「『\"])*" + key)
+                || matches(key + "[》”」』\"]?(?:不要|不用|别用|去掉|换掉)")
+        }
+        func names(_ name:String) -> Bool {
+            let title = ClassroomSound.label(name).filter { !$0.isWhitespace }.lowercased()
+            return !title.isEmpty && words.contains(title) && !excludes(name)
+        }
+        private func kind(_ music:Bool) -> String {
+            music ? "(?:背景音乐|背景音|配乐|音乐|bgm)" : "(?:提示音|音效|特效音|特效声|声音特效)"
+        }
+        func allows(_ music:Bool) -> Bool {
+            if matches("(?:只|仅)(?:要|保留|用|留下)?(?:老师的?)?原声|纯原声") { return false }
+            let keys = music ? ["配乐","背景音乐","背景音","音乐","bgm"] : ["提示音","音效","特效音","特效声","声音特效"]
+            let prefix = Self.negative + "(?:再|给我|帮我|自动|使用|用|加|添加|放|播放|铺|这首|这段|这个|任何|新的|额外的)*"
+            let both = "(?:" + kind(!music) + "(?:和|与|及|、))?"
+            return !ClassroomSound.omitted(keys,in:words) && !matches(prefix + both + kind(music))
+                && !matches(kind(music) + "(?:和" + kind(!music) + ")?(?:都)?(?:不要了?$|不用了?$|别加|不加)")
+        }
+        func canGenerate(_ music:Bool) -> Bool {
+            guard allows(music), !matches("(?:只|仅)(?:用|使用)(?:本地|现有|已有|素材库|云端)|" + Self.negative + "(?:调用|使用|用)?sound") else { return false }
+            for clause in words.components(separatedBy:CharacterSet(charactersIn:"，,。；;！!\n")) {
+                let veto = Self.negative + ".{0,10}(?:生成|创作|原创|制作|消耗|扣费|上传)"
+                guard clause.range(of:veto,options:.regularExpression) != nil else { continue }
+                if clause.range(of:kind(music),options:.regularExpression) != nil ||
+                   clause.range(of:kind(!music),options:.regularExpression) == nil { return false }
+            }
+            return !matches(Self.negative + "(?:再)?(?:用|使用|放)?[《“「『\"]")
+        }
+    }
+
+    /// Local clip time and attenuation. The two ramps around each phrase keep the source continuous.
+    struct Level:Codable, Hashable { let time, db:Double }
+    static func envelope(_ lines:[Line], duration:Double) -> [Level] {
+        guard duration >= 10 else { return [] }
+        var points = [Level(time:0,db:-18),Level(time:1.6,db:0)]
+        for line in lines where line.start >= points.last!.time + 1.2 && line.end + 1 < duration - 3 {
+            let emphasis = ["关键","记住","所以","最重要","真正","但是","反而","为什么","？"].contains(where:line.text.contains)
+            let reduction = emphasis ? -6.0 : (mood(line.text) == "紧张" ? -3.0 : 0)
+            guard reduction < 0, line.end > line.start else { continue }
+            points += [.init(time:line.start-0.45,db:0),.init(time:line.start,db:reduction),
+                       .init(time:line.end,db:reduction),.init(time:line.end+0.8,db:0)]
+        }
+        return points + [.init(time:duration-3,db:0),.init(time:duration,db:-18)]
+    }
+    static func attenuation(_ levels:[Level], at time:Double) -> Double {
+        guard let first = levels.first else { return 0 }
+        var left = first
+        for right in levels.dropFirst() {
+            if time <= right.time {
+                let t = min(1,max(0,(time-left.time)/max(0.001,right.time-left.time)))
+                return left.db + (right.db-left.db)*t
+            }
+            left = right
+        }
+        return left.db
+    }
+
     static func omitted(_ names:[String], in request:String) -> Bool {
         let words = request.filter { !$0.isWhitespace }.lowercased()
         let negative = ["不要","不用","不加","不需要","去掉","关闭","取消","不添加","无","不要动","不改","保留原","不要加","不要添加","无需","别加","不铺","别动","不动","不换","不要改","不更换","不要更换"]
@@ -54,10 +125,12 @@ enum ClassroomSound {
 
     /// Oldest first in history. Explicit names bypass rotation. Fall back to least recently used.
     static func beds(_ names:[String], request:String, mood:String, seed:String, recent:[String], favorite:String?) -> [String] {
-        let audio = audioRequest(request)
-        let requested = names.filter { !$0.isEmpty && (audio.contains($0) || (!label($0).isEmpty && audio.contains(label($0)))) }
+        let intent = Intent(request)
+        guard intent.allows(true) else { return [] }
+        let names = names.filter { !intent.excludes($0) }
+        let requested = names.filter(intent.names)
         if let explicit = requested.max(by: { $0.count < $1.count }) { return [explicit] }
-        let last = recent.suffix(5).map(label)
+        let last = recent.suffix(30).map(label)
         let tagged = styles[mood] ?? []
         let start = seed.utf8.reduce(0) { ($0 * 31 + Int($1)) % 65521 } % max(1,names.count)
         let ordered = Array(names.dropFirst(start)) + Array(names.prefix(start))
@@ -106,7 +179,7 @@ enum ClassroomSound {
                   let pair = effects[kind] else { continue }
             let available = pair.filter { id in !result.contains { $0.effect == id } }
             guard let id = available.first(where:{ $0 != lastEffect }) ?? available.first else { continue }
-            result.append(Cue(index:index,effect:id,gain:id == "impact" ? -23 : -18))
+            result.append(Cue(index:index,effect:id,gain:id == "impact" ? -23 : -18,purpose:kind))
             if result.count == cap { break }
         }
         return result.sorted { $0.index < $1.index }

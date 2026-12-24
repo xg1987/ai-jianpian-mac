@@ -1,0 +1,17 @@
+name = "yichen-editroom-sounds-9ac72"
+main = "index.js"
+compatibility_date = "2026-05-01"
+workers_dev = true
+preview_urls = false
+
+[[r2_buckets]]
+binding = "AUDIO"
+bucket_name = "yichen-editroom-sounds-9ac72"
+
+[[durable_objects.bindings]]
+name = "LIBRARY"
+class_name = "Library"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Library"]

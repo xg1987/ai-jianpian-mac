@@ -116,6 +116,19 @@ precondition(Sound.omitted(["配乐"],in:"请剪成短片，不要动配乐"))
 precondition(Sound.omitted(["特效音","音效"],in:"特效音 不变"))
 precondition(Sound.omitted(["BGM"],in:"不要加 Bgm"))
 precondition(!Sound.omitted(["音乐"],in:"音乐用《良宵引》"))
+precondition(!Sound.beds(names,request:"不用《良宵引》",mood:"沉静",seed:"",recent:[],favorite:favorite).contains(favorite))
+for veto in ["不要生成音乐","不想用音乐","不要用这首音乐","不要配乐","不需要背景音乐","只保留原声","禁止自动生成","不用 Sound"] {
+    precondition(!Sound.Intent(veto).canGenerate(true), veto)
+}
+precondition(Sound.Intent("不要生成音乐").allows(true))
+precondition(Sound.Intent("不要生成音乐").canGenerate(false))
+precondition(!Sound.Intent("不要生成音效").canGenerate(false))
+precondition(!Sound.Intent("不要音乐和音效").allows(false))
+precondition(Sound.Intent("标题用《不要音乐》").allows(true))
+let levels = Sound.envelope([.init(start:5,end:7,text:"记住这个关键")],duration:20)
+precondition(Sound.attenuation(levels,at:6) == -6 && Sound.attenuation(levels,at:9) == 0)
+precondition(Sound.attenuation(levels,at:0) == -18 && Sound.attenuation(levels,at:20) == -18)
+print("PASS vetoes, separate generation permissions and phrase attenuation")
 var recent = [String]()
 for _ in 0..<20 {
     let next = Sound.beds(names,request:"",mood:"沉静",seed:"同一段字幕",recent:recent,favorite:favorite)[0]
