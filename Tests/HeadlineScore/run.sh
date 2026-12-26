@@ -73,7 +73,10 @@ for second in ["大声朗读对不对", "大声朗读就可以", "老师说6点"
     precondition(!HeadlinePlan.valid(vague,source:punctuated))
 }
 let pairs = study.spokenIdeas(speaking)
-precondition(pairs.count == 2 && pairs[0].title == "每天几点读书最好？\n老师说6点到8点")
+// A subject mentioned only in another sentence cannot be spliced onto the action.
+precondition(!study.supports("读书可以不做笔记？\n但你要大声朗读",evidence:speaking))
+precondition(study.spokenIdeas("读书可以不做笔记，但你要大声朗读。").contains { $0.title == "读书可以不做笔记？\n但你要大声朗读" })
+precondition(pairs.count == 1 && pairs[0].title == "每天几点读书最好？\n老师说6点到8点")
 for idea in pairs {
     let draft = HeadlinePlan.Pick(title:idea.title,quote:speaking,reason:"问答",scores:HeadlinePlan.limits,angle:idea.angle)
     precondition(study.supports(idea.title,evidence:speaking) && HeadlinePlan.grounded(draft,source:speaking))

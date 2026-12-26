@@ -65,17 +65,22 @@ enum CourseAssembly {
     }
 
     @MainActor static func trial(base:Project, anchor:CourseExcerpt, additions:[CourseExcerpt], script:Transcript) -> Project? {
-        let parts = ([anchor]+additions).sorted { $0.time.lowerBound < $1.time.lowerBound }
-        guard base.clips.isEmpty, (2...4).contains(parts.count), base.fps.isFinite, base.fps > 0,
+        guard !additions.isEmpty else { return nil }
+        return assemble(base:base,anchor:anchor,parts:([anchor]+additions).sorted { $0.time.lowerBound < $1.time.lowerBound },script:script)
+    }
+
+    @MainActor static func assemble(base:Project, anchor:CourseExcerpt, parts:[CourseExcerpt], script:Transcript) -> Project? {
+        guard base.clips.isEmpty, (1...4).contains(parts.count), base.fps.isFinite, base.fps > 0,
               let asset = base.asset(anchor.assetID), asset.kind == .video, asset.hasAudio,
               let video = base.videoTracks.first, let audio = base.audioTracks.first,
               !video.locked, !audio.locked, !video.hidden, base.isAudible(audio) else { return nil }
-        var cursor = 0.0, previous = -1.0
+        var cursor = 0.0
         var clips = [Clip]()
         for part in parts {
             let start = floor(part.time.lowerBound*base.fps)/base.fps
             let end = min(floor(asset.duration*base.fps),ceil(part.time.upperBound*base.fps))/base.fps
-            guard part.assetID == asset.id, start >= 0, start >= previous, end > start,
+            guard part.assetID == asset.id, start >= 0, end > start,
+                  !clips.contains(where:{ $0.sourceStart < end-0.00001 && $0.sourceStart+$0.duration > start+0.00001 }),
                   part.time.upperBound <= asset.duration + 0.001 else { return nil }
             let words = script.words.filter { $0.start >= start-0.001 && $0.end <= end+0.001 }
             guard let first = words.first, let last = words.last,
@@ -86,13 +91,12 @@ enum CourseAssembly {
                 let kind:ClipKind = track.id == video.id ? .video : .audio
                 clips.append(Clip(trackID:track.id,kind:kind,assetID:asset.id,start:cursor,duration:end-start,sourceStart:start,linkID:link))
             }
-            previous = end
             cursor += end-start
         }
         guard cursor >= LessonLength.minimum, cursor <= LessonLength.maximum else { return nil }
         var scope = anchor
         scope.originalWindow = anchor.originalWindow ?? anchor.time
-        scope.sections = parts.map(\.time)
+        scope.sections = parts.count > 1 ? parts.map(\.time) : nil
         scope.markReview(.pending,issue:"跨段试剪，请逐处回听剪口，核对人物、条件、转折与原意。")
         var draft = base
         scope.install(clips,in:&draft)

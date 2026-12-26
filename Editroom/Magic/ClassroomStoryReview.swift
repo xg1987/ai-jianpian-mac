@@ -57,7 +57,7 @@ enum ClassroomStoryReview {
 
     static func decide(_ project:Project, lines:[CaptionBlock], context:CourseContinuity.TitleContext,
                        focus:HeadlinePlan.Focus, route:HeadlineRoute, excluded:[String],
-                       status:(String)->Void) async throws -> HeadlinePlan.Decision {
+                       ask:CourseWorkPlanner.Ask? = nil, status:(String)->Void) async throws -> HeadlinePlan.Decision {
         guard let story = focus.story, let purpose = focus.purpose, !lines.isEmpty else {
             throw HeadlinePlan.Rejected(reason:"没有完整策划和独立内容复评。")
         }
@@ -100,12 +100,17 @@ enum ClassroomStoryReview {
         let format = object(["ratings":["type":"array","items":item,"minItems":choices.count,"maxItems":choices.count] as [String:Any],
                              "line":index,"mood":["type":"string","enum":HeadlinePlan.Sound.moods] as [String:Any],
                              "effect":["type":"string","enum":HeadlinePlan.Sound.effects] as [String:Any]])
-        let runtime = CourseTopicRuntime()
-        defer { runtime.stop() }
-        let provider = try await route.provider(runtime:runtime)
         status("按剪后完整时间线复审标题、开场、正文、剪口和结尾")
-        let data = try await CourseTopics(runtime:runtime).reply(instruction:instruction,prompt:prompt,schema:format,
+        let data:Data
+        if let ask {
+            data = try await ask(instruction,prompt,format,1550)
+        } else {
+            let runtime = CourseTopicRuntime()
+            defer { runtime.stop() }
+            let provider = try await route.provider(runtime:runtime)
+            data = try await CourseTopics(runtime:runtime).reply(instruction:instruction,prompt:prompt,schema:format,
                                                                with:provider,temperature:0,outputTokens:1550,headline:true)
+        }
         try Task.checkCancellation()
         guard let verdict = try? JSONDecoder().decode(Verdict.self,from:data),
               verdict.ratings.map(\.id).sorted() == Array(choices.indices),

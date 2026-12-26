@@ -266,6 +266,11 @@ extension CourseContinuity {
                   proof.matches(project,lines:lines,script:script) else { return nil }
             return proof
         }
+        let reviewedWork = project.courseSelection.map { scope in
+            guard let work = scope.work, work.parts.count > 1,
+                  let script = project.captions?.recognition?[scope.assetID] ?? transcript(scope.assetID) else { return false }
+            return work.matchesTimeline(project,lines:lines,script:script)
+        } ?? false
         var previous: Clip?
         var scripts = [UUID: Transcript]()
         for c in clips {
@@ -315,7 +320,7 @@ extension CourseContinuity {
                     add(.context,c.start,"时间问题没有说明计时起点或事件，请核对前面提问的对象。")
                 }
                 if jump, abs(gap) > 2 || previous?.assetID != id {
-                    if (abs(gap) > 30 && verified == nil) || previous?.assetID != id {
+                    if (abs(gap) > 30 && verified == nil && !reviewedWork) || previous?.assetID != id {
                         let skipped = previous?.assetID != id ? "更换了原片" :
                             String(format:gap > 0 ? "向前跳过 %.1f 秒" : "回到此前 %.1f 秒",abs(gap))
                         add(.transition,c.start,skipped+"，请核对是否仍是同一人、同一问题，有没有跳过否定或修正。")

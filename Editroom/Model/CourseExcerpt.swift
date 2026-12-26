@@ -17,6 +17,7 @@ struct CourseExcerpt: Codable, Equatable {
     var sections:[ClosedRange<Double>]? = nil
     var reviewMode: ReviewMode? = nil
     var reviewedQuestion: ReviewedQuestion? = nil
+    var work: CourseWorkPlan? = nil
     enum ReviewMode: String, Codable { case transcript, audiovisual, manual, pending }
 
     mutating func markReview(_ mode:ReviewMode, issue:String? = nil) {

@@ -92,6 +92,8 @@ with tempfile.TemporaryDirectory(dir=folder) as work:
     if version == "0.1.36":
         ET.SubElement(item, "description").text = "智能剪辑沿用课堂人物调色、固定封面和已保存的字幕字体，自动铺配乐与提示音。片头保留发音前的自然间隙，播放器会预读原声再起播。"
 
+    if version == "1.4.57":
+        ET.SubElement(item, "description").text = "课堂剪辑支持整课选题和跨段策划。选择 ChatGPT 或云端 API 后，应用会按整课讲稿查找原话，先核对开场、正文、结尾与标题，再推荐。缺少前提时可重新检索一次。一键剪辑沿用已审核的标题和片段顺序。升级后旧推荐需重新分析，云端分析会发送课程文字并消耗模型额度。跨段复听需要本机 Whisper。已知限制是自动剪辑仍可能无法出片，真实 GPT 整课自动导出尚未完成验收，请核对原声和字幕。"
     if version == "1.4.56":
         ET.SubElement(item, "description").text = "课堂剪辑新增整课讲稿分析，联合策划标题、开场、正文和结尾，并根据剪后时间线复审。支持 Whisper 中文转写、术语校对、手动改字和验收后自动导出。使用中文转写需本机已配置 Whisper 工具和模型。已知限制：自动剪辑仍可能无法出片，尤其是转写有歧义、开场缺少前提或剪口不安全时。请核对原声与字幕，必要时手动校字或更换选题。"
     if version == "1.4.55":

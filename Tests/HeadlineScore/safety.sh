@@ -4,6 +4,8 @@ cd "$(dirname "$0")/../.."
 d=$(mktemp -d)
 trap 'rm -rf "$d"' EXIT
 {
+    sed -n '/^struct ReviewedQuestion: /,/^    func matches(/{ /^    func matches(/!p; }' Editroom/Magic/CourseAssembly.swift
+    echo '}'
     sed '/^@MainActor/,$d' Editroom/Model/CourseExcerpt.swift
     sed '/^extension CourseTopics {/,$d' Editroom/Engine/CourseRecommendations.swift
     echo 'enum ClassroomCut {'

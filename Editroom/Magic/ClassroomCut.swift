@@ -156,7 +156,7 @@ enum ClassroomCut {
         for next in alternatives where queue.count < 3 {
             guard next.assetID == first.assetID, next.reviewIssue == nil, next.topic?.isEmpty == false,
                   next.time.lowerBound.isFinite, next.time.upperBound.isFinite,
-                  next.time.upperBound - next.time.lowerBound >= LessonLength.minimum,
+                  (next.work?.duration ?? (next.time.upperBound - next.time.lowerBound)) >= LessonLength.minimum,
                   !queue.contains(where:{ $0.time.overlaps(next.time) || $0.topic == next.topic }) else { continue }
             queue.append(next)
         }
@@ -722,9 +722,6 @@ enum ClassroomCut {
     }
 
     static func checkFinished(_ project:Project, excerpt:CourseExcerpt, lines:[CaptionBlock], script:Transcript) throws {
-        let words = HeadlinePlan.transcript(lines)
-        let opening = ClassroomDirector.speech(lines,until:3)
-        let lead = ClassroomDirector.speech(lines,until:8)
         guard let scope = project.courseSelection, scope.containsSpeech(in:project),
               project.duration >= LessonLength.minimum, project.duration <= LessonLength.maximum+1/project.fps,
               project.captions?.hidden == false, !lines.isEmpty,
@@ -733,7 +730,23 @@ enum ClassroomCut {
         else { throw MCPToolError("成片时长、原声音画或字幕时间不合格。") }
         let coverage = CaptionSpeechAudit.check(project,lines:lines) { $0 == excerpt.assetID ? script : nil }
         guard coverage.checked > 0, coverage.gaps.isEmpty else { throw MCPToolError("成片字幕与原声字词覆盖不一致。") }
-        var topicLead = lead
+        guard let cover = project.firstFrameCover, cover.classroomPlate != nil, let plan = cover.headlinePlan else {
+            throw MCPToolError("缺少实际成片的标题或封面。")
+        }
+        try checkStory(project,excerpt:excerpt,lines:lines,script:script,plan:plan,title:cover.title)
+    }
+
+    static func checkStory(_ project:Project, excerpt:CourseExcerpt, lines:[CaptionBlock], script:Transcript,
+                           plan:HeadlinePlan, title:String) throws {
+        guard let scope = project.courseSelection else { throw MCPToolError("缺少策划依据。") }
+        if let work = excerpt.work {
+            guard scope.work == work, work.title == title, work.matchesTimeline(project,lines:lines,script:script) else {
+                throw MCPToolError("原声、字幕顺序或标题已偏离整课策划。")
+            }
+        }
+        let words = HeadlinePlan.transcript(lines)
+        let opening = ClassroomDirector.speech(lines,until:3)
+        var topicLead = ClassroomDirector.speech(lines,until:8)
         if let proof = scope.reviewedQuestion {
             guard proof.matches(project,lines:lines,script:script),
                   CourseClaim.normalized(opening).contains(proof.subject),
@@ -747,19 +760,18 @@ enum ClassroomCut {
               ClassroomDirector.promise(topic,source:excerpt.text,lead:topicLead,retained:words) else {
             throw MCPToolError("开场没有及时回应选题，未应用此剪辑。")
         }
-        guard let cover = project.firstFrameCover, cover.classroomPlate != nil,
-              let plan = cover.headlinePlan, plan.source == words,
+        guard plan.source == words,
               plan.focus?.opening == opening, plan.focus?.requiresReview == true,
-              let selected = plan.checked().picks.first(where: { $0.title == cover.title }) else {
+              let selected = plan.checked().picks.first(where: { $0.title == title }) else {
             throw MCPToolError("没有与实际开场和原话匹配的核验标题，请调整选段或重试。")
         }
         let context = try CourseContinuity.TitleContext.timeline(project,lines:lines,script:script)
-        if let issue = context.issue(cover.title,audience:selected.audienceVerified == true,joint:selected.proof) {
+        if let issue = context.issue(title,audience:selected.audienceVerified == true,joint:selected.proof) {
             throw MCPToolError("成片标题未通过。" + issue)
         }
         let issues = CourseContinuity.inspect(project,lines:lines) { $0 == excerpt.assetID ? script : nil }
         if let risk = issues.first(where:{ [.transition,.fragment,.contrast,.payoff,.context,.reference].contains($0.issue) }) {
-            throw HeadlinePlan.Rejected(reason:"成片衔接未通过。" + risk.message,titles:[cover.title])
+            throw HeadlinePlan.Rejected(reason:"成片衔接未通过。" + risk.message,titles:[title])
         }
     }
 
@@ -799,7 +811,7 @@ enum ClassroomCut {
                                           revision:feedback,excluded:excluded,vetoes:vetoes,status:status)
             } catch let rejected as HeadlinePlan.Rejected {
                 try Task.checkCancellation()
-                guard approvedPick, round == 0 else { throw rejected }
+                guard approvedPick, excerpt?.work == nil, round == 0 else { throw rejected }
                 feedback = rejected.reason.components(separatedBy:"已在本机保存").first ?? rejected.reason
                 excluded = rejected.titles
                 continuation = nil
@@ -853,7 +865,31 @@ enum ClassroomCut {
         var titleDraft:TitleDraft?
         var refined:Transcript?
         var reviewedInput:(stamp:String,script:Transcript)?
-        if approvedPick {
+        var planned:HeadlinePlan.Decision?
+        if approvedPick, let excerpt, let work = excerpt.work {
+            guard base.clips.isEmpty, excerpt.reviewIssue == nil,
+                  let script = model.media.transcript(excerpt.assetID),
+                  let sound = model.media.soundURL(excerpt.assetID) else {
+                throw MCPToolError("整课策划缺少原声或讲稿。")
+            }
+            status("按已核验策划组装 \(work.parts.count) 段原声")
+            reviewedInput = (CourseTopics.sourceStamp(sound),script)
+            project = try work.replay(base,excerpt:excerpt,script:script,route:headlineRoute)
+            let decision = try work.decision(route:headlineRoute)
+            planned = decision
+            focus = decision.plan?.focus
+            checkedWords = decision.plan?.source
+            continuityEdits.append("沿用整课策划及已审核标题 · \(work.parts.count) 段原声")
+            _ = try await protectDirectedStarts(project,script:script,url:sound,canExtend:false,status:status)
+            if let reviewCommand {
+                status("正在检查策划片段画面和声音")
+                let check = try await MediaAssistant.review(project,media:model.media,command:reviewCommand,source:true)
+                guard check.issue != "待确认", check.issue != "原意" else {
+                    throw MCPToolError("音视频检查未通过，未更改时间线。")
+                }
+                sourceChecked = true
+            }
+        } else if approvedPick {
             guard base.clips.isEmpty, let excerpt, let topic = excerpt.topic, excerpt.reviewIssue == nil,
                   let baseline = model.media.transcript(excerpt.assetID), excerpt.containsSpeech(in:project) else {
                 throw MCPToolError("选段或原片已改变，请重新打开讲稿。")
@@ -1228,7 +1264,14 @@ enum ClassroomCut {
                 let preview = approvedPick ? try CourseContinuity.TitleContext.timeline(project,lines:blocks,
                     script:excerpt.flatMap { model.media.transcript($0.assetID) }) : nil
                 do {
-                    if approvedPick {
+                    if let planned {
+                        guard let plan = planned.plan, plan.source == HeadlinePlan.transcript(blocks),
+                              let excerpt, let script = model.media.transcript(excerpt.assetID) else {
+                            throw MCPToolError("实际字幕已变化，无法沿用核验标题。")
+                        }
+                        try checkStory(project,excerpt:excerpt,lines:blocks,script:script,plan:plan,title:planned.title)
+                        decision = planned
+                    } else if approvedPick {
                         guard let focus, let preview else { throw MCPToolError("缺少剪后策划依据。") }
                         decision = try await ClassroomStoryReview.decide(project,lines:blocks,context:preview,
                             focus:focus,route:headlineRoute,excluded:titleDraft?.rejectedTitles ?? [],status:status)

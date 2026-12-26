@@ -24,12 +24,14 @@ sed -E 's/static let sparePoolSize = [0-9]+/static let sparePoolSize = 0/' Editr
 sed '/^    static let blankPlate: CIImage? = {$/,/^    }()$/c\
     static let blankPlate = Bundle.main.url(forResource:"ClassroomGold",withExtension:"png").flatMap { CIImage(contentsOf:$0) }
 ' Editroom/UI/CoverDesigner.swift | sed 's/let sourceSpace = image.cgImage(forProposedRect: nil, context: nil, hints: nil)?.colorSpace/let sourceSpace = (image.representations.first as? NSBitmapImageRep)?.cgImage?.colorSpace/' > "$out/CoverDesigner.swift"
+tests=(Tests/ClassroomDirector/Tests.swift Tests/CloudAudio/Client.swift)
+if [[ "${2:-}" == "--work" ]]; then tests=(Tests/ClassroomDirector/WorkPlans.swift); fi
 files=()
 while IFS= read -r -d '' path; do files+=("$path"); done < <(find Editroom -name '*.swift' ! -name EditroomApp.swift ! -name AudioScrubber.swift ! -name AudioStream.swift ! -name CoverDesigner.swift -print0)
 xcrun swiftc -swift-version 5 -D PERSONAL_SDK26 -F "$app/Contents/Frameworks" -framework Sparkle \
     -Xlinker -rpath -Xlinker @executable_path/../Frameworks -whole-module-optimization -num-threads 6 \
     -module-cache-path "${CLANG_MODULE_CACHE_PATH:-$out/modules}" -parse-as-library -target arm64-apple-macos14.0 -sdk "$(xcrun --sdk macosx26.5 --show-sdk-path)" \
-    -module-name Editroom "${files[@]}" "$out/EditroomApp.swift" "$out/AudioScrubber.swift" "$out/AudioStream.swift" "$out/CoverDesigner.swift" Tests/ClassroomDirector/Tests.swift Tests/CloudAudio/Client.swift -o "$app/Contents/MacOS/Editroom"
+    -module-name Editroom "${files[@]}" "$out/EditroomApp.swift" "$out/AudioScrubber.swift" "$out/AudioStream.swift" "$out/CoverDesigner.swift" "${tests[@]}" -o "$app/Contents/MacOS/Editroom"
 codesign --force --sign - "$app"
 codesign --verify --deep --strict "$app"
 mkdir -p "$out/home"
@@ -38,5 +40,9 @@ for fixture in repeat-only multiple; do
     chmod 700 "$out/$fixture"
 done
 export HOME="$out/home" CFFIXED_USER_HOME="$out/home"
+if [[ "${2:-}" == "--work" ]]; then
+    "$app/Contents/MacOS/Editroom" --selftest
+    exit 0
+fi
 "$app/Contents/MacOS/Editroom" --selftest --cli "$out/repeat-only" --single
 "$app/Contents/MacOS/Editroom" --selftest --cli "$out/multiple"

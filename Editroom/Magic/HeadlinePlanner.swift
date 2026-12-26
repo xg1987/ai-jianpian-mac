@@ -203,7 +203,8 @@ struct HeadlinePlan: Codable, Equatable {
             }
             if let (action,advice) = pair(#"((?:可以不|不用|不必|不需要|别再|不要)[^，。！？,]{2,6})[，,]((?:但|而是|要|先)[^，。！？,]{3,10}?)(?:对不对|是吧|[，。！？,])"#) {
                 let leadIn = action.contains(subject) ? "" : subject
-                ideas.append(("认知冲突型",leadIn + action + "？\n" + advice))
+                let contrast = leadIn + action + "？\n" + advice
+                if supports(contrast,evidence:source) { ideas.append(("认知冲突型",contrast)) }
                 // A concrete next action offers a different angle from the time.
                 // Do not assign an instruction to someone merely mentioned.
                 if let (question,_) = HeadlinePlan.openingAnswer(source),

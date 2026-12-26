@@ -69,8 +69,11 @@ struct MagicRequestForm: View {
                 HStack {
                     Button("课堂剪辑偏好") { editingPreferences.toggle() }
                     if model.project.clips.isEmpty {
-                        Button("原段试剪") {
-                            ClassroomCut.startExcerpt(excerpt,request:"",model:model,trialOnly:true)
+                        Button(excerpt.work == nil ? "原段试剪" : "仅试剪开场原段") {
+                            let original = excerpt.work?.parts.first.map {
+                                CourseExcerpt(assetID:excerpt.assetID,time:$0.span,text:$0.text)
+                            } ?? excerpt
+                            ClassroomCut.startExcerpt(original,request:"",model:model,trialOnly:true)
                         }
                         .help("在本机将所选原声、画面和字幕放入时间线，保留完整范围，不调用大模型。")
                         .disabled(ai.running || editState.busy || editState.stage != nil)
@@ -316,6 +319,11 @@ struct MagicRequestForm: View {
     private func go(_ kind: MagicAgent.Kind) {
         guard voice.phase == .idle else { return }
         model.addMagicPrompt(request, tab: ai.tab)
+        if let excerpt = model.courseExcerpt, excerpt.work != nil, model.project.clips.isEmpty,
+           request.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty {
+            ClassroomCut.startExcerpt(excerpt,request:"按选段剪成短片",model:model,approvedPick:true)
+            return
+        }
         ai.start(request: preferredRequest(request), with: kind, model: model)
     }
 }

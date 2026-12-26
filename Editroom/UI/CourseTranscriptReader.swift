@@ -151,6 +151,12 @@ final class CourseReadingDocument {
     }
 
     func excerpt(for pick: CourseRecommendation, asset: UUID) -> CourseExcerpt? {
+        if let work = pick.work {
+            guard pick.isReady(in:reviewSentences), let first = work.parts.first else { return nil }
+            return CourseExcerpt(assetID:asset,time:first.span,text:work.parts.map(\.text).joined(),topic:work.title,
+                selectionTheme:work.audience.theme,selectionAngle:"整课策划",editorialIntent:pick.reason,
+                sections:work.parts.count > 1 ? work.parts.map(\.span) : nil,work:work)
+        }
         guard let range = range(for: pick), let (time, quote, _) = selection(range) else { return nil }
         return CourseExcerpt(assetID: asset, time: time, text: quote, topic: pick.title, selectionTheme: pick.audienceReview?.theme, selectionAngle: CourseSelectionScore.evaluate(pick,in:reviewSentences)?.angle,
                              editorialIntent:pick.audienceReview.map { String((pick.reason + " " + $0.takeaway).prefix(145)) },
@@ -582,7 +588,7 @@ private struct CourseSourceReader: View {
                     if offline {
                         Text("重新连接原片后可试听或剪辑。")
                     } else if let selected {
-                        Text(selected.timeLabel).monospacedDigit()
+                        Text((selected.work == nil ? "" : "开场原声　") + selected.timeLabel).monospacedDigit()
                     } else {
                         Text(recommendedOnly ? "点选片段即可试听原声。" : "在讲稿中选中要剪辑的原话。")
                     }
@@ -863,12 +869,21 @@ private struct CourseSourceReader: View {
                                     }.font(.system(size: 11, weight: .semibold)).foregroundStyle(Theme.textDim)
                                     if let review = pick.audienceReview {
                                         HStack {
-                                            Text("\(Int((time.upperBound-time.lowerBound).rounded())) 秒")
+                                            Text("\(Int((pick.work?.duration ?? (time.upperBound-time.lowerBound)).rounded())) 秒")
                                             Spacer()
                                             Text("选题 \(review.score) 分").bold().foregroundStyle(Theme.accent)
                                         }.font(.system(size:13,weight:.medium))
                                     }
                                     Text(pick.title).font(.system(size: 16, weight: .semibold))
+                                    if let work = pick.work {
+                                        Text("整课策划 · \(work.parts.count) 段原声 · 按播放顺序")
+                                            .font(.system(size:12)).foregroundStyle(Theme.accent)
+                                        ForEach(work.parts.indices,id:\.self) { n in
+                                            let part = work.parts[n]
+                                            Text("\(n+1)　" + CourseReadingDocument.clock(part.start) + " – " + CourseReadingDocument.clock(part.end) + "　" + String(part.text.prefix(24)))
+                                                .font(.system(size:12)).foregroundStyle(Theme.textDim)
+                                        }
+                                    }
                                     (Text(pick.isSourceAlternative ? "原话依据　" : "推荐理由　").fontWeight(.semibold) + Text(pick.reason))
                                         .font(.system(size: 14)).lineSpacing(3)
                                     let evidence = pick.evidence ?? pick.last

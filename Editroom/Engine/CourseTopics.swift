@@ -380,7 +380,16 @@ final class CourseTopics: ObservableObject {
             label = apple ? "Apple 本机" : "本机 · " + modelName
         }
         modelLabels[source] = label
-        let key = Self.digest([textKey,timingKey,identity,"automatic",String(CourseRecommendation.revision)].joined(separator:"/"))
+        let workRoute:HeadlineRoute?
+        switch cloud {
+        case .headlineCLI(let command): workRoute = .command(command)
+        case let .online(editor,model,_,_): workRoute = .api(editor,model,editor.savedBase)
+        default: workRoute = nil
+        }
+        let stamp = Self.sourceStamp(source)
+        let scriptKey = workRoute == nil ? nil : reading.flatMap { try? CourseWorkPlan.key($0.transcript) }
+        let context = [textKey,timingKey,identity,"automatic"]
+        let key = Self.digest((context + [String(CourseRecommendation.revision),stamp,String(fps),scriptKey ?? ""]).joined(separator:"/"))
         let priorContext = contexts[source]
         let unchanged = priorContext == key
         if !unchanged { emptyReasons[source] = nil }
@@ -406,8 +415,11 @@ final class CourseTopics: ObservableObject {
         let folder = cacheDirectory
         let file = folder.appendingPathComponent(key + "-titles-v2.json")
         let picksFile = folder.appendingPathComponent(key + "-picks-v\(CourseRecommendation.revision).json")
-        let cache = (try? Data(contentsOf: file)).flatMap { try? JSONDecoder().decode([String].self, from: $0) }
-        let portable = reading?.topicContext == key ? reading?.topics : nil
+        // Paragraph headings did not change. Reuse them, never reuse range-only approvals.
+        let oldKey = Self.digest((context + ["14"]).joined(separator:"/"))
+        let previousFile = folder.appendingPathComponent(oldKey + "-titles-v2.json")
+        let cache = ((try? Data(contentsOf: file)) ?? (try? Data(contentsOf:previousFile))).flatMap { try? JSONDecoder().decode([String].self, from: $0) }
+        let portable = reading?.topicContext == key || reading?.topicContext == oldKey ? reading?.topics : nil
         var labels = [cache, portable].compactMap { $0 }.filter { $0.count == paragraphs.count }
             .max { $0.filter { !$0.isEmpty }.count < $1.filter { !$0.isEmpty }.count } ?? Array(repeating: "", count: paragraphs.count)
         let checkpoint = folder.appendingPathComponent(key + "-course-progress.json")
@@ -416,12 +428,19 @@ final class CourseTopics: ObservableObject {
             values.allSatisfy { pick in
                 guard pick.isValid(in:sentences) else { return false }
                 guard let review = pick.audienceReview, pick.isReady(in:sentences) else { return false }
+                if let workRoute {
+                    guard let work = pick.work, work.sourceStamp == stamp, work.transcriptKey == scriptKey,
+                          work.fps == fps, (try? work.decision(route:workRoute)) != nil else { return false }
+                    return true
+                }
+                guard pick.work == nil else { return false }
                 return review.valid(for:(pick.first...pick.last).map { pick.originalText(at:$0,in:sentences) })
             } && Set(values.map(\.id)).count == values.count
         }
         let archived = reading?.recommendationContext == key ? reading?.currentRecommendations : nil
         func verified(_ values:[CourseRecommendation]) -> [CourseRecommendation] {
             guard let media, let reading, reading.assetID == media.id, media.url == source else { return [] }
+            if workRoute != nil { return valid(values) ? values : [] }
             return ClassroomDirector.simulate(values,in:sentences,source:media,script:reading.transcript,fps:fps)
                 .filter { $0.isReady(in:sentences) }
         }
@@ -484,18 +503,53 @@ final class CourseTopics: ObservableObject {
                     status[source] = .init("正在整理段落主题（\(titled + start + batch.count)/\(paragraphs.count)）")
                 }
                 if !sentences.isEmpty, picks == nil || retained != nil {
-                    let resume = (try? Data(contentsOf:checkpoint)).flatMap { try? JSONDecoder().decode(CourseReviewCheckpoint.self,from:$0) }
                     var emptyReason:String?
-                    let candidates = try await shortlist(titles: labels, sentences: sentences, with: provider, retained:retained,
-                        resume:resume, save:{ partial in
+                    let candidates:[CourseRecommendation]
+                    if let workRoute {
+                        guard let scriptKey, let media, media.id == reading?.assetID, media.url == source,
+                              let script = reading?.transcript else { throw TopicError.badResponse }
+                        let planner = CourseWorkPlanner(rows:sentences,labels:labels,media:media,script:script,
+                            fps:fps,route:workRoute,stamp:stamp,key:scriptKey) { instruction,prompt,format,tokens in
+                            guard !Task.isCancelled, self.jobs[source] == key, try self.editingRoute() == workRoute else {
+                                throw MCPToolError("整课策划期间模型已变更。")
+                            }
+                            return try await self.reply(instruction:instruction,prompt:prompt,schema:format,
+                                                        with:provider,temperature:0,outputTokens:tokens,headline:true)
+                        }
+                        let resume = (try? Data(contentsOf:checkpoint)).flatMap {
+                            try? JSONDecoder().decode(CourseWorkPlanner.Checkpoint.self,from:$0)
+                        }.flatMap { state -> CourseWorkPlanner.Checkpoint? in
+                            guard (0...state.ideas.count).contains(state.completed), state.ideas.count <= 12,
+                                  state.ideas.allSatisfy({ $0.paragraphs.allSatisfy(labels.indices.contains) }),
+                                  valid(state.ready), (retained ?? []).allSatisfy(state.ready.contains) else { return nil }
+                            return state
+                        }
+                        candidates = try await planner.run(topics:self,retained:retained ?? [],resume:resume,save:{ state in
                             guard !Task.isCancelled, self.jobs[source] == key else { throw CancellationError() }
                             try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
-                            try JSONEncoder().encode(partial).write(to:checkpoint,options:.atomic)
-                        }, verify:{ verified([$0]).first }) { message, verified in
-                        guard !Task.isCancelled, self.jobs[source] == key else { throw CancellationError() }
-                        if self.provisional[source] != verified { self.provisional[source] = verified }
-                        emptyReason = message.emptyReason
-                        self.status[source] = message
+                            try JSONEncoder().encode(state).write(to:checkpoint,options:.atomic)
+                        },progress:{ message, ready in
+                            guard !Task.isCancelled, self.jobs[source] == key else { throw CancellationError() }
+                            if self.provisional[source] != ready { self.provisional[source] = ready }
+                            self.status[source] = message
+                            emptyReason = message.emptyReason
+                        })
+                        guard stamp == Self.sourceStamp(source), try editingRoute() == workRoute else {
+                            throw MCPToolError("原片或模型已变化，请重新分析。")
+                        }
+                    } else {
+                        let resume = (try? Data(contentsOf:checkpoint)).flatMap { try? JSONDecoder().decode(CourseReviewCheckpoint.self,from:$0) }
+                        candidates = try await shortlist(titles: labels, sentences: sentences, with: provider, retained:retained,
+                            resume:resume, save:{ partial in
+                                guard !Task.isCancelled, self.jobs[source] == key else { throw CancellationError() }
+                                try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
+                                try JSONEncoder().encode(partial).write(to:checkpoint,options:.atomic)
+                            }, verify:{ verified([$0]).first }) { message, verified in
+                            guard !Task.isCancelled, self.jobs[source] == key else { throw CancellationError() }
+                            if self.provisional[source] != verified { self.provisional[source] = verified }
+                            emptyReason = message.emptyReason
+                            self.status[source] = message
+                        }
                     }
                     guard !Task.isCancelled, jobs[source] == key else { return }
                     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

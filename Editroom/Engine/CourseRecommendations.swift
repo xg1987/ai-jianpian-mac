@@ -60,9 +60,49 @@ struct CourseReviewSentence {
 }
 
 /// Only the editorial copy comes from the model. Sentence indices resolve against the source transcript.
+/// Source addresses are in playback order. The first range remains the stable
+/// reader bookmark, never a bounding box across unrelated lecture material.
+struct CourseWorkPlan: Codable, Equatable {
+    struct Part: Codable, Equatable {
+        let first, last: Int
+        let start, end: Double
+        let text: String
+        var span: ClosedRange<Double> { start...end }
+    }
+    let parts: [Part]
+    let body, closing: Int
+    let title, sourceStamp, transcriptKey: String
+    let fps: Double
+    let captions: [String]
+    let audience: CourseAudienceReview
+    // Store the exact independently scored HeadlinePlan, including citations.
+    let headline: Data
+    let joins: [String]
+    var duration: Double { parts.reduce(0) { $0 + $1.end - $1.start } }
+
+    func matches(_ rows:[CourseReviewSentence]) -> Bool {
+        guard (1...4).contains(parts.count), let first = parts.first, let last = parts.last,
+              fps.isFinite, (10...240).contains(fps), joins.count == parts.count-1,
+              joins.allSatisfy({ !$0.isEmpty }), !headline.isEmpty,
+              !audience.needsAttention, audience.valid(for:captions),
+              (LessonLength.minimum...LessonLength.maximum).contains(duration) else { return false }
+        var indices = [Int]()
+        for p in parts {
+            guard rows.indices.contains(p.first), rows.indices.contains(p.last), p.first <= p.last,
+                  p.start >= 0, p.end > p.start, p.start == rows[p.first].start, p.end == rows[p.last].end,
+                  p.text == rows[p.first...p.last].map(\.text).joined() else { return false }
+            indices.append(contentsOf:p.first...p.last)
+        }
+        guard Set(indices).count == indices.count, let b = indices.firstIndex(of:body),
+              let c = indices.firstIndex(of:closing), b > 0, b < c,
+              first.first == indices.first, (last.first...last.last).contains(closing) else { return false }
+        return true
+    }
+}
+
 struct CourseRecommendation: Codable, Equatable, Identifiable {
     // Rebuild cached recommendations using the full-course overview and current trial rules.
-    static let revision = 14
+    static let revision = 15
     static let openingMismatch = "所有可剪开场的前八秒均未能核对选题"
     let paragraph: Int
     let first: Int
@@ -77,6 +117,7 @@ struct CourseRecommendation: Codable, Equatable, Identifiable {
     var audienceReview: CourseAudienceReview? = nil
     var trialFailure: String? = nil
     var trialPassed: Bool? = nil
+    var work: CourseWorkPlan? = nil
 
     func isReady(in sentences: [CourseReviewSentence]) -> Bool {
         trialPassed == true && reviewIssue(in: sentences) == nil
@@ -85,6 +126,13 @@ struct CourseRecommendation: Codable, Equatable, Identifiable {
     var id: Int { first }
     func reviewIssue(in sentences: [CourseReviewSentence]) -> String? {
         if let trialFailure { return trialFailure }
+        if let work {
+            guard !isSourceAlternative, isValid(in:sentences), work.matches(sentences),
+                  work.parts.first?.first == first, work.parts.first?.last == last,
+                  lastPrefix == nil, audienceReview == work.audience, title == work.title
+            else { return "整课策划与讲稿不一致，需重新核对" }
+            return nil
+        }
         guard !isSourceAlternative, let review = audienceReview else { return "尚未完成观众复评" }
         guard let span = time(in: sentences) else { return "请重新核对原片范围" }
         let lines = (first...last).map { originalText(at:$0,in:sentences) }
@@ -296,7 +344,7 @@ struct CourseSelectionScore {
 
     static func evaluate(_ pick: CourseRecommendation, in sentences: [CourseReviewSentence]) -> Self? {
         guard !pick.isSourceAlternative, let time = pick.time(in: sentences) else { return nil }
-        let lines = (pick.first...pick.last).map { pick.originalText(at:$0, in:sentences) }
+        let lines = pick.work?.captions ?? (pick.first...pick.last).map { pick.originalText(at:$0, in:sentences) }
         let text = lines.joined()
         let opening = opening(pick,in:sentences)
         func hits(_ words: [String], in sample: String) -> Int {
@@ -326,8 +374,9 @@ struct CourseSelectionScore {
         let example = hits(["例如","比如","举个例子","比方说","有一次","有位","举例"],in:text) > 0
         let payoff = hits(["所以","关键","应该","记住","先","建议","不妨","可以","而是","结论","办法"],in:String(text.suffix(70))) > 0
         let value = min(20, 2 + min(10,action * 3) + (example ? 3 : 0) + (payoff ? 5 : 0))
-        let seconds = time.upperBound - time.lowerBound
-        let gaps = (pick.first..<pick.last).filter { sentences[$0+1].start - sentences[$0].end > 2 }.count
+        let seconds = pick.work?.duration ?? (time.upperBound - time.lowerBound)
+        let ranges = pick.work?.parts.map { $0.first..<$0.last } ?? [pick.first..<pick.last]
+        let gaps = ranges.flatMap { $0 }.filter { sentences[$0+1].start - sentences[$0].end > 2 }.count
         let pacing = max(0, ((LessonLength.preferred...LessonLength.maximum).contains(seconds) ? 20 : (seconds >= LessonLength.minimum ? 12 : 0)) - gaps * 4)
         let angle = struggle >= 2 ? "痛点共鸣" : reversal >= 2 ? "认知反差" : q ? "悬念提问" : action >= 2 ? "方法讲解" : "观点分享"
         let empathy = min(15, hits(people,in:text)*3 + struggle*2 + (situation ? 4:0))
@@ -940,7 +989,7 @@ extension CourseTopics {
         }
     }
 
-    private var reviewInstructions:String {
+    var reviewInstructions:String {
         """
         独立审片，不参考推荐顺序、标题或原评分。\(CourseAudience.guidance)
         单独判断 completeness。听完开头的完整句子能知道在说什么，后面有解释、因果、例子或方法，回应了开头并在同一主题内收束，才选“完整”。缺少关键前提选“依赖前文”，只抛观点选“缺少解释”，提出问题没有回应选“问题未回答”，中途换题、话没说完选“转题或截断”。
@@ -951,7 +1000,7 @@ extension CourseTopics {
         """
     }
 
-    private func reviewFields(count:Int) -> [String:Any] {
+    func reviewFields(count:Int) -> [String:Any] {
         var fields: [String:Any] = [:]
         fields["completeness"] = ["type":"string","enum":CourseAudienceReview.outcomes] as [String:Any]
         fields["theme"] = ["type":"string"]
