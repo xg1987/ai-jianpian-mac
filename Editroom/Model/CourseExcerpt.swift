@@ -44,7 +44,7 @@ struct CourseExcerpt: Codable, Equatable {
         guard selectionAngle != nil || reviewIssue != nil else { return true }
         let voice = draft.clips.filter { $0.assetID == assetID && $0.kind == .audio && $0.playsSource }
         let span = (voice.map(\.end).max() ?? 0) - (voice.map(\.start).min() ?? 0)
-        return span >= LessonLength.minimum && (reviewIssue == nil || reviewPassed == true)
+        return (work?.jointReview == true ? span.isFinite && span > 0 : span >= LessonLength.minimum) && (reviewIssue == nil || reviewPassed == true)
     }
 
     var timeLabel: String {

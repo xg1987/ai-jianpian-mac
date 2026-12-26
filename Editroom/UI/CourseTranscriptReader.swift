@@ -619,18 +619,23 @@ private struct CourseSourceReader: View {
                             .buttonStyle(CourseSelectionButtonStyle(primary:true)).disabled(selected == nil).trialTarget(automatic ? "一键智能剪辑" : "交给智能剪辑")
                         }
                         if magicEnabled, automatic, selected == nil, !offline, !list.pending.isEmpty {
-                            Button("自动选剪（最多 3 条选题）") {
+                            let batch = list.pending.count > 1 && list.pending.allSatisfy { $0.work?.jointReview == true }
+                            Button(batch ? "批量剪辑 \(list.pending.count) 条" : "自动选剪一条") {
                                 let picks = ordered(list.pending,doc:document,scores:preferenceScores(list.pending,doc:document,saved:history))
                                 let options = picks.filter { $0.isReady(in:document.reviewSentences) }
                                     .compactMap { document.excerpt(for:$0,asset:asset.id) }
                                 guard let first = options.first else { return }
                                 model.prepareCourseEdit(first)
                                 if model.courseExcerpt == first {
-                                    ClassroomCut.startExcerpt(first,request:"按选段剪成短片",model:model,
-                                        approvedPick:true,alternatives:Array(options.dropFirst()),exportAccepted:exportAccepted)
+                                    if batch {
+                                        ClassroomCut.startBatch(options,model:model,export:exportAccepted)
+                                    } else {
+                                        ClassroomCut.startExcerpt(first,request:"按选段剪成短片",model:model,
+                                            approvedPick:true,alternatives:Array(options.dropFirst()),exportAccepted:exportAccepted)
+                                    }
                                 }
                             }.buttonStyle(CourseSelectionButtonStyle(primary:true))
-                            .help("按当前排序依次尝试，首条合格即停止。手动选题只剪指定主题。")
+                            .help(batch ? "按排序逐条剪辑，分别保存到「已剪辑」。勾选导出后，每条通过验收再独立排队。点选卡片可只剪一条。" : "按当前排序选剪一条。点选卡片只剪指定主题。")
                         }
                     }.disabled(offline)
                 }
@@ -880,6 +885,11 @@ private struct CourseSourceReader: View {
                                     if let work = pick.work {
                                         Text("整课策划 · \(work.parts.count) 段原声 · 按播放顺序")
                                             .font(.system(size:12)).foregroundStyle(Theme.accent)
+                                        if let hook = work.firstThreeSeconds {
+                                            Text("前三秒　"+(hook.isEmpty ? "没有可辨认的原话" : hook))
+                                                .font(.system(size:13,weight:.medium))
+                                            Text(work.audience.opening).font(.system(size:12)).foregroundStyle(Theme.textDim)
+                                        }
                                         ForEach(work.parts.indices,id:\.self) { n in
                                             let part = work.parts[n]
                                             Text("\(n+1)　" + CourseReadingDocument.clock(part.start) + " – " + CourseReadingDocument.clock(part.end) + "　" + String(part.text.prefix(24)))

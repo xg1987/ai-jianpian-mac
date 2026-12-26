@@ -80,6 +80,11 @@ enum WorkTests {
                     .init(value:"按天气判断如何采茶",paragraphs:[0],anchors:[0,5,7])]))
             }
             if fields["parts"] != nil {
+                try check(instruction.contains("前三秒") && instruction.contains("跨段精剪") &&
+                    !instruction.contains("优先简洁、完整的单段") &&
+                    (fields["parts"] as? [String:Any])?["maxItems"] == nil &&
+                    (fields["proposals"] as? [String:Any])?["maxItems"] == nil &&
+                    prompt.contains("三秒内已说完"), "single-take preference, clip cap or missing hook")
                 try check(prompt.contains("全课初选") && prompt.contains("[0, 5, 7]"),"evidence lost")
                 try check(!prompt.contains("可起剪") && !prompt.contains("起剪前移") &&
                           !instruction.contains("仅选标记") && sentences.allSatisfy(prompt.contains),"filtered before GPT")
@@ -99,6 +104,8 @@ enum WorkTests {
             try check(fields["audience"] != nil && fields["faithful"] != nil && fields["joins"] != nil &&
                       prompt.contains("完整剪后时间线") && prompt.contains("标题编号") &&
                       !prompt.contains("策划方向") && !prompt.contains("价值获得型"),"unexpected review")
+            try check(instruction.contains("实际前三秒") && prompt.contains("前十秒") &&
+                      prompt.contains("按剪后词时间截至3.00秒"),"review without actual timed hook")
             let ids = prompt.components(separatedBy:"完整剪后时间线").last!.components(separatedBy:"\n").filter { $0.hasPrefix("[") }
             let end = ids.count-1
             cold += 1
@@ -135,6 +142,8 @@ enum WorkTests {
         guard let selection = doc.excerpt(for:again[0],asset:media.id) else { throw MCPToolError("lost planning metadata") }
         let project = try work.replay(base,excerpt:selection,script:script,route:route)
         let actual = ClassroomDirector.lines(project,script:script,source:media.id)
+        try check(work.firstThreeSeconds == ClassroomDirector.speech(actual,until:3) &&
+                  work.firstThreeSeconds?.contains("天气") == false, "later payoff leaked into three seconds")
         try check(again == picks && work.matchesTimeline(project,lines:actual,script:script) && calls == used &&
                   selection.topic == proposal.title && base.clips.isEmpty,"replanned or changed original")
         print("PASS bounded repair, independent review, title decision, checkpoint and replay without model calls")
@@ -484,26 +493,134 @@ enum WorkTests {
         try check(noResult.isEmpty && emptyRequests == 2 && history?.failures.count == 2 &&
                   history?.failures.last?.contains("原文没有回答") == true,"empty proposal was duplicated or fabricated")
         print("PASS explicit empty reasons retained and next topic attempted once")
+        var sweeps = 0, offered = 0
+        let findAnother = Planner(rows:rows,labels:["第一节","第二节"],media:media,script:script,
+                                  fps:30,route:route,stamp:stamp,key:key) { instruction,prompt,format,tokens in
+            let fields = format["properties"] as! [String:Any]
+            if fields["ideas"] != nil {
+                sweeps += 1
+                if sweeps == 1 { return try encode(Planner.Browse(ideas:[
+                    .init(value:"未回答的问题",paragraphs:[0],anchors:[0,1,2])])) }
+                try check(prompt.contains("未回答的问题") && sweeps == 2,"supplement missed previous idea or looped")
+                return try encode(Planner.Browse(ideas:[.init(value:"重新包装同段",paragraphs:[0],anchors:[0,1,2]),
+                    .init(value:"茶叶和天气",paragraphs:[0],anchors:[0,5,7])]))
+            }
+            if fields["parts"] != nil {
+                offered += 1
+                if offered == 1 { return try encode(Planner.Proposal(parts:[],body:0,closing:0,proposals:[],rationale:"未回答")) }
+                return try encode(plan)
+            }
+            return try await ask(instruction,prompt,format,tokens)
+        }
+        let found = try await findAnother.run(topics:CourseTopics.shared,retained:[],resume:nil,
+                    save:{history = $0},progress:{_,_ in})
+        try check(found.count == 1 && sweeps == 2 && offered == 2 && history?.completed == 2 &&
+                  history?.failures.count == 1,"a refusal starved the next eligible topic")
+        print("PASS GPT supplement after refusal, repeated evidence excluded, new candidate independently reviewed")
         let repeated = String(repeating:"甲",count:395)
         let oversized = (0..<185).map { i in
             CourseReviewSentence(paragraph:i,start:Double(i),end:Double(i+1),text:"序号\(i)"+repeated,wordEnds:[])
         }
-        var seenRows = [String](), merged = false
+        var seenRows = [String](), scanned = 0, lookup = 0, timedOut = false
+        var control:Planner.Checkpoint?
+        var extra = 0, allPlans = 0
         let long = Planner(rows:oversized,labels:oversized.map { String($0.paragraph) },media:media,script:script,
-                           fps:30,route:route,stamp:stamp,key:key) { _,prompt,_,_ in
-            seenRows += prompt.components(separatedBy:"\n").filter { $0.hasPrefix("[") && $0.contains("序号") }
-            if prompt.contains("汇总各卷") { merged = true }
-            return try encode(Planner.Browse(ideas:[.init(value:"按天气判断如何采茶",paragraphs:[0])]))
+                           fps:30,route:route,stamp:stamp,key:key) { instruction,prompt,format,_ in
+            let fields = format["properties"] as! [String:Any]
+            let raw = prompt.components(separatedBy:"\n").filter { $0.hasPrefix("[") && $0.contains("序号") }
+            if let array = fields["ideas"] as? [String:Any] {
+                try check(array["maxItems"] == nil && instruction.contains("前三秒"),"fixed course cap or hook missing")
+                if prompt.contains("另找没有尝试过") {
+                    extra += 1
+                    try check(prompt.contains("不同选题0"),"supplement lost prior attempts")
+                    return try encode(Planner.Browse(ideas:[]))
+                }
+                if scanned == 2 && !timedOut { timedOut = true; throw URLError(.timedOut) }
+                let start = seenRows.count
+                scanned += 1
+                seenRows += raw
+                var results = [Planner.Idea]()
+                for id in start..<min(start+raw.count, max(start,22)) {
+                    results.append(.init(value:"不同选题\(id)",paragraphs:[id],anchors:[id,id,id]))
+                }
+                if let first = results.first { results.append(first) }
+                return try encode(Planner.Browse(ideas:results))
+            }
+            if fields["references"] != nil {
+                lookup += 1
+                let refs = (0..<22).map { id in
+                    ["id":id,"paragraphs":raw.last?.contains("序号184") == true && id == 0 ? [184] : []] as [String:Any]
+                }
+                return try json(["references":refs])
+            }
+            try check(fields["parts"] != nil,"unexpected request")
+            if allPlans == 0 { try check(prompt.contains("[184]"),"remote evidence unavailable") }
+            allPlans += 1
+            return try encode(Planner.Proposal(parts:[],body:0,closing:0,proposals:[],rationale:"没有依据"))
         }
         let full = CourseWorkPlan.Part(first:0,last:184,start:0,end:185,text:"")
         let windows = long.witnessWindows(full)
         try check(windows == [0...89,90...179,180...184],"secondary recognition dropped or duplicated a sentence")
         print("PASS long playback windows cover all words without artificial video cuts")
 
-        _ = try await long.discover(excluding:[])
-        try check(merged && seenRows.count == oversized.count &&
-                  zip(seenRows,oversized).allSatisfy { $0.hasSuffix($1.text) },"truncated long course")
-        print("PASS over-budget lecture includes every numbered sentence in source order")
+        do {
+            _ = try await long.run(topics:CourseTopics.shared,retained:[],resume:nil,save:{control = $0},progress:{_,_ in})
+            throw MCPToolError("lost chapter timeout")
+        } catch let error as URLError where error.code == .timedOut {}
+        try check(control?.scan?.nextSection == 2 && (control?.ideas.count ?? 0) > 18,"checkpoint after 18 ideas")
+        let resumeLong = try JSONDecoder().decode(Planner.Checkpoint.self,from:encode(control!))
+        let nothing = try await long.run(topics:CourseTopics.shared,retained:[],resume:resumeLong,
+                                         save:{control = $0},progress:{_,_ in})
+        try check(seenRows.count == oversized.count && zip(seenRows,oversized).allSatisfy { $0.hasSuffix($1.text) } &&
+                  lookup == 2 && extra == 2 && control?.supplemented == true && control?.completed == 22 &&
+                  allPlans == 22 && nothing.isEmpty, "truncated, duplicated or fabricated plan")
+        print("PASS full coverage, 22 distinct ideas, resume, shared cross-chapter lookup and one supplement")
+        let five = Planner.Proposal(parts:[0,2,4,6,8].map { .init(first:$0,last:$0) },body:4,closing:8,proposals:[proposal])
+        try check(try long.resolve(five).count == 5,"short standalone or five edits blocked")
+        let short = [CourseExcerpt(assetID:media.id,time:rows[0].start...rows[0].end,text:rows[0].text)]
+        try check(CourseAssembly.assemble(base:base,anchor:short[0],parts:short,script:script,gpt:true) != nil &&
+                  CourseAssembly.assemble(base:base,anchor:short[0],parts:short,script:script) == nil,
+                  "short complete GPT trial or legacy restriction")
+        print("PASS more than four source spans, short GPT trial, other routes unchanged")
+        try await exerciseBatch(project,selection)
         print("PASS disjoint assembly in planned order, overlap veto, omitted condition veto (simulated reviews)")
+    }
+
+    static func exerciseBatch(_ p:Project,_ selection:CourseExcerpt) async throws {
+        let directory = FileManager.default.temporaryDirectory
+        var items = [CourseExcerpt]()
+        for i in 1...6 {
+            items.append(CourseExcerpt(assetID:selection.assetID,time:Double(i)...Double(i+1),
+                                       text:selection.text,topic:selection.topic,work:selection.work))
+        }
+        var admitted = [Int](), saved = [Int](), queued = [Int]()
+        let report = try await CourseBatch.process(items+[items[0]],export:true,validate:{},finish:{ item,i in
+            admitted.append(i)
+            if i == 1 { throw MCPToolError("未通过") }
+            var result = p
+            result.courseSelection = item
+            result.courseSelection?.sections = [selection.time]
+            result.courseSelection?.markReview(.transcript)
+            return result
+        },save:{ project in
+            saved.append(Int(project.courseSelection!.time.lowerBound))
+            return directory
+        },enqueue:{ _,item in
+            if item.time.lowerBound == 4 { throw MCPToolError("队列失败") }
+            queued.append(Int(item.time.lowerBound))
+            return directory
+        })
+        try check(admitted == Array(0..<6) && saved == [1,3,4,5,6] && queued == [1,3,5,6] &&
+            report.failures.count == 3,"early batch stop, duplicate or lost failure")
+        var active = true, count = 0
+        do {
+            _ = try await CourseBatch.process(items,export:false,validate:{
+                if !active { throw URLError(.cancelled) }
+            },finish:{ _,_ in active = false; return p },save:{ _ in count += 1; return directory },
+              enqueue:{ _,_ in count += 1; return directory })
+            throw MCPToolError("drift did not stop batch")
+        } catch let error as URLError where error.code == .cancelled {}
+        try check(count == 0,"changed session wrote a file")
+        print("PASS batch beyond three, individual errors, duplicate suppression, state changes")
     }
 }

@@ -99,9 +99,9 @@ enum CourseAssembly {
     }
 
     @MainActor static func assemble(base:Project, anchor:CourseExcerpt, parts:[CourseExcerpt], script:Transcript,
-                                    leads:[Int]? = nil) -> Project? {
+                                    leads:[Int]? = nil, gpt:Bool = false) -> Project? {
         if let leads, leads.count != parts.count { return nil }
-        guard base.clips.isEmpty, (1...4).contains(parts.count), base.fps.isFinite, base.fps > 0,
+        guard base.clips.isEmpty, !parts.isEmpty, gpt || parts.count <= 4, base.fps.isFinite, base.fps > 0,
               let asset = base.asset(anchor.assetID), asset.kind == .video, asset.hasAudio,
               let video = base.videoTracks.first, let audio = base.audioTracks.first,
               !video.locked, !audio.locked, !video.hidden, base.isAudible(audio) else { return nil }
@@ -130,7 +130,7 @@ enum CourseAssembly {
             windows.append(start...end)
             cursor += end-start
         }
-        guard cursor >= LessonLength.minimum, cursor <= LessonLength.maximum else { return nil }
+        guard LessonLength.accepts(cursor,gpt:gpt) else { return nil }
         var scope = anchor
         scope.originalWindow = anchor.originalWindow ?? anchor.time
         scope.sections = leads?.contains(where:{ $0 > 0 }) == true ? windows : (parts.count > 1 ? parts.map(\.time) : nil)

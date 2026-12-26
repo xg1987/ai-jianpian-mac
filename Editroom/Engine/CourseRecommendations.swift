@@ -125,6 +125,7 @@ struct CourseWorkPlan: Codable, Equatable {
     let joins: [String]
     // Present only for the independent joint decision on the actual cut.
     var jointReview: Bool? = nil
+    var firstThreeSeconds: String? = nil
     var duration: Double { parts.reduce(0) { $0 + $1.end - $1.start } }
 
     // A sentence can contain two kept phrases separated by a real omission.
@@ -144,11 +145,11 @@ struct CourseWorkPlan: Codable, Equatable {
     }
 
     func matches(_ rows:[CourseReviewSentence]) -> Bool {
-        guard (1...4).contains(parts.count),
+        guard !parts.isEmpty, jointReview == true || parts.count <= 4,
               fps.isFinite, (10...240).contains(fps), joins.count == parts.count-1,
               joins.allSatisfy({ !$0.isEmpty }), !headline.isEmpty,
               !audience.needsAttention, audience.valid(for:captions),
-              (LessonLength.minimum...LessonLength.maximum).contains(duration) else { return false }
+              LessonLength.accepts(duration,gpt:jointReview == true) else { return false }
         for p in parts {
             guard rows.indices.contains(p.first), rows.indices.contains(p.last), p.first <= p.last,
                   (0...Int(floor(0.24*fps))).contains(p.leadFrames ?? 0), p.mediaStart(fps) >= 0,
@@ -344,6 +345,12 @@ enum LessonLength {
     static let preferred = 30.0
     static let maximum = 300.0
 
+    // A GPT work is checked against its actual timecodes, speech and full
+    // editorial verdict. Other paths keep their legacy duration policy.
+    static func accepts(_ seconds:Double, gpt:Bool, tolerance:Double = 0) -> Bool {
+        seconds.isFinite && seconds > 0 && (gpt || (minimum...maximum+tolerance).contains(seconds))
+    }
+
     static func minimumKept(from span: Double) -> Double {
         max(minimum, min(45, span * 0.55))
     }
@@ -376,6 +383,7 @@ struct CourseSelectionScore {
     /// Use the original recognition boundaries. Only interpolate for legacy transcripts without word times.
     static func opening(_ pick: CourseRecommendation, in sentences: [CourseReviewSentence]) -> String {
         guard let range = pick.time(in: sentences) else { return "" }
+        if let actual = pick.work?.firstThreeSeconds { return actual }
         let stop = min(range.upperBound,range.lowerBound + 3)
         if let part = pick.work?.parts.first {
             if stop == part.end { return part.text }

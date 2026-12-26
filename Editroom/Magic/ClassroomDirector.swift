@@ -188,7 +188,7 @@ enum ClassroomDirector {
 
     /// Independently measure what can be heard by the deadline. A merged caption
     /// might be displayed from t=0 even though its final words are still seconds away.
-    static func speech(_ blocks: [CaptionBlock], until deadline: Double, from start:Double = -.infinity) -> String {
+    nonisolated static func speech(_ blocks: [CaptionBlock], until deadline: Double, from start:Double = -.infinity) -> String {
         var text = ""
         for word in blocks.flatMap(\.words) where word.start < deadline && word.start >= start-0.00001 {
             if word.end <= deadline {

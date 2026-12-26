@@ -196,22 +196,22 @@ final class CourseTopics: ObservableObject {
     }
     @Published private(set) var cutFiles: [String: [String: CutFiles]] = [:]
 
-    func recordCut(_ project: Project, file: URL? = nil, export: URL? = nil, reopened: Bool = false) {
+    func recordCut(_ project: Project, file: URL? = nil, export: URL? = nil, reopened: Bool = false, newBatchCut:Bool = false) {
         guard let excerpt = project.courseSelection, excerpt.isEditoriallyComplete(in: project),
               let source = project.asset(excerpt.assetID) else { return }
         let url = URL(fileURLWithPath: source.path)
         Task {
             let key = await resolve(url)
-            saveCut(project,excerpt:excerpt,key:key,file:file,export:export,reopened:reopened)
+            saveCut(project,excerpt:excerpt,key:key,file:file,export:export,reopened:reopened,newBatchCut:newBatchCut)
         }
     }
 
-    private func saveCut(_ project:Project, excerpt:CourseExcerpt, key:String, file:URL?, export:URL?, reopened:Bool) {
+    private func saveCut(_ project:Project, excerpt:CourseExcerpt, key:String, file:URL?, export:URL?, reopened:Bool, newBatchCut:Bool) {
         mergeCompleted([],key:key)
         let sourceRange = excerpt.originalWindow ?? excerpt.time
         let pending = Self.matchingRange(sourceRange,in:restored[key] ?? [])
         if let pending {
-            guard !reopened, file == nil || export != nil else { return }
+            guard !reopened, file == nil || export != nil || newBatchCut else { return }
             restored[key]?.remove(pending)
         }
         let range = pending ?? Self.matchingRange(sourceRange,in:completed[key] ?? []) ?? Self.rangeKey(sourceRange)
@@ -395,7 +395,7 @@ final class CourseTopics: ObservableObject {
         }
         let stamp = Self.sourceStamp(source)
         let scriptKey = workRoute == nil ? nil : reading.flatMap { try? CourseWorkPlan.key($0.transcript) }
-        let context = [textKey,timingKey,identity,"automatic"]
+        let context = [textKey,timingKey,identity,workRoute?.isGPT == true ? "gpt-chapters-v1" : "automatic"]
         let key = Self.digest((context + [String(CourseRecommendation.revision),stamp,String(fps),scriptKey ?? ""]).joined(separator:"/"))
         let priorContext = contexts[source]
         let unchanged = priorContext == key
@@ -549,7 +549,7 @@ final class CourseTopics: ObservableObject {
                         let resume = (try? Data(contentsOf:checkpoint)).flatMap {
                             try? JSONDecoder().decode(CourseWorkPlanner.Checkpoint.self,from:$0)
                         }.flatMap { state -> CourseWorkPlanner.Checkpoint? in
-                            guard (0...state.ideas.count).contains(state.completed), state.ideas.count <= 18,
+                            guard (0...state.ideas.count).contains(state.completed), workRoute.isGPT || state.ideas.count <= 18,
                                   state.ideas.allSatisfy({ $0.paragraphs.allSatisfy(labels.indices.contains) }),
                                   valid(state.ready), (retained ?? []).allSatisfy(state.ready.contains) else { return nil }
                             return state

@@ -305,14 +305,84 @@ enum ClassroomCut {
         }
     }
 
+    static func startBatch(_ picks:[CourseExcerpt], model:EditorModel, export:Bool) {
+        let state = MagicState.shared
+        guard let first = picks.first, excerptTask == nil, !state.busy, state.stage == nil,
+              !MagicAgent.shared.running, model.project.readingSource?.id == first.assetID,
+              model.courseExcerpt == first else {
+            model.magicNote = .init(agent:nil,text:"原课状态已改变或正在剪辑，请稍后重试。",changed:false)
+            return
+        }
+        let base = model.project, file = model.fileURL, run = MagicShow.runID
+        state.busy = true
+        state.stage = "整课批量剪辑"
+        state.status = "正在准备原声"
+        excerptTask = Task { @MainActor in
+            defer {
+                if run == MagicShow.runID {
+                    state.busy = false
+                    state.status = nil
+                    state.stage = nil
+                    excerptTask = nil
+                    if model.courseExcerpt == first { model.courseExcerpt = nil }
+                }
+            }
+            do {
+                let route = try CourseTopics.shared.editingRoute()
+                for _ in 0..<100 where model.media.soundURL(first.assetID) == nil {
+                    try await Task.sleep(for:.milliseconds(100))
+                }
+                guard route.isGPT, let url = model.media.soundURL(first.assetID),
+                      let source = base.readingSource?.url, let script = model.media.transcript(first.assetID)
+                else { throw MCPToolError("请核对原课、讲稿和 GPT 连接。") }
+                let stamp = CourseTopics.sourceStamp(url)
+                let root = try FileManager.default.url(for:.applicationSupportDirectory,in:.userDomainMask,
+                    appropriateFor:nil,create:true).appendingPathComponent("AIJianpianMac/讲稿工程",isDirectory:true)
+                let report = try await CourseBatch.process(picks,export:export,validate:{
+                    guard run == MagicShow.runID, Workspace.shared.active === model, model.project == base,
+                          model.fileURL == file, model.courseExcerpt == first,
+                          model.media.transcript(first.assetID) == script, model.media.soundURL(first.assetID) == url,
+                          CourseTopics.sourceStamp(url) == stamp, try CourseTopics.shared.editingRoute() == route
+                    else { throw MCPToolError("原课、讲稿、工程或模型已改变，批量剪辑已停止。") }
+                },finish:{ pick,index in
+                    var draft = base
+                    pick.install(model.clips(for:pick),in:&draft)
+                    guard pick.containsSpeech(in:draft) else { throw MCPToolError("原声音画未就绪。") }
+                    let prefix = "批量剪辑 \(index+1)/\(picks.count) · "
+                    state.status = prefix + (pick.topic ?? pick.timeLabel)
+                    let result = try await finish(draft,base:base,request:"按选段剪成短片",model:model,
+                        excerpt:pick,headlineRoute:route,approvedPick:true) { state.status = prefix+$0 }
+                    return result.project
+                },save:{ project in
+                    let url = try CourseBatch.save(project,source:source,original:file,root:root,held:EditorModel.heldMediaFolder)
+                    CourseTopics.shared.recordCut(project,file:url,newBatchCut:true)
+                    return url
+                },enqueue:{ project,pick in
+                    try enqueueSnapshot(project,excerpt:pick,route:route,model:model)
+                })
+                try Task.checkCancellation()
+                model.magicNote = .init(agent:nil,text:report.summary,changed:false,executionLabel:"批量剪辑 · "+route.name)
+            } catch {
+                guard run == MagicShow.runID, !Task.isCancelled else { return }
+                model.magicNote = .init(agent:nil,text:"批量剪辑已停止，已保存的工程仍可打开。"+error.localizedDescription,changed:false)
+            }
+        }
+    }
+
     // Only export the exact snapshot approved by the review. Do not export
     // pending drafts, manual titles or substitutions made during application.
     @discardableResult
     static func enqueueAccepted(_ approved:Project, excerpt:CourseExcerpt, route:HeadlineRoute, model:EditorModel,
                                 destination:URL? = nil, height:Int? = nil) throws -> URL {
         try Task.checkCancellation()
-        let p = model.project
-        guard approved == p, let scope = p.courseSelection, scope.assetID == excerpt.assetID,
+        guard approved == model.project else { throw MCPToolError("工程已改变，未加入导出队列。") }
+        return try enqueueSnapshot(approved,excerpt:excerpt,route:route,model:model,destination:destination,height:height)
+    }
+
+    private static func enqueueSnapshot(_ p:Project, excerpt:CourseExcerpt, route:HeadlineRoute, model:EditorModel,
+                                        destination:URL? = nil, height:Int? = nil) throws -> URL {
+        try Task.checkCancellation()
+        guard let scope = p.courseSelection, scope.assetID == excerpt.assetID,
               scope.time == excerpt.time, scope.reviewPassed == true, scope.reviewIssue == nil,
               scope.reviewMode == .transcript || scope.reviewMode == .audiovisual,
               scope.isEditoriallyComplete(in:p), let script = model.media.transcript(scope.assetID),
@@ -731,7 +801,7 @@ enum ClassroomCut {
 
     static func checkFinished(_ project:Project, excerpt:CourseExcerpt, lines:[CaptionBlock], script:Transcript) throws {
         guard let scope = project.courseSelection, scope.containsSpeech(in:project),
-              project.duration >= LessonLength.minimum, project.duration <= LessonLength.maximum+1/project.fps,
+              LessonLength.accepts(project.duration,gpt:excerpt.work?.jointReview == true,tolerance:1/project.fps),
               project.captions?.hidden == false, !lines.isEmpty,
               lines.allSatisfy({ !$0.text.allSatisfy(\.isPunctuation) && $0.end > $0.start }),
               !zip(lines,lines.dropFirst()).contains(where:{ $0.end > $1.start+1/project.fps })
@@ -800,10 +870,11 @@ enum ClassroomCut {
             throw MCPToolError("无法生成成片抽检画面。")
         }
         let step = 1/project.fps
-        var times = Set([0.0, 3.0, project.duration/2, project.duration-step])
+        let lastFrame = max(0,project.duration-step)
+        var times = Set([0.0, min(3,lastFrame), min(project.duration/2,lastFrame), lastFrame])
         for c in project.clips where c.kind == .video {
-            times.insert(c.start+step)
-            times.insert(c.end-step)
+            times.insert(min(c.start+step,lastFrame))
+            times.insert(max(0,c.end-step))
         }
         for t in times.sorted() {
             try Task.checkCancellation()
