@@ -141,14 +141,21 @@ enum SoundCredential {
         [kSecClass as String:kSecClassGenericPassword, kSecAttrService as String:"cn.yishangyuan.editroom.sounds",
          kSecAttrAccount as String:"active"]
     }
-    static func read() throws -> Entry {
+    // The login keychain may display a system dialog even for a nominally silent
+    // lookup of a legacy item. Only an explicit action in the audio panel may read it.
+    static func readForUserRequest() throws -> Entry {
         var search = query
         search[kSecReturnData as String] = true
         var value:CFTypeRef?
-        guard SecItemCopyMatching(search as CFDictionary,&value) == errSecSuccess, let data = value as? Data else {
-            throw SoundFailure("请重新连接云端声音库")
+        let status = SecItemCopyMatching(search as CFDictionary,&value)
+        if status == errSecUserCanceled || status == errSecAuthFailed || status == errSecInteractionNotAllowed {
+            throw SoundFailure("未获钥匙串授权，仍可使用本地声音。")
         }
-        return try JSONDecoder().decode(Entry.self,from:data)
+        guard status == errSecSuccess, let data = value as? Data,
+              let entry = try? JSONDecoder().decode(Entry.self,from:data) else {
+            throw SoundFailure("无法读取已保存的连接，请在云端管理中重新连接。")
+        }
+        return entry
     }
     static func save(_ entry:Entry?) throws {
         var status:OSStatus

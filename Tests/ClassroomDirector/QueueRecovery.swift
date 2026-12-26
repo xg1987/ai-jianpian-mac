@@ -138,6 +138,7 @@ enum QueueRecoveryTests {
             coherence:18,completeness:"完整")
         let body = lines.firstIndex { $0.contains("采摘") } ?? 0
         let rating:[String:Any] = ["id":0,"natural":true,"faithful":true,"reward":true,"coherent":true,"answered":true,
+            "titleHook":true,"clearSetup":true,"completeArc":true,
             "opening":["first":0,"last":lines.firstIndex { $0.contains("采？") } ?? 0],
             "development":["first":body,"last":lines.firstIndex { $0.contains("天气") } ?? body],
             "payoff":["first":lines.firstIndex { $0.contains("雨天") } ?? last,"last":last],

@@ -71,6 +71,7 @@ enum WorkTests {
             print("PASS GPT reads untitled transcript directly, allows shared roles, out-of-range remains invalid")
         }
         var calls = 0, cold = 0, skipped = false, rejectTitle = false, sawDisagreement = false
+        var failedCheck = ""
         func encode<T:Encodable>(_ value:T) throws -> Data { try JSONEncoder().encode(value) }
         func json(_ item:[String:Any]) throws -> Data { try JSONSerialization.data(withJSONObject:item) }
         let ask:Planner.Ask = { instruction,prompt,format,_ in
@@ -83,6 +84,8 @@ enum WorkTests {
                     .init(value:"按天气判断如何采茶",paragraphs:[0],anchors:[0,5,7])]))
             }
             if fields["parts"] != nil {
+                try check(instruction.contains(HeadlinePlan.hookBrief) && instruction.contains(HeadlinePlan.storyBrief),
+                          "missing story and title instructions")
                 try check(instruction.contains("前三秒") && instruction.contains("跨段精剪") &&
                     !instruction.contains("优先简洁、完整的单段") &&
                     (fields["parts"] as? [String:Any])?["maxItems"] == nil &&
@@ -92,10 +95,10 @@ enum WorkTests {
                 try check(!prompt.contains("可起剪") && !prompt.contains("起剪前移") &&
                           !instruction.contains("仅选标记") && sentences.allSatisfy(prompt.contains),"filtered before GPT")
                 if cold == 0 {
-                    return try encode(Planner.Proposal(parts:plan.parts,body:5,closing:7,proposals:[
+                    return try encode(Planner.Proposal(parts:[.init(first:1,last:7)],body:5,closing:7,proposals:[
                         .init(top:"春茶应该怎么采",bottom:"什么日子采最好",angle:"价值获得型")]))
                 }
-                try check(prompt.contains("缺少前提"),"failure never reached joint revision")
+                try check(prompt.contains("缺少前提") && prompt.contains("必须改选原声"),"missing setup never reached recut")
                 return try encode(plan)
             }
             if fields["audience"] == nil && fields["joins"] != nil {
@@ -109,6 +112,9 @@ enum WorkTests {
                       !prompt.contains("策划方向") && !prompt.contains("价值获得型"),"unexpected review")
             try check(instruction.contains("实际前三秒") && prompt.contains("前十秒") &&
                       prompt.contains("按剪后词时间截至3.00秒"),"review without actual timed hook")
+            try check(instruction.contains(HeadlinePlan.hookReview) && instruction.contains(HeadlinePlan.storyReview) &&
+                      ["titleHook","clearSetup","completeArc"].allSatisfy { fields[$0] != nil },
+                      "missing hook or story review")
             let ids = prompt.components(separatedBy:"完整剪后时间线").last!.components(separatedBy:"\n").filter { $0.hasPrefix("[") }
             let end = ids.count-1
             cold += 1
@@ -119,11 +125,14 @@ enum WorkTests {
             let firstEnd = ids.firstIndex(where: { $0.contains("采？") }) ?? 0
             let secondEnd = ids.firstIndex(where: { $0.contains("天气") }) ?? second
             let answer = ids.firstIndex(where: { $0.contains("雨天") }) ?? end
-            let rating:[String:Any] = ["id":0,"natural":true,"faithful":true,"reward":true,"coherent":true,"answered":!rejectTitle,
+            var rating:[String:Any] = ["id":0,"natural":true,"faithful":true,"reward":true,"coherent":true,"answered":!rejectTitle,
+                "titleHook":true,"clearSetup":cold != 1,"completeArc":true,
                 "opening":["first":0,"last":firstEnd],"development":["first":second,"last":secondEnd],"payoff":["first":answer,"last":end],
                 "scores":[13,12,8,6,15,9],"purpose":"知识讲解","openingTerm":"春茶","joins":[],
                 "audience":try JSONSerialization.jsonObject(with:encode(audience)),"mood":"沉静","effect":"留白","line":0,
                 "reason":cold == 1 ? "缺少前提" : rejectTitle ? String(repeating:"前文",count:61)+"保留末尾建议" : "按天气说明采法"]
+            if failedCheck == "missing" { rating.removeValue(forKey:"titleHook") }
+            else if !failedCheck.isEmpty { rating[failedCheck] = false; rating["scores"] = HeadlinePlan.limits }
             return try json(rating)
         }
         let planner = Planner(rows:rows,labels:doc.paragraphs,media:media,script:script,fps:30,route:route,stamp:stamp,key:key,ask:ask)
@@ -169,6 +178,27 @@ enum WorkTests {
             try check(e.reason.contains("保留末尾建议"),"review feedback truncated at 100")
         }
         rejectTitle = false
+        for key in ["titleHook","clearSetup","completeArc","missing"] {
+            failedCheck = key
+            do {
+                _ = try await planner.evaluate(plan,idea:.init(value:"采茶",paragraphs:[0]),topics:CourseTopics.shared,status:{ _ in })
+                throw MCPToolError("missing proof or rejected story passed")
+            } catch let issue as HeadlinePlan.Rejected {
+                try check(key == "titleHook" && issue.reason.contains("钩子"),"wrong title diagnosis")
+            } catch let issue as Planner.IncompleteStory {
+                try check((key == "clearSetup" && issue.reason.contains("起因")) ||
+                          (key == "completeArc" && issue.reason.contains("经过")),"wrong story diagnosis")
+            } catch is DecodingError {
+                try check(key == "missing","unexpected malformed verdict")
+            }
+        }
+        failedCheck = ""
+        let gap = Planner.Attempt(index:0,round:1,proposal:plan,events:[],failure:"开头不清楚",needsStoryRepair:true)
+        let decodedGap = try JSONDecoder().decode(Planner.Attempt.self,from:encode(gap))
+        let relabeled = Planner.Proposal(parts:plan.parts,body:5,closing:7,proposals:[
+            .init(top:"春茶何时不能采",bottom:"下雨就要多等一步",angle:"悬念好奇型")])
+        try check((try? planner.newProposal(relabeled,after:decodedGap)) == nil,"relabeling hid a missing premise")
+        print("PASS missing premise repaired by changing source, high scores cannot mask a flat title or missing story, malformed verdict blocked")
         let otherTitle = HeadlinePlan.Proposal(top:"采茶哪些情况要等",bottom:"看天气还要看叶面",angle:"价值获得型")
         let rejectedSet = Planner.Proposal(parts:plan.parts,body:5,closing:7,proposals:[otherTitle,proposal])
         let priorTitles = Planner.Attempt(index:0,round:1,proposal:rejectedSet,events:[],failure:"未通过")
@@ -408,6 +438,18 @@ enum WorkTests {
                                         save:{ history = $0 },progress:{ _,_ in })
         try check(same.isEmpty && changedPlans == 2 && history?.failures.last?.contains("重复") == true,"old joins reused")
         print("PASS three join failures persisted, incomplete and negative resolutions block, third pass bounded, unchanged plan denied")
+        resolutionMode = "complete"
+        var afterGap = Planner.Checkpoint(ideas:state.ideas,completed:0,ready:[],failures:[],
+                                          attempts:[gap],supplemented:true)
+        // Resume a second-round recut after a missing premise. Its newly introduced
+        // joins must get one repair and an independent check of all three omissions.
+        let secondPass = Planner.Attempt(index:0,round:2,proposal:old,events:[],failure:nil)
+        afterGap.jobs = [.init(state:.waiting,pending:secondPass)]
+        let final = try await repair.run(topics:CourseTopics.shared,retained:[],resume:afterGap,
+                                         save:{ history = $0 },progress:{ _,_ in })
+        try check(final.count == 1 && changedPlans == 3 && history?.attempts?.map(\.round) == [1,2,3] &&
+                  history?.attempts?[1].cutIssues?.count == 3,"story repair suppressed new join review")
+        print("PASS independent review of new joins after restoring context, three rounds maximum")
         // No pause evidence (missing local waveform in this fixture) cannot
         // change the source sentence. No invented title or synthetic success.
         let partial = Planner.Proposal(parts:[.init(first:1,last:7,startAt:"茶树先发芽",endAt:"叶面干了再采")],

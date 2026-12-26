@@ -1473,7 +1473,7 @@ enum ClassroomCut {
         effects.removeAll { intent.excludes($0.displayName) }
         let musicAllowed = !originalOnly && intent.allows(true)
         let effectsAllowed = !originalOnly && intent.allows(false)
-        if cloud.configured && (musicAllowed || effectsAllowed) {
+        if cloud.connected && (musicAllowed || effectsAllowed) {
             status("正在核对云端声音库")
             await cloud.sync(force:true)
             try Task.checkCancellation()
@@ -1691,7 +1691,7 @@ enum ClassroomCut {
             warnings.append("待复核草稿，未标为已剪。" + (project.courseSelection?.reviewIssue ?? ""))
         }
         let audio = project.clips.filter { $0.kind == .audio }.compactMap { project.asset($0.assetID) }
-        if (musicAllowed || effectsAllowed) && cloud.configured && !cloud.failure.isEmpty {
+        if (musicAllowed || effectsAllowed) && cloud.connected && !cloud.failure.isEmpty {
             warnings.append("云端声音未完全同步，已保留可用素材：" + cloud.failure)
         }
         let usedNames = Set(audio.map(\.name))

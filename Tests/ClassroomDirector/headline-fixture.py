@@ -65,7 +65,7 @@ elif "独立审稿人" in prompt:
     assert "实际前三秒" in prompt
     score = 20 if mode=="single" else 15
     result = dict(mood="沉静",line=0,effect="提问",ratings=[
-        dict(id=0,line=0,reason="具体处境",hook=score,empathy=16,curiosity=11,contrast=10,
+        dict(titleHook=True,id=0,line=0,reason="具体处境",hook=score,empathy=16,curiosity=11,contrast=10,
              truth=0 if mode=="rejected" else 15,clarity=8,natural=True,faithful=True,reward=True)])
 else:
     raise ValueError("Unexpected call")

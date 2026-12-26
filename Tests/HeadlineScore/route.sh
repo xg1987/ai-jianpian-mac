@@ -14,7 +14,7 @@ case "$*" in
   *) exit 2 ;;
 esac
 case "$(cat)" in
-  *"独立审稿人"*) echo '{"ratings":[{"id":0,"line":0,"reason":"反差","hook":25,"empathy":20,"curiosity":15,"contrast":15,"truth":15,"clarity":10}]}' ;;
+  *"独立审稿人"*) echo '{"ratings":[{"id":0,"line":0,"titleHook":true,"reason":"反差","hook":25,"empathy":20,"curiosity":15,"contrast":15,"truth":15,"clarity":10}]}' ;;
   *"课堂短视频标题策划"*) echo '{"反常识型":[{"first":"你也以为餐饮属火？","second":"老师为何说属水？"}]}' ;;
   *) exit 3 ;;
 esac
@@ -91,10 +91,32 @@ cat <<'SWIFT'
         case .qwen: Self.calls.append("local")
         case .apple: fatalError()
         }
+        if ["flat","missing-hook","rehook"].contains(Self.testMode) {
+            if instruction.contains("独立审稿人") {
+                let fields = schema["properties"] as! [String:Any]
+                let ratings = fields["ratings"] as! [String:Any]
+                let item = ratings["items"] as! [String:Any]
+                precondition((item["required"] as! [String]).contains("titleHook") && instruction.contains(HeadlinePlan.hookReview))
+                var row:[String:Any] = ["id":0,"line":0,"reason":"只有主题没有具体看点","hook":25,"empathy":20,
+                                         "curiosity":15,"contrast":15,"truth":15,"clarity":10]
+                if Self.testMode != "missing-hook" {
+                    row["titleHook"] = Self.testMode == "rehook" && prompt.contains("孩子越催越不动 / 到底在等什么？")
+                }
+                return try JSONSerialization.data(withJSONObject:["ratings":[row]])
+            }
+            precondition(instruction.contains(HeadlinePlan.hookBrief))
+            if Self.testMode != "missing-hook" && Self.calls.count == 3 {
+                precondition(prompt.contains("只有主题没有具体看点"))
+                if Self.testMode == "rehook" {
+                    return Data(#"{"悬念好奇型":[{"first":"孩子越催越不动","second":"到底在等什么？"}]}"#.utf8)
+                }
+            }
+            return Data("{}".utf8)
+        }
         if Self.testMode == "clipped" {
             if instruction.contains("独立审稿人") {
                 precondition(!prompt.contains("挑错孩子为何") && prompt.contains("先问孩子想试哪道题"))
-                return Data(#"{"ratings":[{"id":0,"line":0,"reason":"方法","hook":22,"empathy":18,"curiosity":12,"contrast":10,"truth":15,"clarity":9}]}"#.utf8)
+                return Data(#"{"ratings":[{"id":0,"line":0,"titleHook":true,"reason":"方法","hook":22,"empathy":18,"curiosity":12,"contrast":10,"truth":15,"clarity":9}]}"#.utf8)
             }
             if Self.calls.count == 1 {
                 return Data(#"{"悬念好奇型":[{"first":"一动笔就被挑错孩子为何","second":"先问想试哪题再等他开口"}]}"#.utf8)
@@ -104,7 +126,7 @@ cat <<'SWIFT'
         }
         if Self.testMode == "interrupted" {
             if instruction.contains("独立审稿人") {
-                return Data(#"{"ratings":[{"id":0,"line":0,"reason":"反差","hook":15,"empathy":16,"curiosity":11,"contrast":10,"truth":15,"clarity":8}]}"#.utf8)
+                return Data(#"{"ratings":[{"id":0,"line":0,"titleHook":true,"reason":"反差","hook":15,"empathy":16,"curiosity":11,"contrast":10,"truth":15,"clarity":8}]}"#.utf8)
             }
             if Self.calls.count > 2 {
                 precondition(prompt.contains("开头点出原话中的具体问题"))
@@ -117,13 +139,13 @@ cat <<'SWIFT'
             return Data(#"{"ratings":[]}"#.utf8)
         }
         if Self.testMode == "untrue", instruction.contains("独立审稿人") {
-            return Data(#"{"ratings":[{"id":0,"line":0,"reason":"事实不符","hook":25,"empathy":20,"curiosity":15,"contrast":15,"truth":14,"clarity":10}]}"#.utf8)
+            return Data(#"{"ratings":[{"id":0,"line":0,"titleHook":true,"reason":"事实不符","hook":25,"empathy":20,"curiosity":15,"contrast":15,"truth":14,"clarity":10}]}"#.utf8)
         }
         if let score = Int(Self.testMode), instruction.contains("独立审稿人") {
-            return Data("{\"ratings\":[{\"id\":0,\"line\":0,\"reason\":\"反差\",\"hook\":\(score-75),\"empathy\":20,\"curiosity\":15,\"contrast\":15,\"truth\":15,\"clarity\":10}]}".utf8)
+            return Data("{\"ratings\":[{\"id\":0,\"line\":0,\"titleHook\":true,\"reason\":\"反差\",\"hook\":\(score-75),\"empathy\":20,\"curiosity\":15,\"contrast\":15,\"truth\":15,\"clarity\":10}]}".utf8)
         }
         if instruction.contains("独立审稿人") {
-            return Data(#"{"mood":"开阔","line":0,"effect":"反转","ratings":[{"id":0,"line":0,"reason":"反差","hook":25,"empathy":20,"curiosity":15,"contrast":15,"truth":15,"clarity":10}]}"#.utf8)
+            return Data(#"{"mood":"开阔","line":0,"effect":"反转","ratings":[{"id":0,"line":0,"titleHook":true,"reason":"反差","hook":25,"empathy":20,"curiosity":15,"contrast":15,"truth":15,"clarity":10}]}"#.utf8)
         }
         return Data("{}".utf8)
     }
@@ -170,7 +192,7 @@ cat <<'SWIFT'
         }
         let proposal = HeadlinePlan.contrast(source)[0]
         let api = agent.headlineRoute(for:.chatgpt)
-        for (mode,reason) in [("timeout","超时"),("malformed","格式"),("invalid-rating","格式"),("75","75"),("79","79"),("untrue","真实性"),("80","")] {
+        for (mode,reason) in [("timeout","超时"),("malformed","格式"),("invalid-rating","格式"),("flat","缺少钩子"),("missing-hook","格式"),("75","75"),("79","79"),("untrue","真实性"),("80","")] {
             CourseTopics.testMode = mode
             CourseTopics.calls = []
             let decision = try await HeadlinePlan.resolve(source,proposal:proposal,previous:nil,route:api) { _ in }
@@ -187,7 +209,13 @@ cat <<'SWIFT'
                 precondition(keep.title == "手工标题" && !keep.provisional)
             } else {
                 precondition(decision.provisional && decision.plan == nil && decision.notice?.contains(reason) == true, "\(mode) \(String(describing:decision.notice))")
-                precondition(source.contains(decision.title.replacingOccurrences(of:"\n",with:"")))
+                precondition(decision.title.isEmpty)
+                if mode == "flat" || mode == "missing-hook" {
+                    if mode == "flat" { precondition(CourseTopics.calls.count == 4) }
+                    CourseTopics.calls = []
+                    let kept = try await HeadlinePlan.resolve(source,proposal:proposal,previous:"手工标题",route:api,refresh:true) { _ in }
+                    precondition(kept.title == "手工标题" && !kept.provisional && kept.plan == nil)
+                }
             }
             print("PASS",mode,decision.notice ?? "original proposal accepted")
         }
@@ -204,6 +232,12 @@ cat <<'SWIFT'
         precondition(fixed.title == "先问孩子想试哪道题\n讲解留到他主动开口" && fixed.plan?.picks.first?.total == 86)
         precondition(fixed.plan?.picks.count == 1 && !fixed.provisional && CourseTopics.calls.count == 4)
         print("PASS incomplete question rejected before review and successfully rewritten")
+        CourseTopics.testMode = "rehook"
+        CourseTopics.calls = []
+        let rewritten = try await HeadlinePlan.resolve(clip,proposal:fixed.title,previous:nil,route:api,refresh:true) { _ in }
+        precondition(rewritten.title == "孩子越催越不动\n到底在等什么？" && !rewritten.provisional)
+        precondition(rewritten.plan?.picks.count == 1 && (rewritten.plan?.alternatives ?? []).isEmpty && CourseTopics.calls.count == 5)
+        print("PASS flat title veto followed by grounded rewrite and independent approval")
         CourseTopics.testMode = ""
         let stop = Task { try await HeadlinePlan.resolve(source,proposal:nil,previous:nil,route:.command(.init(kind:c.kind,executable:c.executable,model:"wait",effort:""))) { _ in } }
         try await Task.sleep(for:.milliseconds(200))
@@ -214,9 +248,9 @@ cat <<'SWIFT'
         let keep = try await HeadlinePlan.resolve(source,proposal:nil,previous:"手工标题",route:api,refresh:true) { _ in }
         precondition(keep.title == "手工标题" && !keep.provisional)
         let short = try await HeadlinePlan.resolve("先听孩子说完",proposal:nil,previous:nil,route:api) { _ in }
-        precondition(short.provisional && short.title == "先听孩子说完")
+        precondition(short.provisional && short.title.isEmpty)
         let missing = try await HeadlinePlan.resolve("",proposal:"不存在的观点",previous:nil,route:api) { _ in }
-        precondition(missing.title.isEmpty && missing.notice?.contains("手动") == true)
+        precondition(missing.title.isEmpty && missing.notice?.contains("手填") == true)
         let sentence = "为什么同样努力结果却不同？"
         let formatted = HeadlinePlan.excerptTitle(sentence,proposal:nil)!
         precondition(formatted.contains("努力") && formatted.replacingOccurrences(of:"\n",with:"") == sentence)

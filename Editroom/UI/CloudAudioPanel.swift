@@ -47,27 +47,39 @@ struct CloudAudioPanel: View {
                 if cloud.busy || working { ProgressView().controlSize(.small) }
                 Spacer(minLength:0)
                 if generation != nil { Button("停止") { generation?.cancel() } }
+                else if cloud.configured && !cloud.connected {
+                    Button(cloud.canRetryConnection ? "重试连接" : "启用云端") {
+                        Task { await cloud.restoreSavedConnection() }
+                    }.disabled(cloud.busy || working)
+                    .help("使用钥匙串中已保存的连接，本次打开期间有效")
+                }
                 else if !cloud.retryIDs.isEmpty {
                     Button("重试删除 · \(cloud.retryIDs.count)") { removal = cloud.retryIDs }.disabled(cloud.busy)
                 } else if !cloud.pending.isEmpty {
                     Button("待上传 · \(cloud.pending.count)") { managing = true }
-                } else if cloud.configured {
+                } else if cloud.connected {
                     Button { Task { await cloud.sync(force:true) } } label: { Image(systemName:"arrow.clockwise") }
                         .buttonStyle(.borderless).help("刷新声音库").disabled(cloud.busy || working)
                 }
+            }
+            if cloud.configured && !cloud.connected {
+                Text("当前使用本地声音。启用云端时，系统可能要求钥匙串授权。")
+                    .foregroundStyle(Theme.textDim).fixedSize(horizontal:false,vertical:true)
             }
             if !cloud.failure.isEmpty { Text(cloud.failure).foregroundStyle(.orange).textSelection(.enabled) }
             if !actionError.isEmpty { Text(actionError).foregroundStyle(.orange) }
             if managing {
                 if cloud.configured {
                     HStack {
-                        Text("云端 · " + cloud.account).lineLimit(1).help(cloud.account)
+                        Text(cloud.connected ? "云端 · " + cloud.account : "已保存连接").lineLimit(1).help(cloud.account)
                         Spacer()
                         Button("断开") { Task { await cloud.disconnect() } }.disabled(cloud.busy || working)
                     }
                 }
                 if cloud.connected { controls.disabled(cloud.busy || working) }
-                else { connection }
+                else if cloud.configured {
+                    DisclosureGroup("更换连接") { connection }
+                } else { connection }
             }
             LazyVStack(alignment:.leading,spacing:12) {
                 ForEach(rows) { row in
@@ -77,7 +89,8 @@ struct CloudAudioPanel: View {
             if managing && cloud.connected && rows.isEmpty { Text("暂无匹配的云端声音").foregroundStyle(Theme.textDim) }
         }
         .onDisappear { loading?.cancel() }
-        .task {
+        .task(id:cloud.connected) {
+            guard cloud.connected else { return }
             while !Task.isCancelled {
                 await cloud.sync()
                 do { try await Task.sleep(for:.seconds(60)) } catch { return }

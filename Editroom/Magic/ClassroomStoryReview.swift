@@ -10,6 +10,7 @@ enum ClassroomStoryReview {
         let natural, faithful, reward, coherent, answered:Bool
         let reason:String
         let scores:[String:Int]
+        var titleHook, clearSetup, completeArc:Bool?
     }
     struct Verdict:Decodable {
         let ratings:[Rating]
@@ -22,6 +23,14 @@ enum ClassroomStoryReview {
                       lines:[CaptionBlock], joins:[Double], gpt:Bool = false) throws -> HeadlinePlan.Pick {
         func reject(_ why:String) -> HeadlinePlan.Rejected {
             .init(reason:why + "。" + (gpt ? rating.reason : String(rating.reason.prefix(100))),titles:[proposal.title])
+        }
+        if gpt {
+            guard let setup = rating.clearSetup, let arc = rating.completeArc, let hook = rating.titleHook,
+                  !rating.reason.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty
+            else { throw CourseTopics.TopicError.badResponse }
+            guard setup else { throw reject("开场未讲清对象或起因，请补回必要前提") }
+            guard arc else { throw reject("缺少关键经过或结果，请调整选段") }
+            guard hook else { throw reject("标题缺少具体钩子，请从原话另找切入点") }
         }
         guard rating.faithful else { throw reject("原话、主体、条件或立场不符") }
         guard rating.coherent else { throw reject("开场或剪口与正文不连贯") }
@@ -96,7 +105,12 @@ enum ClassroomStoryReview {
         opening 填证明首行的开场，development 填证明第二行的原话，payoff 填最后实际回答或结论，均为剪后字幕行号 first 到 last 含两端，每处只引必要的连续1至5行且不能跨剪口。两行可分别概括同一主线不同位置，单行不得跨句拼造。payoff 必须从片尾回应区域选，不能用别处同词代替回答。
         按\(purpose.rawValue)打分。\(purpose.criteria)truth 0至15，逐行核实且全片兑现才给15，有歧义或缺证据给0。clarity 0至10，残句、拼词给0。不凑分。同时为成片选声音氛围 mood、轻提示行 line 和 effect，无合适停顿选留白。
         """
-        let policy = route.isGPT ? "\n你对每个候选作最终编辑决定。natural、faithful、reward、coherent、answered 全为 true 即批准，任一 false 为拒绝。分数仅供排序，不能用分数代替决定。" : ""
+        let policy = route.isGPT ? """
+
+        \(HeadlinePlan.storyReview)
+        \(HeadlinePlan.hookReview)
+        你对每个候选作最终编辑决定。titleHook、clearSetup、completeArc、natural、faithful、reward、coherent、answered 全为 true 即批准，任一 false 为拒绝。分数仅供排序，不能用分数代替决定。
+        """ : ""
         func object(_ properties:[String:Any]) -> [String:Any] {
             ["type":"object","properties":properties,"required":properties.keys.sorted(),"additionalProperties":false]
         }
@@ -107,9 +121,13 @@ enum ClassroomStoryReview {
         for (name,limit) in zip(purpose.fields,HeadlinePlan.limits) {
             scores[name] = ["type":"integer","minimum":0,"maximum":limit] as [String:Any]
         }
-        let item = object(["id":["type":"integer","enum":Array(choices.indices)] as [String:Any],
+        var fields:[String:Any] = ["id":["type":"integer","enum":Array(choices.indices)] as [String:Any],
                            "opening":span,"development":span,"payoff":span,"natural":flag,"reward":flag,
-                           "faithful":flag,"coherent":flag,"answered":flag,"scores":object(scores),"reason":["type":"string"]])
+                           "faithful":flag,"coherent":flag,"answered":flag,"scores":object(scores),"reason":["type":"string"]]
+        if route.isGPT {
+            for field in ["titleHook","clearSetup","completeArc"] { fields[field] = flag }
+        }
+        let item = object(fields)
         let format = object(["ratings":["type":"array","items":item,"minItems":choices.count,"maxItems":choices.count] as [String:Any],
                              "line":index,"mood":["type":"string","enum":HeadlinePlan.Sound.moods] as [String:Any],
                              "effect":["type":"string","enum":HeadlinePlan.Sound.effects] as [String:Any]])

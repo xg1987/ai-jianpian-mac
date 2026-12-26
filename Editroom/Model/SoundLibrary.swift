@@ -19,11 +19,21 @@ final class SoundLibrary: ObservableObject {
     private var deletionStyles = [String:String]()
     private var deletionFile: URL { queue.appendingPathComponent("deletions.state") }
     private var service:SoundService?
+    private let readCredential: @MainActor () async throws -> SoundCredential.Entry
+    // Keep a user-authorized client in memory across a failed first refresh.
+    // No background caller can use it until the server confirms the saved account.
+    private var pendingConnection: (client:SoundService, account:String)?
     private var usage = Set<String>()
     private var scope = ""
     private var lastSync = Date.distantPast
     var configured:Bool { service != nil || UserDefaults.standard.bool(forKey:Self.enabled) }
     var connected:Bool { service != nil }
+    var canRetryConnection:Bool { pendingConnection != nil }
+    init(readCredential: @escaping @MainActor () async throws -> SoundCredential.Entry = {
+        try await Task.detached(priority:.userInitiated) { try SoundCredential.readForUserRequest() }.value
+    }) {
+        self.readCredential = readCredential
+    }
     var directory:URL { Self.cache.appendingPathComponent(scope) }
     private var queue:URL { PersonalLibrary.folder.appendingPathComponent("待上传").appendingPathComponent(scope) }
     var recent:[CloudTrack] { items.filter { $0.used > 0 }.sorted { $0.used > $1.used } }
@@ -114,6 +124,7 @@ final class SoundLibrary: ObservableObject {
     }
     func connect(address:String, token:String, persist:Bool = true) async {
         await perform {
+            pendingConnection = nil
             let client = try SoundService(address:address,token:token)
             let list = try await client.manifest()
             if persist {
@@ -126,6 +137,7 @@ final class SoundLibrary: ObservableObject {
     }
     func disconnect() async {
         await perform {
+            pendingConnection = nil
             try SoundCredential.save(nil)
             UserDefaults.standard.removeObject(forKey:Self.enabled)
             PersonalLibrary.shared.stop()
@@ -140,18 +152,34 @@ final class SoundLibrary: ObservableObject {
             pending = []
         }
     }
-    func sync(force:Bool = false) async {
-        guard configured, force || Date().timeIntervalSince(lastSync) > 45 else { return }
+    // Called only by the explicit restore button. Do not queue duplicate password
+    // requests, particularly if the user cancels the first one.
+    func restoreSavedConnection() async {
+        guard configured, !connected, !busy else { return }
         await perform {
-            if let service { try await refresh(service) }
-            else {
-                let saved = try SoundCredential.read()
-                let client = try SoundService(address:saved.address,token:saved.token)
-                let list = try await client.manifest()
-                guard list.account == saved.account else { throw SoundFailure("声音库账号已改变，请重新连接") }
-                try open(client,list)
-                if !pending.isEmpty { try await refresh(client) }
+            if pendingConnection == nil {
+                let saved = try await readCredential()
+                try Task.checkCancellation()
+                pendingConnection = (try SoundService(address:saved.address,token:saved.token), saved.account)
             }
+            guard let candidate = pendingConnection else { return }
+            let list = try await candidate.client.manifest()
+            try Task.checkCancellation()
+            guard list.account == candidate.account else {
+                pendingConnection = nil
+                throw SoundFailure("声音库账号已改变，请重新连接")
+            }
+            try open(candidate.client,list)
+            pendingConnection = nil
+            if !pending.isEmpty { try await refresh(candidate.client) }
+        }
+    }
+    // 'force' only bypasses the refresh interval. Never open the keychain here.
+    func sync(force:Bool = false) async {
+        guard connected, force || Date().timeIntervalSince(lastSync) > 45 else { return }
+        await perform {
+            guard let service else { return }
+            try await refresh(service)
         }
     }
     func remove(_ ids:Set<String>) async {

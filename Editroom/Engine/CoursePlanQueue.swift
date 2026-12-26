@@ -270,10 +270,11 @@ final class CoursePlanQueue {
         var events = [String]()
         var proposal = jobs[i].pending?.proposal
         var issues:[Planner.CutIssue]?
+        var storyRepair:Bool?
         var failure:String?
         var accepted:CourseRecommendation?
         func attempt(_ reason:String?) -> Attempt {
-            .init(index:i,round:round,proposal:proposal,events:events,failure:reason,cutIssues:issues)
+            .init(index:i,round:round,proposal:proposal,events:events,failure:reason,cutIssues:issues,needsStoryRepair:storyRepair)
         }
         try update(label+(proposal == nil ? " · 策划" : " · 恢复已保存方案"),save:false)
         if proposal == nil {
@@ -309,6 +310,9 @@ final class CoursePlanQueue {
                     throw Planner.reject("重复开场或标题")
                 }
                 accepted = pick
+            } catch let gap as Planner.IncompleteStory {
+                storyRepair = true
+                failure = gap.reason
             } catch let issue as Planner.RejectedJoins {
                 issues = issue.issues
                 failure = issue.localizedDescription
@@ -330,7 +334,10 @@ final class CoursePlanQueue {
             ready.append(pick)
             jobs[i] = Job(state:.approved)
         } else if let failure {
-            if repairing != nil || !record.mayRetry || proposal?.parts.isEmpty == true {
+            // A new edit that restored a missing premise can introduce a new
+            // join. Give that join the same bounded repair as any other cut.
+            let repeatedStoryGap = prior?.needsStoryRepair == true && record.needsStoryRepair == true
+            if repairing != nil || repeatedStoryGap || !record.mayRetry || proposal?.parts.isEmpty == true {
                 failures.append(failure)
                 jobs[i] = Job(state:.rejected,reason:failure)
             } else {

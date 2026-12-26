@@ -3,11 +3,119 @@ import AVFoundation
 import SwiftUI
 
 extension DirectorTests {
+    private static func renderLibrary(_ target:String) async throws {
+        _ = NSApplication.shared
+        let model = EditorModel(background:true)
+        let panel = EditingLibrary(model:model,section:.audio,directoryWidth:96,resizeDirectory:{ _ in }).frame(width:390,height:550)
+            .background(Theme.panel).environment(\.colorScheme,.dark).font(EditingLibrary.directoryFont).buttonStyle(LibraryActionButtonStyle())
+        let host = NSHostingView(rootView:panel)
+        let window = NSWindow(contentRect:NSRect(x:-12000,y:-12000,width:390,height:550),
+                              styleMask:[.borderless],backing:.buffered,defer:false)
+        window.contentView = host
+        window.orderFront(nil)
+        try await Task.sleep(for:.milliseconds(400))
+        host.layoutSubtreeIfNeeded()
+        let rep = host.bitmapImageRepForCachingDisplay(in:host.bounds)!
+        host.cacheDisplay(in:host.bounds,to:rep)
+        try rep.representation(using:.png,properties:[:])!.write(to:URL(fileURLWithPath:target))
+        window.orderOut(nil)
+    }
+
+    private static func savedSounds(address:String, token:String, wrongAccountToken:String) async throws {
+        let defaults = UserDefaults.standard
+        let previous = defaults.object(forKey:SoundLibrary.enabled)
+        defaults.set(true,forKey:SoundLibrary.enabled)
+        defer { defaults.set(previous,forKey:SoundLibrary.enabled) }
+
+        if let target = ProcessInfo.processInfo.environment["QA_RENDER"] {
+            try await renderLibrary(target + ".saved.png")
+            try require(!SoundLibrary.shared.connected && SoundLibrary.shared.failure.isEmpty,
+                        "panel opened a saved connection automatically")
+        }
+        // Repeated panel refreshes and automatic edits must not trigger an unlock,
+        // even after denial or while a manually approved connection awaits retry.
+        func passive(_ library:SoundLibrary) async throws {
+            try require(library.configured && !library.connected,"saved library fixture is not locked")
+            for _ in 0..<3 {
+                await library.sync()
+                await library.sync(force:true)
+                for music in [true,false] {
+                    let choice = await library.choose(music:music,style:music ? "沉静":"提问",
+                        duration:music ? 20:1,recentKeys:[],request:"",allowGeneration:false)
+                    try require(choice == nil,"locked library supplied audio")
+                }
+            }
+            try require(!library.connected && library.account.isEmpty && library.items.isEmpty,
+                        "background refresh activated a saved library")
+        }
+
+        var denials = 0
+        let denied = SoundLibrary {
+            denials += 1
+            throw SoundFailure("QA denied")
+        }
+        try await passive(denied)
+        try require(denials == 0,"automatic credential read")
+        await denied.restoreSavedConnection()
+        try await passive(denied)
+        try require(denials == 1 && denied.failure == "QA denied" && !denied.canRetryConnection,
+                    "denied credential read was repeated or silently cleared")
+
+        var reads = 0
+        let prompt = AsyncStream<CheckedContinuation<Void,Never>>.makeStream()
+        let saved = SoundLibrary {
+            reads += 1
+            if reads == 1 {
+                await withCheckedContinuation { (gate: CheckedContinuation<Void,Never>) in
+                    _ = prompt.continuation.yield(gate)
+                }
+            }
+            return .init(address:address,token:token,account:"2")
+        }
+        // Hold the first fake prompt open until the second click reaches the
+        // main actor. Resume on the next turn, without timing-based sleeps.
+        let first = Task { @MainActor in
+            await saved.restoreSavedConnection()
+            prompt.continuation.finish()
+        }
+        var events = prompt.stream.makeAsyncIterator()
+        guard let resume = await events.next() else { throw MCPToolError("no explicit credential read") }
+        Task { @MainActor in resume.resume() }
+        await saved.restoreSavedConnection()
+        await first.value
+        try require(reads == 1 && !saved.busy && !saved.connected && saved.canRetryConnection &&
+                    !saved.failure.isEmpty,"double click repeated the prompt or retried the first 503")
+        try await passive(saved)
+        try require(reads == 1 && saved.canRetryConnection,"pending connection was retried in background")
+        await saved.restoreSavedConnection()
+        try require(saved.connected && saved.account == "2" && !saved.canRetryConnection && saved.failure.isEmpty,
+                    "manual retry did not activate the verified account")
+        for _ in 0..<3 {
+            await saved.sync()
+            await saved.sync(force:true)
+            try require(saved.connected && saved.failure.isEmpty && reads == 1,"sync reread credentials or failed")
+        }
+
+        var mismatches = 0
+        let mismatch = SoundLibrary {
+            mismatches += 1
+            return .init(address:address,token:wrongAccountToken,account:"2")
+        }
+        await mismatch.restoreSavedConnection()
+        try await passive(mismatch)
+        try require(mismatches == 1 && !mismatch.canRetryConnection && mismatch.failure.contains("账号"),
+                    "account mismatch activated or retained the unverified credentials")
+        print("PASS explicit unlock only, denial, double click, manual retry after 503, active sync and account mismatch")
+    }
+
     static func sounds() async throws {
         let env = ProcessInfo.processInfo.environment
         guard let address = env["QA_SOUND_URL"], let a = env["QA_SOUND_A"], let b = env["QA_SOUND_B"],
+              let saved = env["QA_SOUND_SAVED"], let wrong = env["QA_SOUND_WRONG"],
               address.hasPrefix("http://127.0.0.1:"), let home = env["CFFIXED_USER_HOME"],
+              URL(string:address)?.host == "127.0.0.1", env["HOME"] == home,
               PersonalLibrary.folder.path.hasPrefix(home) else { throw MCPToolError("requires isolated test environment") }
+        try await savedSounds(address:address,token:saved,wrongAccountToken:wrong)
         let one = SoundLibrary.shared, two = SoundLibrary(), other = SoundLibrary()
         for client in [one,two,other] {
             await client.connect(address:address,token:client === other ? b:a,persist:false)
@@ -84,21 +192,7 @@ extension DirectorTests {
         if let target = env["QA_RENDER"] {
             await one.upload(bell,name:"云端试听测试",music:true,style:"沉静")
             try require(one.items.first?.music == true,"music fixture missing")
-            _ = NSApplication.shared
-            let model = EditorModel(background:true)
-            let panel = EditingLibrary(model:model,section:.audio,directoryWidth:96,resizeDirectory:{ _ in }).frame(width:390,height:550)
-                .background(Theme.panel).environment(\.colorScheme,.dark).font(EditingLibrary.directoryFont).buttonStyle(LibraryActionButtonStyle())
-            let host = NSHostingView(rootView:panel)
-            let window = NSWindow(contentRect:NSRect(x:-12000,y:-12000,width:390,height:550),
-                                  styleMask:[.borderless],backing:.buffered,defer:false)
-            window.contentView = host
-            window.orderFront(nil)
-            try await Task.sleep(for:.milliseconds(400))
-            host.layoutSubtreeIfNeeded()
-            let rep = host.bitmapImageRepForCachingDisplay(in:host.bounds)!
-            host.cacheDisplay(in:host.bounds,to:rep)
-            try rep.representation(using:.png,properties:[:])!.write(to:URL(fileURLWithPath:target))
-            window.orderOut(nil)
+            try await renderLibrary(target)
             await one.remove(Set(one.items.map(\.id)))
         }
         let store = MediaStore()
