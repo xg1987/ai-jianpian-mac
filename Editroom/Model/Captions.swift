@@ -535,7 +535,8 @@ enum CaptionLayout {
         var out: [CaptionBlock] = []
         for clip in continuousSources(project.captionedClips) {
             guard let asset = project.asset(clip.assetID), let script = project.captions?.recognition?[asset.id] ?? transcript(asset), !script.isEmpty else { continue }
-            out += blocks(for: clip, asset: asset, words: script.words, refine: project.captions?.refineChinese != false, fixes: project.captionFixes?[asset.id] ?? [])
+            out += blocks(for: clip, asset: asset, words: script.words, refine: project.captions?.refineChinese != false, fixes: project.captionFixes?[asset.id] ?? [],
+                          boundary:project.courseSelection?.captionBoundary(for:clip,fps:project.fps))
         }
         for cue in project.captions?.manual ?? [] where cue.start < project.duration {
             let end = min(cue.end,project.duration)
@@ -756,7 +757,7 @@ enum CaptionLayout {
         return pieces
     }
 
-    private static func blocks(for clip: Clip, asset: MediaAsset, words: [Transcript.Word], refine: Bool, fixes: [CaptionFix]) -> [CaptionBlock] {
+    private static func blocks(for clip: Clip, asset: MediaAsset, words: [Transcript.Word], refine: Bool, fixes: [CaptionFix], boundary:Double?) -> [CaptionBlock] {
         let s0 = clip.sourceStart, s1 = s0 + clip.sourceLength
         let at = { (s: Double) in min(clip.end, max(clip.start, clip.start + clip.timelineSpan(from: s0, to: s))) }
         // The words heard in the clip (most of the word inside it), on the timeline, with any fixes. A word
@@ -765,7 +766,13 @@ enum CaptionLayout {
         var previous: Double?
         func included(_ w: Transcript.Word) -> Bool {
             let mid = (w.start + w.end) / 2
-            return mid >= s0 && mid < s1
+            guard mid >= s0 && mid < s1 else { return false }
+            // Pre-roll can cross the midpoint of a *previous* timed stop.
+            // Never remove speech, an edit or a mark belonging to this sentence.
+            if let boundary, w.start < boundary, w.end <= boundary,
+               w.originalSpelling == nil, w.text.allSatisfy({ $0.isPunctuation }),
+               !fixes.contains(where:{ abs($0.start-w.start) < 0.0005 }) { return false }
+            return true
         }
         guard let first = words.firstIndex(where:included), let last = words.lastIndex(where:included) else { return [] }
         let range = first..<(last+1)

@@ -19,9 +19,9 @@ enum ClassroomStoryReview {
 
     static func check(_ rating:Rating, proposal:HeadlinePlan.Proposal, purpose:HeadlinePlan.Purpose,
                       focus:HeadlinePlan.Focus, context:CourseContinuity.TitleContext,
-                      lines:[CaptionBlock], joins:[Double]) throws -> HeadlinePlan.Pick {
+                      lines:[CaptionBlock], joins:[Double], gpt:Bool = false) throws -> HeadlinePlan.Pick {
         func reject(_ why:String) -> HeadlinePlan.Rejected {
-            .init(reason:why + "。" + String(rating.reason.prefix(100)),titles:[proposal.title])
+            .init(reason:why + "。" + (gpt ? rating.reason : String(rating.reason.prefix(100))),titles:[proposal.title])
         }
         guard rating.faithful else { throw reject("原话、主体、条件或立场不符") }
         guard rating.coherent else { throw reject("开场或剪口与正文不连贯") }
@@ -30,6 +30,18 @@ enum ClassroomStoryReview {
         let source = HeadlinePlan.transcript(lines)
         let proof = HeadlinePlan.JointProof(title:proposal.title,source:source,opening:rating.opening,
                                            development:rating.development,payoff:rating.payoff)
+        if gpt {
+            let rows = lines.map(\.text)
+            let scores = purpose.fields.compactMap { rating.scores[$0] }
+            guard proposal.displayable, context.timelineWords == source,
+                  let quote = rating.opening.text(rows), rating.development.text(rows) != nil,
+                  rating.payoff.text(rows) != nil, scores.count == HeadlinePlan.limits.count,
+                  zip(scores,HeadlinePlan.limits).allSatisfy({ (0...$1).contains($0) }) else {
+                throw reject("审核引用或评分格式无效")
+            }
+            return .init(title:proposal.title,quote:quote,reason:rating.reason,scores:scores,
+                         angle:proposal.angle,audienceVerified:true,purpose:purpose,proof:proof,gptApproved:true)
+        }
         guard proposal.wellFormed, context.timelineWords == source,
               let evidence = proof.evidence(for:proposal.title,in:source),
               source.components(separatedBy:"\n").count == lines.count,
@@ -62,7 +74,7 @@ enum ClassroomStoryReview {
             throw HeadlinePlan.Rejected(reason:"没有完整策划和独立内容复评。")
         }
         let seen = Set(excluded.map(HeadlinePlan.ideaKey))
-        let choices = story.proposals.filter { $0.wellFormed && !seen.contains(HeadlinePlan.ideaKey($0.title)) }
+        let choices = story.proposals.filter { (route.isGPT ? $0.displayable : $0.wellFormed) && !seen.contains(HeadlinePlan.ideaKey($0.title)) }
         guard !choices.isEmpty else { throw HeadlinePlan.Rejected(reason:"没有新提案，需重新策划。",titles:excluded) }
         let joins = project.clips.filter { $0.kind == .video }.map(\.start).sorted().dropFirst()
         let timed = lines.enumerated().map { i,row in
@@ -84,6 +96,7 @@ enum ClassroomStoryReview {
         opening 填证明首行的开场，development 填证明第二行的原话，payoff 填最后实际回答或结论，均为剪后字幕行号 first 到 last 含两端，每处只引必要的连续1至5行且不能跨剪口。两行可分别概括同一主线不同位置，单行不得跨句拼造。payoff 必须从片尾回应区域选，不能用别处同词代替回答。
         按\(purpose.rawValue)打分。\(purpose.criteria)truth 0至15，逐行核实且全片兑现才给15，有歧义或缺证据给0。clarity 0至10，残句、拼词给0。不凑分。同时为成片选声音氛围 mood、轻提示行 line 和 effect，无合适停顿选留白。
         """
+        let policy = route.isGPT ? "\n你对每个候选作最终编辑决定。natural、faithful、reward、coherent、answered 全为 true 即批准，任一 false 为拒绝。分数仅供排序，不能用分数代替决定。" : ""
         func object(_ properties:[String:Any]) -> [String:Any] {
             ["type":"object","properties":properties,"required":properties.keys.sorted(),"additionalProperties":false]
         }
@@ -103,12 +116,12 @@ enum ClassroomStoryReview {
         status("按剪后完整时间线复审标题、开场、正文、剪口和结尾")
         let data:Data
         if let ask {
-            data = try await ask(instruction,prompt,format,1550)
+            data = try await ask(instruction+policy,prompt,format,1550)
         } else {
             let runtime = CourseTopicRuntime()
             defer { runtime.stop() }
             let provider = try await route.provider(runtime:runtime)
-            data = try await CourseTopics(runtime:runtime).reply(instruction:instruction,prompt:prompt,schema:format,
+            data = try await CourseTopics(runtime:runtime).reply(instruction:instruction+policy,prompt:prompt,schema:format,
                                                                with:provider,temperature:0,outputTokens:1550,headline:true)
         }
         try Task.checkCancellation()
@@ -121,7 +134,7 @@ enum ClassroomStoryReview {
             let candidate = choices[r.id]
             let label = candidate.top + " / " + candidate.bottom
             do {
-                let pick = try check(r,proposal:candidate,purpose:purpose,focus:focus,context:context,lines:lines,joins:Array(joins))
+                let pick = try check(r,proposal:candidate,purpose:purpose,focus:focus,context:context,lines:lines,joins:Array(joins),gpt:route.isGPT)
                 accepted.append(pick)
                 status("整片复审通过「\(label)」\(pick.total) 分")
             } catch let failure as HeadlinePlan.Rejected {
@@ -130,6 +143,7 @@ enum ClassroomStoryReview {
             }
         }
         let sound = HeadlinePlan.Sound(mood:verdict.mood,line:verdict.line,effect:verdict.effect)
+        if route.isGPT { accepted.sort { $0.total > $1.total } }
         let plan = HeadlinePlan(source:HeadlinePlan.transcript(lines),picks:accepted,generatedBy:route.identity,
                                 sound:sound,focus:focus).checked()
         guard let best = plan.picks.first else {

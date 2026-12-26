@@ -349,6 +349,13 @@ final class CourseTopics: ObservableObject {
         SHA256.hash(data: Data(value.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 
+    static func headingsToGenerate(_ labels:[String], route:HeadlineRoute?, hasTranscript:Bool) -> [Int] {
+        // Numbered transcript rows already carry paragraph IDs. Do not hold
+        // whole-course planning behind a separate model call per six headings.
+        if route?.isGPT == true && hasTranscript { return [] }
+        return labels.indices.filter { labels[$0].isEmpty }
+    }
+
     func generate(_ paragraphs: [String], sentences: [CourseReviewSentence] = [], source: URL, media:MediaAsset? = nil, fps:Double = 30, file: URL? = nil, reading: CourseReadingArchive? = nil, supplement: Bool = false) {
         guard !paragraphs.isEmpty else { return }
         let textKey = Self.digest(paragraphs.joined(separator: "\u{1f}"))
@@ -417,12 +424,20 @@ final class CourseTopics: ObservableObject {
         let picksFile = folder.appendingPathComponent(key + "-picks-v\(CourseRecommendation.revision).json")
         // Paragraph headings did not change. Reuse them, never reuse range-only approvals.
         let oldKey = Self.digest((context + ["14"]).joined(separator:"/"))
-        let previousFile = folder.appendingPathComponent(oldKey + "-titles-v2.json")
-        let cache = ((try? Data(contentsOf: file)) ?? (try? Data(contentsOf:previousFile))).flatMap { try? JSONDecoder().decode([String].self, from: $0) }
-        let portable = reading?.topicContext == key || reading?.topicContext == oldKey ? reading?.topics : nil
+        let labelKeys = [key] + ["16","15"].map {
+            Self.digest((context + [$0,stamp,String(fps),scriptKey ?? ""]).joined(separator:"/"))
+        } + [oldKey]
+        let cache = labelKeys.lazy.compactMap { id -> [String]? in
+            let path = folder.appendingPathComponent(id + "-titles-v2.json")
+            guard let data = try? Data(contentsOf:path), let labels = try? JSONDecoder().decode([String].self,from:data),
+                  labels.count == paragraphs.count else { return nil }
+            return labels
+        }.first
+        let portable = labelKeys.contains(reading?.topicContext ?? "") ? reading?.topics : nil
         var labels = [cache, portable].compactMap { $0 }.filter { $0.count == paragraphs.count }
             .max { $0.filter { !$0.isEmpty }.count < $1.filter { !$0.isEmpty }.count } ?? Array(repeating: "", count: paragraphs.count)
         let checkpoint = folder.appendingPathComponent(key + "-course-progress.json")
+        let report = folder.appendingPathComponent(key + "-course-review.json")
         let cachedPicks = (try? Data(contentsOf: picksFile)).flatMap { try? JSONDecoder().decode([CourseRecommendation].self, from: $0) }
         func valid(_ values: [CourseRecommendation]) -> Bool {
             values.allSatisfy { pick in
@@ -448,14 +463,29 @@ final class CourseTopics: ObservableObject {
             let checked = verified(cached)
             return checked.count == cached.count ? checked : nil
         }
-        let retained = supplement && unchanged ? recommendations[source].flatMap { valid($0) ? verified($0) : nil } ?? picks : nil
+        // A failed supplement may still have a valid (even empty) previous
+        // result. "Continue" must not short-circuit on that earlier cache.
+        let reportState = workRoute == nil ? nil : (try? Data(contentsOf:report)).flatMap {
+            try? JSONDecoder().decode(CourseWorkPlanner.Checkpoint.self,from:$0)
+        }
+        let interrupted = status[source] != nil && unchanged
+        let continuing = supplement || interrupted || (workRoute != nil && FileManager.default.fileExists(atPath:checkpoint.path))
+        let retained = continuing && unchanged ? recommendations[source].flatMap { valid($0) ? verified($0) : nil } ?? picks : nil
         // Recompute after a model, timing or review policy change.
         provisional[source] = nil
         recommendations[source] = retained ?? picks
-        titles[source] = labels
+        if picks?.isEmpty == true, let reportState { emptyReasons[source] = reportState.summary }
+        if workRoute?.isGPT == true, !sentences.isEmpty, let original = reading?.topics,
+           original.count == labels.count, labels.contains(where:\.isEmpty) {
+            // Existing document headings remain visible, even when they do not
+            // belong in this model's prompt or cache.
+            titles[source] = zip(labels,original).map { $0.isEmpty ? $1 : $0 }
+        } else {
+            titles[source] = labels
+        }
         saveCompanions(source, labels)
-        let missing = labels.indices.filter { labels[$0].isEmpty }
-        guard !missing.isEmpty || (!sentences.isEmpty && (picks == nil || retained != nil)) else {
+        let missing = Self.headingsToGenerate(labels,route:workRoute,hasTranscript:!sentences.isEmpty)
+        guard !missing.isEmpty || (!sentences.isEmpty && (picks == nil || retained != nil || continuing)) else {
             status[source] = nil; jobs[source] = nil; companions[source] = nil; return
         }
         #if CONTINUITY_TEST
@@ -519,12 +549,16 @@ final class CourseTopics: ObservableObject {
                         let resume = (try? Data(contentsOf:checkpoint)).flatMap {
                             try? JSONDecoder().decode(CourseWorkPlanner.Checkpoint.self,from:$0)
                         }.flatMap { state -> CourseWorkPlanner.Checkpoint? in
-                            guard (0...state.ideas.count).contains(state.completed), state.ideas.count <= 12,
+                            guard (0...state.ideas.count).contains(state.completed), state.ideas.count <= 18,
                                   state.ideas.allSatisfy({ $0.paragraphs.allSatisfy(labels.indices.contains) }),
                                   valid(state.ready), (retained ?? []).allSatisfy(state.ready.contains) else { return nil }
                             return state
                         }
-                        candidates = try await planner.run(topics:self,retained:retained ?? [],resume:resume,save:{ state in
+                        let previous = continuing ? reportState : nil
+                        var latest:CourseWorkPlanner.Checkpoint?
+                        candidates = try await planner.run(topics:self,retained:retained ?? (continuing ? picks : nil) ?? [],resume:resume,
+                            excluding:previous?.ideas.map(\.value) ?? [],save:{ state in
+                            latest = state
                             guard !Task.isCancelled, self.jobs[source] == key else { throw CancellationError() }
                             try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
                             try JSONEncoder().encode(state).write(to:checkpoint,options:.atomic)
@@ -536,6 +570,9 @@ final class CourseTopics: ObservableObject {
                         })
                         guard stamp == Self.sourceStamp(source), try editingRoute() == workRoute else {
                             throw MCPToolError("原片或模型已变化，请重新分析。")
+                        }
+                        if let state = latest ?? resume {
+                            try JSONEncoder().encode(state).write(to:report,options:.atomic)
                         }
                     } else {
                         let resume = (try? Data(contentsOf:checkpoint)).flatMap { try? JSONDecoder().decode(CourseReviewCheckpoint.self,from:$0) }
@@ -565,8 +602,16 @@ final class CourseTopics: ObservableObject {
                 status[source] = nil
             } catch {
                 guard !Task.isCancelled, jobs[source] == key else { return }
-                let detail = (error as? TopicError)?.errorDescription ?? "分析中断，请检查登录、额度和连接后继续。"
-                status[source] = .init(label + " · " + detail)
+                let stage = status[source]?.title ?? "整课分析"
+                let detail:String
+                if (error as? URLError)?.code == .timedOut || error.localizedDescription.contains("超时") {
+                    detail = "模型请求超时，检查连接后继续生成。"
+                } else if error is DecodingError {
+                    detail = "模型返回格式不完整，请继续生成。"
+                } else {
+                    detail = (error as? TopicError)?.errorDescription ?? "分析中断，请检查登录、额度和连接后继续。"
+                }
+                status[source] = .init(label+" · "+stage+" · "+detail)
             }
         }
     }
@@ -605,12 +650,18 @@ final class CourseTopics: ObservableObject {
             let changed = reading.recommendationRevision != CourseRecommendation.revision ||
                 reading.recommendationContext != contexts[source] || reading.recommendations != picks
             // Do not erase a saved set of headings while another model is starting.
-            if reading.topicContext != contexts[source], labels.contains(where:\.isEmpty),
-               reading.topics.contains(where:{ !$0.isEmpty }) { continue }
-            guard reading.topics != labels || reading.topicContext != contexts[source] || (picks != nil && changed) ||
-                    !FileManager.default.fileExists(atPath: file.path) else { continue }
-            reading.topics = labels
-            reading.topicContext = contexts[source]
+            let preserve = reading.topicContext != contexts[source] && labels.contains(where:\.isEmpty) &&
+                reading.topics.contains(where:{ !$0.isEmpty })
+            if preserve {
+                // Headings and recommendations have independent cache keys.
+                // Untitled paragraphs must not prevent a newly accepted edit from saving.
+                guard picks != nil && changed else { continue }
+            } else {
+                guard reading.topics != labels || reading.topicContext != contexts[source] || (picks != nil && changed) ||
+                        !FileManager.default.fileExists(atPath: file.path) else { continue }
+                reading.topics = labels
+                reading.topicContext = contexts[source]
+            }
             if let picks {
                 reading.recommendations = picks
                 reading.recommendationRevision = CourseRecommendation.revision
@@ -718,18 +769,21 @@ final class CourseTopics: ObservableObject {
         try Task.checkCancellation()
         guard let id = try JSONDecoder().decode([String:Int].self,from:data)["index"], id > 0, id <= options.count,
               let draft = CourseAssembly.trial(base:base,anchor:anchor,additions:[options[id-1]],script:script) else { return nil }
+        var notes = [String]()
         if script.language.hasPrefix("zh") {
             let part = options[id-1]
-            guard let heard = try await LocalSpeechWitness.checkTiming(url,in:part.time,language:script.language),
-                  CourseAssembly.confirmsAddition(part,heard:heard) else { return nil }
+            let heard = try await CourseAssembly.witness(url,span:part.time,language:script.language,route:transport)
+            do {
+                if let note = try CourseAssembly.observation(part,heard:heard,route:transport) { notes.append(note) }
+            } catch is ClassroomDirector.NeedsReview { return nil }
         }
         try Task.checkCancellation()
         let blocks = ClassroomDirector.lines(draft,script:script,source:anchor.assetID)
-        guard try await reviewSupplement(blocks,topic:topic,route:route) else { return nil }
+        guard try await reviewSupplement(blocks,topic:topic,route:route,gpt:transport.isGPT,notes:notes) else { return nil }
         return draft
     }
 
-    func reviewSupplement(_ blocks:[CaptionBlock],topic:String,route:Provider) async throws -> Bool {
+    func reviewSupplement(_ blocks:[CaptionBlock],topic:String,route:Provider,gpt:Bool = false,notes:[String] = []) async throws -> Bool {
         let rows = blocks.map { block in
             var offset = 0
             let ends = block.words.map { word -> CourseReviewSentence.WordEnd in
@@ -740,7 +794,8 @@ final class CourseTopics: ObservableObject {
         }
         guard !rows.isEmpty else { return false }
         var pick = CourseRecommendation(paragraph:0,first:0,last:rows.count-1,title:topic,reason:"同题补充")
-        pick.audienceReview = try await audienceReview(pick,sentences:rows,with:route,pinned:true)
+        pick.audienceReview = try await audienceReview(pick,sentences:rows,with:route,pinned:true,notes:notes)
+        if gpt { return pick.audienceReview?.completeness == "完整" }
         let issue = pick.reviewIssue(in:rows)
         if CommandLine.arguments.contains("--selftest") { print("组合复评",pick.audienceReview?.completeness ?? "",issue ?? "通过") }
         return issue == nil

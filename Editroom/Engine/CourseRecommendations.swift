@@ -50,7 +50,7 @@ struct CourseReviewSentence {
     let start: Double
     let end: Double
     let text: String
-    struct WordEnd { let offset: Int; let time: Double }
+    struct WordEnd { let offset: Int; let time: Double; var start: Double? = nil }
     var wordEnds: [WordEnd] = []
 
     func wordEnd(for prefix: String) -> WordEnd? {
@@ -67,7 +67,52 @@ struct CourseWorkPlan: Codable, Equatable {
         let first, last: Int
         let start, end: Double
         let text: String
+        // The reader bookmark always refers to words. A protected cut additionally
+        // includes a reviewed number of video frames before those words.
+        var leadFrames: Int? = nil
+        var startAt, endAt: String?
+        var onsetUncertain: Bool?
+
+        // Optional verbatim anchors for a fused ASR sentence. Match once and
+        // only at original word boundaries. Never estimate a time from length.
+        static func extract(_ rows:[CourseReviewSentence], first:Int, last:Int,
+                            startAt:String?, endAt:String?) -> Part? {
+            guard rows.indices.contains(first), rows.indices.contains(last), first <= last else { return nil }
+            var start = rows[first].start, end = rows[last].end
+            var texts = rows[first...last].map(\.text)
+            var lo = 0, hi = (rows[last].text as NSString).length
+            func unique(_ quote:String, in text:String) -> NSRange? {
+                let source = text as NSString
+                let r = source.range(of:quote,options:.literal)
+                guard r.location != NSNotFound, r == source.range(of:quote,options:[.literal,.backwards]) else { return nil }
+                return r
+            }
+            if let quote = startAt, !quote.isEmpty {
+                guard let r = unique(quote,in:rows[first].text) else { return nil }
+                lo = r.location
+                if lo > 0 {
+                    let ends = rows[first].wordEnds
+                    guard let i = ends.firstIndex(where:{ $0.offset == lo }),
+                          ends.indices.contains(i+1), let t = ends[i+1].start else { return nil }
+                    start = t
+                }
+            }
+            if let quote = endAt, !quote.isEmpty {
+                guard let r = unique(quote,in:rows[last].text) else { return nil }
+                hi = NSMaxRange(r)
+                guard let w = rows[last].wordEnds.first(where:{ $0.offset == hi }) else { return nil }
+                end = w.time
+            }
+            guard end > start, first != last || hi > lo else { return nil }
+            texts[texts.count-1] = (rows[last].text as NSString).substring(to:hi)
+            texts[0] = (texts[0] as NSString).substring(from:lo)
+            guard let a = texts.first, let b = texts.last,
+                  !CourseClaim.normalized(a).isEmpty, !CourseClaim.normalized(b).isEmpty else { return nil }
+            return Part(first:first,last:last,start:start,end:end,text:texts.joined(),
+                        startAt:startAt,endAt:endAt)
+        }
         var span: ClosedRange<Double> { start...end }
+        func mediaStart(_ fps:Double) -> Double { (floor(start*fps)-Double(leadFrames ?? 0))/fps }
     }
     let parts: [Part]
     let body, closing: Int
@@ -78,31 +123,46 @@ struct CourseWorkPlan: Codable, Equatable {
     // Store the exact independently scored HeadlinePlan, including citations.
     let headline: Data
     let joins: [String]
+    // Present only for the independent joint decision on the actual cut.
+    var jointReview: Bool? = nil
     var duration: Double { parts.reduce(0) { $0 + $1.end - $1.start } }
 
+    // A sentence can contain two kept phrases separated by a real omission.
+    // Use the source intervals, not repeated sentence numbers, to detect reuse.
+    static func validOrder(_ parts:[Part], body:Int, closing:Int, joint:Bool) -> Bool {
+        guard let tail = parts.last, tail.first <= closing, closing <= tail.last else { return false }
+        let ordered = parts.sorted { $0.start < $1.start }
+        for (left,right) in zip(ordered,ordered.dropFirst()) {
+            guard left.end <= right.start, left.last <= right.first else { return false }
+            if left.last == right.first {
+                guard joint, left.endAt?.isEmpty == false, right.startAt?.isEmpty == false else { return false }
+            }
+        }
+        let ids = parts.flatMap { Array($0.first...$0.last) }
+        guard let b = ids.firstIndex(of:body), let c = ids.lastIndex(of:closing) else { return false }
+        return joint ? b <= c : (b > 0 && b < c)
+    }
+
     func matches(_ rows:[CourseReviewSentence]) -> Bool {
-        guard (1...4).contains(parts.count), let first = parts.first, let last = parts.last,
+        guard (1...4).contains(parts.count),
               fps.isFinite, (10...240).contains(fps), joins.count == parts.count-1,
               joins.allSatisfy({ !$0.isEmpty }), !headline.isEmpty,
               !audience.needsAttention, audience.valid(for:captions),
               (LessonLength.minimum...LessonLength.maximum).contains(duration) else { return false }
-        var indices = [Int]()
         for p in parts {
             guard rows.indices.contains(p.first), rows.indices.contains(p.last), p.first <= p.last,
-                  p.start >= 0, p.end > p.start, p.start == rows[p.first].start, p.end == rows[p.last].end,
-                  p.text == rows[p.first...p.last].map(\.text).joined() else { return false }
-            indices.append(contentsOf:p.first...p.last)
+                  (0...Int(floor(0.24*fps))).contains(p.leadFrames ?? 0), p.mediaStart(fps) >= 0,
+                  p.start >= 0, p.end > p.start,
+                  let ref = Part.extract(rows,first:p.first,last:p.last,startAt:p.startAt,endAt:p.endAt),
+                  p.start == ref.start, p.end == ref.end, p.text == ref.text else { return false }
         }
-        guard Set(indices).count == indices.count, let b = indices.firstIndex(of:body),
-              let c = indices.firstIndex(of:closing), b > 0, b < c,
-              first.first == indices.first, (last.first...last.last).contains(closing) else { return false }
-        return true
+        return Self.validOrder(parts,body:body,closing:closing,joint:jointReview == true)
     }
 }
 
 struct CourseRecommendation: Codable, Equatable, Identifiable {
     // Rebuild cached recommendations using the full-course overview and current trial rules.
-    static let revision = 15
+    static let revision = 17
     static let openingMismatch = "所有可剪开场的前八秒均未能核对选题"
     let paragraph: Int
     let first: Int
@@ -206,6 +266,14 @@ struct CourseRecommendation: Codable, Equatable, Identifiable {
 
     func time(in sentences: [CourseReviewSentence]) -> ClosedRange<Double>? {
         guard isValid(in: sentences) else { return nil }
+        if let work {
+            // The same bookmark is used by the card, audition and completion history.
+            guard let part = work.parts.first, part.first == first, part.last == last,
+                  let source = CourseWorkPlan.Part.extract(sentences,first:first,last:last,
+                                                           startAt:part.startAt,endAt:part.endAt),
+                  source.start == part.start, source.end == part.end, source.text == part.text else { return nil }
+            return source.span
+        }
         let ending = lastPrefix.flatMap { sentences[last].wordEnd(for: $0)?.time } ?? sentences[last].end
         guard ending.isFinite, sentences[first].start.isFinite, sentences[first].start >= 0, ending <= sentences[last].end + 0.001, ending > sentences[first].start else { return nil }
         return sentences[first].start...ending
@@ -213,6 +281,7 @@ struct CourseRecommendation: Codable, Equatable, Identifiable {
 
     func proofText(in sentences:[CourseReviewSentence]) -> String {
         guard isValid(in:sentences) else { return "" }
+        if let part = work?.parts.first { return part.text }
         let start = evidence ?? last
         return (start...(evidenceEnd ?? start)).map { originalText(at:$0,in:sentences) }.joined()
     }
@@ -308,6 +377,16 @@ struct CourseSelectionScore {
     static func opening(_ pick: CourseRecommendation, in sentences: [CourseReviewSentence]) -> String {
         guard let range = pick.time(in: sentences) else { return "" }
         let stop = min(range.upperBound,range.lowerBound + 3)
+        if let part = pick.work?.parts.first {
+            if stop == part.end { return part.text }
+            var prefix = ""
+            for row in sentences[part.first...part.last] where row.start < stop {
+                let start = row.wordEnds.last { $0.time <= part.start }?.offset ?? 0
+                let end = row.end <= stop ? (row.text as NSString).length : row.wordEnds.last { $0.time <= stop }?.offset ?? 0
+                if end > start { prefix += (row.text as NSString).substring(with:NSRange(location:start,length:end-start)) }
+            }
+            return prefix
+        }
         var result = ""
         for i in pick.first...pick.last {
             let sentence = sentences[i]
@@ -1012,7 +1091,7 @@ extension CourseTopics {
         return fields
     }
 
-    func audienceReview(_ pick: CourseRecommendation, sentences: [CourseReviewSentence], with provider: Provider, pinned:Bool = false) async throws -> CourseAudienceReview {
+    func audienceReview(_ pick: CourseRecommendation, sentences: [CourseReviewSentence], with provider: Provider, pinned:Bool = false, notes:[String] = []) async throws -> CourseAudienceReview {
         guard pick.isValid(in: sentences) else { throw TopicError.badResponse }
         let lines = (pick.first...pick.last).map { pick.originalText(at:$0, in:sentences) }
         let instruction = reviewInstructions
@@ -1020,7 +1099,7 @@ extension CourseTopics {
             lines.enumerated().map { "[\($0.offset)]\($0.element)" }.joined(separator:"\n")
         let fields = reviewFields(count:lines.count)
         let schema: [String:Any] = ["type":"object","properties":fields,"required":fields.keys.sorted(),"additionalProperties":false]
-        let bytes = try await reply(instruction:instruction,prompt:prompt,schema:schema,with:provider,temperature:0,outputTokens:680,headline:pinned)
+        let bytes = try await reply(instruction:instruction,prompt:prompt+CourseAssembly.witnessContext(notes),schema:schema,with:provider,temperature:0,outputTokens:680,headline:pinned)
         guard let review = try? JSONDecoder().decode(CourseAudienceReview.self,from:bytes),
               review.valid(for:lines) else { throw TopicError.badResponse }
         return review

@@ -97,7 +97,7 @@ final class CourseReadingDocument {
                 let range = NSRange(location: firstWord.range.location, length: result.length - firstWord.range.location)
                 sentences.append(Passage(range: range, start: firstWord.start, end: token.end))
                 let wordEnds = words[sentenceStart...].map {
-                    CourseReviewSentence.WordEnd(offset: NSMaxRange($0.range) - range.location, time: $0.end)
+                    CourseReviewSentence.WordEnd(offset: NSMaxRange($0.range) - range.location, time: $0.end, start: $0.start)
                 }
                 reviewSentences.append(CourseReviewSentence(paragraph: headings.count - 1, start: firstWord.start,
                                                            end: token.end, text: result.substring(with: range), wordEnds: wordEnds))
@@ -364,7 +364,7 @@ private struct CourseSourceReader: View {
             let key = source + ":" + topics.selectionKey(t,source:source)
             if let cached = expressions[key] { results[key] = cached; continue }
             expressionStatus = "表达取样 " + String(i+1) + "/" + String(candidates.count)
-            let text = (pick.first...pick.last).map { pick.originalText(at:$0,in:sentences) }.joined()
+            let text = pick.work?.parts.first?.text ?? (pick.first...pick.last).map { pick.originalText(at:$0,in:sentences) }.joined()
             let pauses = (pick.first..<pick.last).filter { sentences[$0+1].start-sentences[$0].end > 0.8 }.count
             results[key] = await CourseExpression.analyze(url,time:t,text:text,pauses:pauses)
         }
@@ -830,6 +830,8 @@ private struct CourseSourceReader: View {
                     if let state = topics.status[asset.url] {
                         analysisProgress(state).frame(maxWidth: 320).padding(.horizontal, 20)
                     }
+                } else if topics.status[asset.url] != nil {
+                    Text("本次分析尚未完成。请按上方提示继续生成。")
                 } else if topics.recommendations[asset.url] != nil {
                     if allPicks?.isEmpty == true, let reason = topics.emptyReasons[asset.url], topics.status[asset.url] == nil {
                         Text(reason).multilineTextAlignment(.center).padding(.horizontal,20)
@@ -887,7 +889,8 @@ private struct CourseSourceReader: View {
                                     (Text(pick.isSourceAlternative ? "原话依据　" : "推荐理由　").fontWeight(.semibold) + Text(pick.reason))
                                         .font(.system(size: 14)).lineSpacing(3)
                                     let evidence = pick.evidence ?? pick.last
-                                    Text("原话 " + CourseReadingDocument.clock(doc.reviewSentences[evidence].start) + "　" + pick.proofText(in:doc.reviewSentences)).font(.system(size: 12)).lineSpacing(2)
+                                    let evidenceStart = pick.work?.parts.first?.start ?? doc.reviewSentences[evidence].start
+                                    Text("原话 " + CourseReadingDocument.clock(evidenceStart) + "　" + pick.proofText(in:doc.reviewSentences)).font(.system(size: 12)).lineSpacing(2)
                                         .foregroundStyle(Theme.textDim).lineLimit(2)
                                 }
                                 .foregroundStyle(Theme.text).multilineTextAlignment(.leading)

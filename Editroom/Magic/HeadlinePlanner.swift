@@ -29,6 +29,10 @@ struct HeadlinePlan: Codable, Equatable {
     struct Proposal: Codable, Equatable {
         let top, bottom, angle:String
         var title:String { top + "\n" + bottom }
+        var displayable:Bool {
+            [top,bottom].allSatisfy { !$0.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty &&
+                !$0.contains(where:\.isNewline) && $0.count <= 12 }
+        }
         var wellFormed:Bool {
             HeadlinePlan.angles.contains(angle) && [top,bottom].allSatisfy {
                 (5...12).contains($0.count) && !$0.contains(where:\.isNewline) &&
@@ -78,6 +82,8 @@ struct HeadlinePlan: Codable, Equatable {
         var audienceVerified: Bool? = nil
         var purpose: Purpose? = nil
         var proof: JointProof? = nil
+        // Set only by an affirmative joint review, never inferred from a score.
+        var gptApproved: Bool? = nil
         var total: Int { scores.reduce(0,+) }
     }
     let source: String
@@ -462,6 +468,22 @@ struct HeadlinePlan: Codable, Equatable {
     // Revalidate restored candidates against the same words, opening and theme.
     // Never promote a manual suggestion to an automatic winner on reload.
     func checked() -> HeadlinePlan {
+        if picks.contains(where:{ $0.gptApproved == true }) {
+            // Bind approval to the reviewed text, title and references. Do not
+            // run a second lexical ranking when loading a saved GPT decision.
+            let approved = picks.filter { item in
+                guard item.gptApproved == true, item.audienceVerified == true,
+                      generatedBy?.hasPrefix("cli/chatgpt/") == true || generatedBy?.hasPrefix("api/openai/") == true,
+                      focus?.requiresReview == true, focus?.purpose == item.purpose,
+                      focus?.story?.proposals.contains(where:{ $0.title == item.title && $0.displayable }) == true,
+                      item.scores.count == Self.limits.count,
+                      zip(item.scores,Self.limits).allSatisfy({ (0...$1).contains($0) }),
+                      let proof = item.proof, proof.title == item.title, proof.source == source else { return false }
+                let rows = source.components(separatedBy:"\n")
+                return proof.opening.text(rows) == item.quote && proof.development.text(rows) != nil && proof.payoff.text(rows) != nil
+            }
+            return HeadlinePlan(source:source,picks:approved,generatedBy:generatedBy,sound:sound,focus:focus)
+        }
         func supported(_ item: Pick) -> Bool {
             (focus?.purpose == nil || focus?.purpose == item.purpose) &&
                 (focus?.requiresReview != true || item.audienceVerified == true) &&

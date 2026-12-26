@@ -647,6 +647,26 @@ enum ClassroomCut {
 
     // Operate only on the automatic draft. A jump with uncertain evidence
     // must stop rather than borrowing from an omission or a verified reply.
+    static func measuredLead(_ url:URL, start:Double, fps:Double) async throws -> Double? {
+        try Task.checkCancellation()
+        guard start.isFinite, start >= 0, (10...240).contains(fps) else { return nil }
+        if start == 0 { return 0 }
+        let edge = Int(min(32,floor(start*100)))
+        guard edge >= 4 else { return nil }
+        let range = CMTimeRange(start:CompositionBuilder.time(start-Double(edge)/100),
+                                duration:CompositionBuilder.time(Double(edge)/100+0.18))
+        guard let samples = await MediaAnalyzer.readMono(url,rate:16000,range:range) else {
+            try Task.checkCancellation()
+            return nil
+        }
+        try Task.checkCancellation()
+        let levels = (0..<(samples.count/160)).map { i in
+            samples[(i*160)..<(i*160+160)].reduce(Float(0)) { $0+$1*$1 } / 160
+        }
+        guard let pad = onsetPadding(levels,edge:edge,fps:fps) else { return nil }
+        return pad
+    }
+
     static func protectDirectedStarts(_ input:Project, script:Transcript, url:URL,
                                       canExtend:Bool, status:(String)->Void) async throws -> Project {
         let videos = input.clips.filter { $0.kind == .video }.sorted { $0.start < $1.start }
@@ -668,19 +688,7 @@ enum ClassroomCut {
             if start == 0 { continue }
             guard start.isFinite, start > 0, video.assetID == scope.assetID,
                   video.speed == 1, !video.isRamped, !video.isReversed, !video.isFreeze else { throw risk }
-            let edge = Int(min(32,floor(start*100)))
-            guard edge >= 4 else { throw risk }
-            let range = CMTimeRange(start:CompositionBuilder.time(start-Double(edge)/100),
-                                    duration:CompositionBuilder.time(Double(edge)/100+0.18))
-            guard let samples = await MediaAnalyzer.readMono(url,rate:16000,range:range) else {
-                try Task.checkCancellation()
-                throw risk
-            }
-            try Task.checkCancellation()
-            let levels = (0..<(samples.count/160)).map { i in
-                samples[(i*160)..<(i*160+160)].reduce(Float(0)) { $0+$1*$1 } / 160
-            }
-            guard let pad = onsetPadding(levels,edge:edge,fps:input.fps) else { throw risk }
+            guard let pad = try await measuredLead(url,start:start,fps:input.fps) else { throw risk }
             if pad == 0 { continue }
             let from = start-pad
             guard canExtend, videos.count == 1, input.clips.count == 2,
@@ -745,7 +753,7 @@ enum ClassroomCut {
             }
         }
         let words = HeadlinePlan.transcript(lines)
-        let opening = ClassroomDirector.speech(lines,until:3)
+        let opening = scope.work == nil ? ClassroomDirector.speech(lines,until:3) : ClassroomDirector.plannedOpening(lines)
         var topicLead = ClassroomDirector.speech(lines,until:8)
         if let proof = scope.reviewedQuestion {
             guard proof.matches(project,lines:lines,script:script),
@@ -754,6 +762,15 @@ enum ClassroomCut {
                 throw MCPToolError("前文提问与已核验的原声音画不一致，需重新核验。")
             }
             topicLead = ClassroomDirector.speech(lines,until:8,from:answer)
+        }
+        if let selected = plan.checked().picks.first(where:{ $0.title == title }), selected.gptApproved == true {
+            guard plan.source == words, plan.focus?.opening == opening,
+                  scope.work == excerpt.work else { throw MCPToolError("GPT 核验后的字幕或开场已变化。") }
+            if let work = excerpt.work {
+                guard work.title == excerpt.topic, try JSONDecoder().decode(HeadlinePlan.self,from:work.headline) == plan
+                else { throw MCPToolError("GPT 审核记录与当前剪辑不一致。") }
+            }
+            return
         }
         guard let topic = excerpt.topic, !CourseClaim.weakOpening(opening),
               !CourseContinuity.dependsOnSubject(opening),
@@ -880,7 +897,13 @@ enum ClassroomCut {
             focus = decision.plan?.focus
             checkedWords = decision.plan?.source
             continuityEdits.append("沿用整课策划及已审核标题 · \(work.parts.count) 段原声")
-            _ = try await protectDirectedStarts(project,script:script,url:sound,canExtend:false,status:status)
+            // A joint decision already binds the physical clip times and transcript.
+            // Replaying it cannot create a second local editorial veto.
+            if work.jointReview != true {
+                _ = try await protectDirectedStarts(project,script:script,url:sound,canExtend:false,status:status)
+            } else if work.parts.contains(where:{ $0.onsetUncertain == true }) {
+                warnings.append("部分起点未测得安全静音余量，已按原词起点剪辑，请回听起音。")
+            }
             if let reviewCommand {
                 status("正在检查策划片段画面和声音")
                 let check = try await MediaAssistant.review(project,media:model.media,command:reviewCommand,source:true)
@@ -1579,7 +1602,9 @@ enum ClassroomCut {
             project.sanitize()
             let finalLines = CaptionLayout.blocks(project) { model.media.transcript($0.id) }
             guard let sound = model.media.soundURL(excerpt.assetID) else { throw MCPToolError("缺少原声，无法复核剪口。") }
-            _ = try await protectDirectedStarts(project,script:script,url:sound,canExtend:false,status:status)
+            if excerpt.work?.jointReview != true {
+                _ = try await protectDirectedStarts(project,script:script,url:sound,canExtend:false,status:status)
+            }
             try checkFinished(project,excerpt:excerpt,lines:finalLines,script:script)
             try await checkFrames(project,model:model)
             try Task.checkCancellation()

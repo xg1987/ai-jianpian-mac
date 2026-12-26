@@ -18,6 +18,19 @@ struct CourseExcerpt: Codable, Equatable {
     var reviewMode: ReviewMode? = nil
     var reviewedQuestion: ReviewedQuestion? = nil
     var work: CourseWorkPlan? = nil
+    // Temporary assemblies do not have a signed-off work plan yet.
+    var trialLeads:[Double:Double]? = nil
+
+    func captionBoundary(for clip:Clip, fps:Double) -> Double? {
+        guard clip.assetID == assetID, (10...240).contains(fps) else { return nil }
+        if let work {
+            guard work.fps == fps else { return nil }
+            return work.parts.first {
+                ($0.leadFrames ?? 0) > 0 && abs($0.mediaStart(fps)-clip.sourceStart) < 0.00001
+            }?.start
+        }
+        return trialLeads?[clip.sourceStart]
+    }
     enum ReviewMode: String, Codable { case transcript, audiovisual, manual, pending }
 
     mutating func markReview(_ mode:ReviewMode, issue:String? = nil) {
@@ -47,6 +60,14 @@ struct CourseExcerpt: Codable, Equatable {
         return draft.clips.allSatisfy { clip in
             if clip.assetID != assetID, clip.kind == .video || (clip.kind == .audio && draft.asset(clip.assetID)?.kind == .video) { return false }
             guard clip.assetID == assetID, clip.kind == .audio || clip.kind == .video else { return true }
+            if let work, work.fps == draft.fps, work.fps > 0, work.parts.contains(where:{ ($0.leadFrames ?? 0) > 0 }) {
+                return work.parts.contains { part in
+                    let lead = Double(part.leadFrames ?? 0)/work.fps
+                    return lead >= 0 && lead <= 0.24 &&
+                        clip.sourceStart >= part.mediaStart(work.fps)-0.00001 &&
+                        clip.sourceStart+clip.sourceLength <= part.end+tolerance
+                }
+            }
             return (sections ?? [time]).contains {
                 clip.sourceStart >= $0.lowerBound - tolerance && clip.sourceStart + clip.sourceLength <= $0.upperBound + tolerance
             }

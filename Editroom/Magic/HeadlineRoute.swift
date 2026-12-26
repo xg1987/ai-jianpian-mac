@@ -6,6 +6,13 @@ enum HeadlineRoute: Equatable {
     case api(OnlineEditor, String, String)
     case command(HeadlineCommand)
 
+    var isGPT: Bool {
+        switch self {
+        case .command(let command): return command.kind == .chatgpt
+        case .api(.openai, _, _): return true
+        default: return false
+        }
+    }
     var isLocal: Bool { self == .local }
     var name: String {
         switch self {

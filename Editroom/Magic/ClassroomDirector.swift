@@ -26,7 +26,7 @@ enum ClassroomDirector {
         var openingTerm: String? = nil
         var purpose: HeadlinePlan.Purpose? = nil
 
-        func rejection(_ lines: [CaptionBlock]) -> String? {
+        func rejection(_ lines: [CaptionBlock], gpt:Bool = false) -> String? {
             let missing = [(independentOpening,"开场不独立"),(singleTopic,"主题不一致"),
                            (answered,"问题未回答"),(selfContained,"缺少前提"),(useful,"缺少有效收获")]
                 .filter { !$0.0 }.map { $0.1 }
@@ -34,6 +34,7 @@ enum ClassroomDirector {
             guard explanation > 0, explanation < takeaway, lines.indices.contains(takeaway) else {
                 return "复审引用的解释或结论行号无效。"
             }
+            if gpt { return viewerGain.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty ? "缺少复审结论" : nil }
             guard let last = lines.last, lines[takeaway].end >= last.end * 0.55 else {
                 return "复审引用的结论未落在后半段。"
             }
@@ -201,6 +202,25 @@ enum ClassroomDirector {
             }
         }
         return text
+    }
+
+    // Only finish a word already in progress at 3s. Never borrow the
+    // next phrase, a different camera cut or a word following a pause.
+    static func plannedOpening(_ lines:[CaptionBlock]) -> String {
+        let strict = speech(lines,until:3)
+        guard let clip = lines.first?.clipID else { return strict }
+        let words = lines.prefix { $0.clipID == clip }.flatMap(\.words).filter { $0.start < 5 }
+        guard let at = words.lastIndex(where:{ $0.start < 3 }), words[at].end >= 3,
+              words[at].end <= 3.6, !words[at].text.contains(where:\.isPunctuation) else { return strict }
+        let edges = ChineseCaptions.boundaries(words)
+        var last = at
+        while !edges.contains(last), last+1 < words.count {
+            let next = words[last+1]
+            if next.text.contains(where:\.isPunctuation) { break }
+            guard next.start-words[last].end < 0.18, next.end <= 3.6 else { return strict }
+            last += 1
+        }
+        return words[...last].map(\.text).joined()
     }
 
     // A subtitle row is for display and can straddle two clauses. Offer exact
