@@ -6,15 +6,6 @@ enum HeadlineRoute: Equatable {
     case api(OnlineEditor, String, String)
     case command(HeadlineCommand)
 
-    @MainActor var configuredOrLocal: HeadlineRoute {
-        // Only an unconfigured assistant can default to local, before any request.
-        switch self {
-        case let .api(editor, id, _) where id.isEmpty || !editor.hasKey: return .local
-        case .command(let command) where command.executable == nil: return .local
-        default: return self
-        }
-    }
-
     var isLocal: Bool { self == .local }
     var name: String {
         switch self {
@@ -35,7 +26,9 @@ enum HeadlineRoute: Equatable {
     func provider(runtime: CourseTopicRuntime) async throws -> CourseTopics.Provider {
         switch self {
         case .local: return .qwen(try await runtime.endpoint())
-        case .command(let command): return .headlineCLI(command)
+        case .command(let command):
+            guard command.executable != nil else { throw MCPToolError("未找到 \(command.kind.name) 客户端，请检查连接。") }
+            return .headlineCLI(command)
         case let .api(editor, id, base):
             guard !id.isEmpty, editor.hasKey, editor.savedBase == base else {
                 throw MCPToolError("模型配置已变更或缺少 API Key，请重新选择助手。")
@@ -68,6 +61,13 @@ struct HeadlineCommand: Equatable {
     let model: String
     let effort: String
 
+    var codexSelectionArguments: [String] {
+        var args = [String]()
+        if !model.isEmpty, model != "auto" { args += ["--model",model] }
+        if !effort.isEmpty { args += ["-c", "model_reasoning_effort=\"\(effort)\""] }
+        return args
+    }
+
     // No draft connection, editing tools or transcript in command-line arguments.
     func arguments() throws -> [String] {
         var args: [String]
@@ -76,7 +76,7 @@ struct HeadlineCommand: Equatable {
             args = ["exec", "--ephemeral", "--skip-git-repo-check", "--ignore-user-config",
                     "-s", "read-only", "--disable", "shell_tool", "--disable", "unified_exec",
                     "-c", "web_search=\"disabled\"", "-c", "approval_policy=\"never\""]
-            if !effort.isEmpty { args += ["-c", "model_reasoning_effort=\"\(effort)\""] }
+            args += codexSelectionArguments
         case .claude:
             args = ["-p", "--output-format", "text", "--no-session-persistence", "--tools", "",
                     "--strict-mcp-config", "--mcp-config", #"{"mcpServers":{}}"#, "--permission-mode", "dontAsk"]
@@ -86,7 +86,7 @@ struct HeadlineCommand: Equatable {
                     "--approval-mode", "plan", "--allowed-mcp-server-names", "none", "-e", "none"]
         default: throw MCPToolError("未识别的标题助手。")
         }
-        if !model.isEmpty, model != "auto" { args += ["--model", model] }
+        if kind != .chatgpt, !model.isEmpty, model != "auto" { args += ["--model", model] }
         if kind == .chatgpt { args.append("-") }
         return args
     }

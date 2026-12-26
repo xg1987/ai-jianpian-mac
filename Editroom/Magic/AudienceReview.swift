@@ -55,6 +55,7 @@ struct AudienceReview {
         return samples.filter { !fillers.contains(Self.key(lines[$0].text)) }
     }
 
+    var aiSource: String?
     var aiCount: Int { responses.values.filter(\.usedAI).count }
 
     private static func key(_ s: String) -> String {

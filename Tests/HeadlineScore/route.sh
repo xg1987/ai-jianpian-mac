@@ -24,6 +24,18 @@ chmod 700 "$d/mock"
 cat <<'SWIFT'
 import Foundation
 struct CaptionBlock { let text:String }
+// This harness exercises non-course dispatch. Timeline checks run in ClassroomDirector.
+enum CourseContinuity {
+    struct TitleContext {
+        struct Proof { let title:String }
+        var proof:Proof? { fatalError() }
+        var timelineLead:String? { fatalError() }
+        var tailTranscript:String { fatalError() }
+        var end:Double { fatalError() }
+        func issue(_ title:String,audience:Bool) -> String? { fatalError() }
+        func unanswered(_ title:String) -> [String] { fatalError() }
+    }
+}
 struct ClassroomDefaults { static var current:Self? { nil }; let angle:String }
 struct MCPToolError: LocalizedError {
     var errorDescription:String?
@@ -131,9 +143,15 @@ cat <<'SWIFT'
             print("PASS generation and review", route.identity)
         }
         let pinned = agent.headlineRoute(for:.chatgpt)
-        precondition(HeadlineRoute.command(.init(kind:.chatgpt,executable:nil,model:"none",effort:"")).configuredOrLocal.isLocal)
-        precondition(HeadlineRoute.api(.openai,"","").configuredOrLocal.isLocal)
-        try await check(pinned.configuredOrLocal,"test-chatgpt")
+        let absent:[HeadlineRoute] = [.command(.init(kind:.chatgpt,executable:nil,model:"none",effort:"")), .api(.openai,"","")]
+        for route in absent {
+            do {
+                _ = try await route.provider(runtime:CourseTopicRuntime())
+                fatalError("unavailable provider unexpectedly connected")
+            } catch is MCPToolError {}
+        }
+        precondition(CourseTopicRuntime.starts == 0)
+        try await check(pinned,"test-chatgpt")
         try await check(agent.headlineRoute(for:.claude),"test-claude")
         try await check(agent.headlineRoute(for:.gemini),"test-gemini")
         agent.chatGPTConnection = .apiKey
@@ -208,7 +226,7 @@ cat <<'SWIFT'
         precondition(CourseTopicRuntime.starts == 0)
         try await check(agent.headlineRoute(for:nil),"local")
         precondition(CourseTopicRuntime.starts == 1)
-        print("PASS pinned model, failure, cancellation, local fallback")
+        print("PASS pinned model, failure, cancellation, explicit local only")
     }
 }
 SWIFT

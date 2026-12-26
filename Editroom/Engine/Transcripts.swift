@@ -4,19 +4,38 @@ import Foundation
 import Speech
 #endif
 
-/// What's said in a file: each word with its time in the file. Made once per file on this Mac (Apple's
-/// on-device speech recognition), in the background after import, and kept on disk, so Magic and Media
+/// What's said in a file: each word with its time in the file. Made once per file on this Mac
+/// (Whisper for Chinese), in the background after import, and kept on disk, so Magic and Media
 /// search can use it at once and nothing is sent anywhere.
 struct Transcript: Codable, Hashable {
     struct Word: Codable, Hashable {
         var start: Double
         var end: Double
         var text: String
+        var confidence: Double? = nil
+        // Keep provenance on the word itself so clipping/filtering cannot shift its index.
+        var originalSpelling: String? = nil
+        var segmentEnd: Bool? = nil
     }
 
     var words: [Word]
     var language: String
     var vocabularyTag: String?
+    var recognizer: String?
+    var courseProofread: Bool?
+    var isWhisper: Bool { recognizer?.hasPrefix("Whisper ") == true }
+    var hasConfirmedTerms: Bool { words.contains { $0.originalSpelling != nil } }
+    var uncorrected: Transcript {
+        var raw = self
+        raw.courseProofread = nil
+        for i in words.indices {
+            if let text = words[i].originalSpelling {
+                raw.words[i].text = text
+                raw.words[i].originalSpelling = nil
+            }
+        }
+        return raw
+    }
 
     var isEmpty: Bool { words.isEmpty }
     var text: String { words.map(\.text).joined(separator: " ") }
@@ -148,8 +167,10 @@ final class Transcripts: ObservableObject {
     /// The languages this Mac can hear, for Settings.
     nonisolated static func supportedLanguages() async -> [Locale] {
         #if canImport(Speech)
-        if #available(macOS 26, *) { return await SpeechTranscriber.supportedLocales }
-        return SFSpeechRecognizer.supportedLocales().filter { LegacyCourseSpeech.supported($0) != nil }
+        let existing:[Locale]
+        if #available(macOS 26, *) { existing = await SpeechTranscriber.supportedLocales }
+        else { existing = Array(SFSpeechRecognizer.supportedLocales().filter { LegacyCourseSpeech.supported($0) != nil }) }
+        return existing.contains(where:{ $0.language.languageCode?.identifier == "zh" }) ? existing : existing + [Locale(identifier:"zh_CN")]
         #else
         return []
         #endif
@@ -180,7 +201,7 @@ final class Transcripts: ObservableObject {
     private var made: [String: Transcript] = [:]
     private var queue: [URL] = []
     private var working: URL?
-    private var waiters: [String: [CheckedContinuation<Transcript?, Never>]] = [:]
+    private var waiters: [String: [UUID:CheckedContinuation<Transcript?, Never>]] = [:]
     /// Being heard from a file that has since changed: thrown away when done, and heard again.
     private var stale = Set<String>()
 
@@ -204,6 +225,7 @@ final class Transcripts: ObservableObject {
         && CommandLine.arguments.contains("--test-legacy-speech")
 
     nonisolated static func supportedLocale(_ locale: Locale) async -> Locale? {
+        if locale.language.languageCode?.identifier == "zh" { return locale }
         #if canImport(Speech)
         if #available(macOS 26, *), !testingLegacyReader, let supported = await SpeechTranscriber.supportedLocale(equivalentTo: locale) { return supported }
         return LegacyCourseSpeech.supported(locale)
@@ -221,6 +243,20 @@ final class Transcripts: ObservableObject {
         "修心", "内耗", "原生家庭", "情绪价值", "觉察", "第几组", "每堂课"
     ]
 
+    // Expand detection without biasing every Apple decode or invalidating older caches.
+    // Only explicitly saved personal terms are added to the recognizer's original list.
+    nonisolated static let reviewChineseVocabulary: [String] = [
+        "奇门遁甲", "阴盘奇门", "阴盘", "排盘", "手排盘", "地盘", "天盘", "九宫", "八门", "值符", "值使",
+        "天干", "地支", "四柱", "流年", "大运", "节气", "田宅宫", "迁移宫", "疾厄宫", "福德宫",
+        "紫微星", "天机星", "武曲星", "天府星", "天梁星", "天相星", "太阴星", "破军星", "贪狼星",
+        "生克", "相克", "相生", "五行生克", "五行相生", "五行相克", "禄存", "命主", "身主", "兄弟宫", "交友宫", "父母宫", "化禄", "化权", "化科", "化忌", "飞星", "阳遁", "阴遁"
+    ]
+
+    nonisolated static func reviewVocabulary(locale:Locale) -> [String] {
+        guard locale.language.languageCode?.identifier == "zh" else { return [] }
+        return mergedVocabulary([],locale:locale) + reviewChineseVocabulary
+    }
+
     nonisolated static func vocabularyDigest(_ custom: [String], locale: Locale) -> String {
         let joined = mergedVocabulary(custom, locale: locale).joined(separator: "\n")
         var hash: UInt64 = 14695981039346656037
@@ -231,7 +267,7 @@ final class Transcripts: ObservableObject {
         return String(hash, radix: 16)
     }
 
-    private nonisolated static func mergedVocabulary(_ custom: [String], locale: Locale) -> [String] {
+    nonisolated static func mergedVocabulary(_ custom: [String], locale: Locale) -> [String] {
         guard locale.language.languageCode?.identifier == "zh" else { return custom }
         let saved = (UserDefaults.standard.string(forKey: "captionPanel.vocabulary") ?? "")
             .components(separatedBy: .newlines)
@@ -243,8 +279,16 @@ final class Transcripts: ObservableObject {
 
     nonisolated static func read(_ url: URL, locale: Locale, vocabulary: [String] = [],
                                  report: (@Sendable (TranscriptionStep) -> Void)? = nil) async throws -> Transcript? {
-        let words = mergedVocabulary(vocabulary, locale: locale)
         let tag = vocabularyDigest(vocabulary, locale: locale)
+        if locale.language.languageCode?.identifier == "zh" {
+            guard let engine = LocalSpeechWitness.installed else {
+                throw MCPToolError("找不到 Whisper Large V3 或识别程序。请检查本机模型，未切换到其他服务。")
+            }
+            var result = try await engine.timed(url,language:locale.identifier,report:report)
+            result.vocabularyTag = tag
+            return result
+        }
+        let words = mergedVocabulary(vocabulary, locale: locale)
         var transcript: Transcript?
         #if canImport(Speech)
         if #available(macOS 26, *), !testingLegacyReader, let supported = await SpeechTranscriber.supportedLocale(equivalentTo: locale) {
@@ -289,13 +333,11 @@ final class Transcripts: ObservableObject {
         if states[url.path] == .failed { return nil }
         make(url, soon: true)
         return await withCheckedContinuation { cont in
-            waiters[url.path, default: []].append(cont)
+            let id = UUID()
+            waiters[url.path, default: [:]][id] = cont
             Task { @MainActor in
                 try? await Task.sleep(nanoseconds: UInt64(limit * 1e9))
-                if let list = self.waiters[url.path], !list.isEmpty {
-                    self.waiters[url.path] = nil
-                    for c in list { c.resume(returning: nil) }
-                }
+                self.waiters[url.path]?.removeValue(forKey:id)?.resume(returning:nil)
             }
         }
     }
@@ -336,7 +378,7 @@ final class Transcripts: ObservableObject {
                     // Not a transcript in the wrong language: none, and said why.
                     t.unsupportedLanguage = name
                     t.states[url.path] = .unsupported
-                    for c in t.waiters[url.path] ?? [] { c.resume(returning: nil) }
+                    for c in (t.waiters[url.path] ?? [:]).values { c.resume(returning: nil) }
                     t.waiters[url.path] = nil
                     t.next()
                     return
@@ -357,7 +399,7 @@ final class Transcripts: ObservableObject {
                 } else {
                     t.states[url.path] = .failed
                 }
-                for c in t.waiters[url.path] ?? [] { c.resume(returning: result) }
+                for c in (t.waiters[url.path] ?? [:]).values { c.resume(returning: result) }
                 t.waiters[url.path] = nil
                 t.next()
             }
@@ -381,6 +423,31 @@ final class Transcripts: ObservableObject {
         if !t.language.isEmpty, let now = currentLanguage, t.language != now { return nil }
         made[url.path] = t
         return t
+    }
+
+    func promoteWhisper(_ fresh:Transcript, replacing prior:Transcript, for url:URL) throws {
+        let current = transcript(for:url)
+        guard (current == nil || current == prior), !fresh.isEmpty, fresh.isWhisper, working != url,
+              !queue.contains(url), prior.language.hasPrefix("zh"), fresh.language.hasPrefix("zh") else {
+            throw MCPToolError("讲稿已变更或正在使用，未替换。")
+        }
+        let destination = file(for:url)
+        let backup = Self.folder.appendingPathComponent("before-whisper-\(UUID().uuidString).json")
+        try JSONEncoder().encode(prior).write(to:backup,options:.withoutOverwriting)
+        try JSONEncoder().encode(fresh).write(to:destination,options:.atomic)
+        made[url.path] = fresh
+        states[url.path] = .ready
+    }
+
+    // Write first. A failed write must not look like a successful correction in the UI.
+    func saveReviewed(_ reviewed: Transcript, replacing baseline: Transcript, for url: URL) throws {
+        guard transcript(for:url) == baseline, working != url, !queue.contains(url),
+              reviewed.uncorrected == baseline.uncorrected else {
+            throw MCPToolError("讲稿已经变更或正在识别，请重新复核。")
+        }
+        try JSONEncoder().encode(reviewed).write(to:file(for:url),options:.atomic)
+        made[url.path] = reviewed
+        states[url.path] = .ready
     }
 
     func cache(_ transcript: Transcript, for url: URL) {
@@ -413,16 +480,22 @@ final class Transcripts: ObservableObject {
 #if canImport(Speech)
 @available(macOS 26, *)
 enum SpeechReader {
+    // Keep the older caller interface for isolated diagnostics.
+    static func checkTiming(_ url:URL, in span:ClosedRange<Double>, language:String) async throws -> Transcript? {
+        try await LocalSpeechWitness.checkTiming(url,in:span,language:language)
+    }
+
     static func read(_ url: URL, locale: Locale, vocabulary: [String] = [],
-                     report: (@Sendable (TranscriptionStep) -> Void)? = nil) async throws -> Transcript? {
+                     range:CMTimeRange? = nil, report: (@Sendable (TranscriptionStep) -> Void)? = nil) async throws -> Transcript? {
         let asset = AVURLAsset(url: url)
         guard let track = try await asset.loadTracks(withMediaType: .audio).first else {
             return Transcript(words: [], language: "")
         }
         let transcriber = SpeechTranscriber(locale: locale, transcriptionOptions: [], reportingOptions: [],
-                                            attributeOptions: [.audioTimeRange])
+                                            attributeOptions: [.audioTimeRange,.transcriptionConfidence])
         // The language's model, once per Mac.
         if let request = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) {
+            guard range == nil else { return nil }
             report?(.installingLanguage)
             try await request.downloadAndInstall()
             report?(.preparing)
@@ -433,6 +506,7 @@ enum SpeechReader {
 
         // The file's sound, decoded to what the recogniser wants.
         let reader = try AVAssetReader(asset: asset)
+        if let range { reader.timeRange = range }
         let isFloat = format.commonFormat == .pcmFormatFloat32
         let output = AVAssetReaderTrackOutput(track: track, outputSettings: [
             AVFormatIDKey: kAudioFormatLinearPCM,
@@ -470,7 +544,7 @@ enum SpeechReader {
                     guard let range = run.audioTimeRange else { continue }
                     let text = String(result.text[run.range].characters).trimmingCharacters(in: .whitespacesAndNewlines)
                     guard !text.isEmpty else { continue }
-                    words.append(Transcript.Word(start: range.start.seconds, end: range.end.seconds, text: text))
+                    words.append(Transcript.Word(start: range.start.seconds, end: range.end.seconds, text: text, confidence:run.transcriptionConfidence))
                 }
                 let end = result.range.end.seconds
                 if result.isFinal, end.isFinite, end >= 0 { report?(.recognizing(seconds: end.rounded(.down))) }
@@ -508,3 +582,31 @@ enum SpeechReader {
     }
 }
 #endif
+
+// Compare independent, local decodes using unambiguous five-character phrases.
+// A second transcript is timing evidence only. It must never replace spoken words.
+extension Transcript {
+    func measuredOffset(from second: Transcript, in range: ClosedRange<Double>) -> Double? {
+        func anchors(_ input: [Word]) -> [String:Double] {
+            let tokens = input.filter { $0.start >= range.lowerBound && $0.start < range.upperBound &&
+                $0.text.count == 1 && $0.text.first?.isLetter == true }
+            var unique = [String:Double](), seen = Set<String>()
+            for i in tokens.indices where i + 4 < tokens.count {
+                let phrase = tokens[i...i+4].map(\.text).joined()
+                if seen.insert(phrase).inserted { unique[phrase] = tokens[i].start }
+                else { unique.removeValue(forKey:phrase) }
+            }
+            return unique
+        }
+        let a = anchors(words), b = anchors(second.words)
+        let matches = a.compactMap { key,time in b[key].map { (time,$0-time) } }
+        guard matches.count >= 16 else { return nil }
+        let offset = matches.map { $0.1 }.sorted()[matches.count/2]
+        let agreeing = matches.filter { abs($0.1-offset) <= 0.15 }
+        guard abs(offset) >= 0.18, abs(offset) <= 0.85,
+              agreeing.count * 4 >= matches.count * 3,
+              agreeing.contains(where: { $0.0 < range.lowerBound+4 }),
+              agreeing.contains(where: { $0.0 > range.upperBound-5 }) else { return nil }
+        return offset
+    }
+}

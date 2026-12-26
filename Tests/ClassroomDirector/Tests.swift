@@ -83,7 +83,118 @@ enum DirectorTests {
         }
     }
 
+    static func storyboardChecks() throws {
+        typealias Plan = HeadlinePlan
+        let phrase = ["春茶应该怎么采？","山坡的茶树先发芽。","茶园分成几个区。","每片叶子长得不同。",
+                      "先看叶子，不能只看日子。","采摘还要看天气。","晴天先采一芽一叶。","雨天先等叶面干了再采。"]
+        let lines:[CaptionBlock] = phrase.enumerated().map { i,text in
+            let t = Double(i)*10
+            return .init(clipID:UUID(),assetID:UUID(),start:t,end:t+2,words:[.init(start:t,end:t+2,text:text,source:t,covers:[t])])
+        }
+        let words = Plan.transcript(lines)
+        var context = CourseContinuity.TitleContext(spoken:lines,end:72)
+        context.timelineWords = words
+        context.timelineLead = phrase[0]
+        let focus = Plan.Focus(subject:"春茶",opening:phrase[0],lead:phrase[0],requiresReview:true,recommendedCut:true,purpose:.lesson)
+        let idea = Plan.Proposal(top:"春茶应该怎么采？",bottom:"采摘还要看天气",angle:"价值获得型")
+        func check(_ candidate:Plan.Proposal, first:Int = 0, last:Int = 0, second:Int = 5, tail:Int = 7,
+                   joins:[Double] = [], score:Int = 25, honest:Bool = true, answer:Bool = true) throws -> Plan.Pick {
+            let scores = Dictionary(uniqueKeysWithValues:zip(Plan.Purpose.lesson.fields,[score,18,12,11,15,9]))
+            let r = ClassroomStoryReview.Rating(id:0,opening:.init(first:first,last:last),development:.init(first:second,last:second),
+                        payoff:.init(first:tail,last:tail),natural:true,faithful:honest,reward:true,coherent:true,answered:answer,reason:"按天气说明采法",scores:scores)
+            return try ClassroomStoryReview.check(r,proposal:candidate,purpose:.lesson,focus:focus,context:context,lines:lines,joins:joins)
+        }
+        func reject(_ action:() throws -> Plan.Pick) throws {
+            do { _ = try action(); throw MCPToolError("wrongly accepted joint evidence") }
+            catch is Plan.Rejected { }
+        }
+        let winner = try check(idea)
+        let plan = Plan(source:words,picks:[winner],focus:focus)
+        let saved = try JSONDecoder().decode(Plan.self,from:JSONEncoder().encode(plan))
+        try require(saved.checked().picks == [winner] && winner.quote == phrase[0],"lost split citations")
+        try require(!context.unanswered(idea.title).isEmpty &&
+            context.unanswered(idea.title,audience:true,joint:winner.proof).isEmpty,"verified answer requires exact proof")
+        try require(Plan(source:words + "改",picks:[winner],focus:focus).checked().picks.isEmpty,"stale verdict")
+        let other = Plan.Proposal(top:"春茶应该怎么采？",bottom:"晴天先采一芽一叶",angle:"价值获得型")
+        _ = try check(other,second:6)
+        try require(!context.unanswered(other.title,audience:true,joint:winner.proof).isEmpty,"proof transferred to new title")
+        try reject { try check(idea,first:-1) }
+        try reject { try check(idea,last:5) }
+        try reject { try check(idea,last:1,joins:[6]) }
+        try reject { try check(idea,tail:2) }
+        try reject { try check(idea,score:4) }
+        try reject { try check(idea,honest:false) }
+        try reject { try check(idea,answer:false) }
+        try reject { try check(.init(top:idea.top,bottom:"春茶一定能赚钱",angle:idea.angle)) }
+        try reject { try check(.init(top:idea.top,bottom:"采摘不用看天气",angle:idea.angle)) }
+        try reject { try check(.init(top:"春茶怎么采山坡的茶树",bottom:idea.bottom,angle:idea.angle),last:1) }
+        print("PASS joint review: two verified titles, separate citations, exact replay, stale title/source, claim, score, answer and splice vetoes")
+    }
+
     static func selectionTests() async throws {
+        do {
+            let rows = ["孩子的选择谁负责？这里有一个完整的课堂实例。","很多孩子不知道自己为什么要学习，家长也不知道怎么回答。","让孩子自己选择，再对这个选择负责。"].enumerated().map { i,text in
+                CourseReviewSentence(paragraph:0,start:Double(i*11),end:Double(i*11+11),text:text)
+            }
+            let pick = CourseRecommendation(paragraph:0,first:0,last:2,title:"孩子的选择谁负责",reason:"从课堂原话看孩子的选择")
+            let rest = CourseRecommendation(paragraph:0,first:3,last:5,title:"家庭作业的反馈方式",reason:"同段其他内容")
+            let overlap = CourseRecommendation(paragraph:0,first:2,last:4,title:rest.title,reason:rest.reason)
+            let same = CourseRecommendation(paragraph:1,first:4,last:6,title:pick.title,reason:pick.reason)
+            try require(!CourseTopics.conflicts(rest,existing:[pick]) && CourseTopics.conflicts(overlap,existing:[pick]) &&
+                CourseTopics.conflicts(same,existing:[pick]),"supplement leaked into occupied evidence")
+            print("PASS independent same-paragraph supplement, overlapping or repeated topic rejected")
+            let provider = CourseTopics.Provider.headlineCLI(.init(kind:.chatgpt,executable:nil,model:"fixture",effort:"medium"))
+            func check(_ change:[String:Any], _ expected:String?) throws {
+                let base:[String:Any] = ["id":0,"first":0,"last":2,"complete":true,"title":pick.title,"reason":pick.reason,"quote":"这里有一个完整的课堂实例"]
+                let data = try JSONSerialization.data(withJSONObject:["decisions":[base.merging(change){ _,v in v }]])
+                var reasons = [String]()
+                let accepted = try CourseTopics.checkedDecisions(data,candidates:[pick],sentences:rows,with:provider) { _,reason in reasons.append(reason) }
+                try require(accepted.count == (expected == nil ? 1 : 0) && reasons == [expected].compactMap { $0 },"candidate diagnosis mismatch \(reasons)")
+            }
+            let sample:[String:Any] = ["first":0,"last":2,"complete":true,"title":pick.title,
+                                        "reason":pick.reason,"quote":"这里有一个完整的课堂实例"]
+            let mixed = try JSONSerialization.data(withJSONObject:["decisions":[
+                sample.merging(["id":2,"complete":false]) { _,v in v },
+                sample.merging(["id":1,"reason":""]) { _,v in v },
+                sample.merging(["id":0]) { _,v in v }
+            ]])
+            var failures = [Int:String]()
+            let ok = try CourseTopics.checkedDecisions(mixed,candidates:[pick,pick,pick],sentences:rows,with:provider) { failures[$0] = $1 }
+            try require(ok.count == 1 && failures[2] == "模型判定原话不完整" &&
+                CourseTopics.repairIDs(failures) == [1],"mixed approval, copy error and semantic veto")
+            print("PASS mixed group keeps successful candidate, retries only mismatched copy ID, preserves veto")
+            try check([:],nil)
+            try check(["complete":false],"模型判定原话不完整")
+            try check(["first":-1],"原句范围不符")
+            try check(["reason":""],"标题或推荐理由长度不符")
+            try check(["title":"孩子的选择导致离婚"],"标题或推荐理由缺乏原话支持")
+            try check(["quote":"完整的课堂实例让孩子自己选择"],"引文与连续原话不符")
+            try check(["last":0],"时长不足或时间无效")
+            let old = try JSONDecoder().decode(CourseReviewCheckpoint.self,from:Data(#"{"completedBlocks":1,"checked":1,"ready":[]}"#.utf8))
+            try require(old.rejected == nil,"legacy checkpoint")
+            print("PASS candidate decisions, six distinct rejections, no promotion and legacy checkpoint")
+        }
+        try storyboardChecks()
+        let lessons = (0..<12).map { i in
+            CourseReviewSentence(paragraph:i,start:Double(i),end:Double(i+1),text:"片段\(i) " + String(repeating:"甲",count:1700))
+        }
+        var sourcePages = [String](), levels = 0
+        let result = try await CourseTopics.courseBrief(lessons) { instruction,page,_ in
+            try require(page.count <= 3200,"oversized course page")
+            if instruction.contains("课程转写") {
+                sourcePages.append(page)
+                return try JSONEncoder().encode(["brief":"摘要\(sourcePages.count)" + String(repeating:"乙",count:350)])
+            }
+            levels += 1
+            return try JSONEncoder().encode(["brief":"已合并\(levels)"])
+        }
+        try require(sourcePages == lessons.map(\.text) && levels == 3 && result == "已合并3","partial or reordered course")
+        do {
+            _ = try await CourseTopics.courseBrief(lessons) { _,_,_ in Data(#"{"brief":" "}"#.utf8) }
+            throw URLError(.badServerResponse)
+        } catch is MCPToolError { }
+        print("PASS full course: 12 ordered segments, nested reduction, malformed overview blocked")
+
         try require(CourseClaim.weakOpening("对看看有没有机会去看一下"),"empty question")
         try require(!CourseClaim.weakOpening("孩子为什么不愿沟通"),"named question")
         try require(!Director.automatic("严格按选段剪成短片。\n一字不删") && !Director.automatic("保留开头") &&
@@ -209,7 +320,8 @@ enum DirectorTests {
             guard let review = Director.reviewDraft(original,excerpt:lesson,reason:refusal.reason) else {
                 throw MCPToolError("intact selected speech disappeared")
             }
-            try require(rejects == 3 && review.clips == original.clips &&
+            try require(rejects == 1, "explicit abstention must stop immediately")
+            try require(review.clips == original.clips &&
                         review.courseSelection?.reviewPassed == false &&
                         review.courseSelection?.isEditoriallyComplete(in:review) == false &&
                         original.courseSelection?.reviewPassed == nil,"unverified draft counted as a finished edit")
@@ -345,12 +457,17 @@ enum DirectorTests {
                 let length = ceil(excerpt.time.upperBound * base.fps)/base.fps - start
                 excerpt.install([Clip(trackID:base.videoTracks[0].id,kind:.video,assetID:live.id,start:0,duration:length,sourceStart:start,linkID:link),
                                  Clip(trackID:base.audioTracks[0].id,kind:.audio,assetID:live.id,start:0,duration:length,sourceStart:start,linkID:link)],in:&draft)
-                let outcome = try await ClassroomCut.finish(draft,base:base,request:"只保留原声",model:model,excerpt:excerpt,approvedPick:true) { _ in }
-                let cut = outcome.project
-                try require(cut.courseSelection?.reviewMode == .transcript && cut.courseSelection?.isEditoriallyComplete(in:cut) == true &&
-                            cut.firstFrameCover?.title == excerpt.topic && cut.captions != nil &&
-                            abs(cut.duration-length)<0.04 && base.clips.isEmpty,"one-click cut did not pass")
-                print("PASS video one-click finish, linked sound, caption text, title cover, \(cut.duration)s, no source edits")
+                // A synthetic candidate verdict must never bypass planning or start a real model.
+                let unavailable = HeadlineRoute.command(.init(kind:.chatgpt,executable:nil,model:"test",effort:""))
+                var refused = false
+                do {
+                    _ = try await ClassroomCut.finish(draft,base:base,request:"只保留原声",model:model,
+                                                       excerpt:excerpt,headlineRoute:unavailable,approvedPick:true) { _ in }
+                } catch is Director.NeedsReview { refused = true }
+                catch let error as MCPToolError { refused = error.localizedDescription.contains("未找到") }
+                try require(refused && base.clips.isEmpty && !draft.courseSelection!.isEditoriallyComplete(in:base),
+                            "approved selection bypassed director or changed source")
+                print("PASS unavailable director leaves timeline untouched")
             }
             print("PASS lecture \(doc.headings.count) paragraphs, \(doc.words.count) words, 17:06–17:32, pending/39 hidden, synthetic 90 trial and reader selection")
         }

@@ -3,7 +3,53 @@ import Foundation
 /// Uses the same subtitle model, editing commands and review pass as the timeline and exporter.
 @MainActor
 enum CaptionBoundarySelfTest {
+    private static func pagination() throws {
+        let canvas = ClassroomLayout.window(CGSize(width:720,height:1280)).size
+        var style = CaptionStyle.classroomDefault
+        style.fontName = "STSongti-SC-Regular"
+        func render(_ text:String, pause:Int? = nil, merged:Bool = false,
+                    output:CGSize? = nil, highlight:Bool = false) -> [CaptionLayer] {
+            var style = style
+            style.highlight = highlight
+            var words = text.enumerated().map { i,c -> CaptionBlock.Word in
+                let t = Double(i)*0.15 + (i >= (pause ?? Int.max) ? 0.8 : 0)
+                return .init(start:t,end:t+0.15,text:String(c),source:t,covers:[t])
+            }
+            let end = words.last!.end
+            if merged {
+                words = [.init(start:0,end:end,text:text,source:0,covers:words.map(\.source),
+                               hanTimes:words.map { $0.start..<$0.end })]
+            }
+            let block = CaptionBlock(clipID:UUID(),assetID:UUID(),start:0,end:end,words:words,translation:nil)
+            return CaptionRenderer.layers([block],style:style,output:output ?? canvas)
+        }
+        for text in ["这种压力一直让他处于高压状态","每个家庭都需要学会认真倾听","人与人之间最重要的是互相尊重",
+                     "我们先把这件事情讲清楚然后再讨论下一步应该怎么安排"] {
+            let layers = render(text)
+            let pages = layers.map { $0.words.joined() }
+            let lit = render(text,highlight:true)
+            let highlighted = lit.compactMap { layer in layer.lit.map { layer.words[$0] } }.joined()
+            guard pages.count >= 2, pages.joined() == text, pages.allSatisfy({ $0.count > 2 }),
+                  !text.contains("高压状态") || pages.last?.contains("高压状态") == true,
+                  highlighted == text, zip(layers,layers.dropFirst()).allSatisfy({ $0.end == $1.start }),
+                  render(text,output:ClassroomLayout.window(CGSize(width:1080,height:1920)).size).map({ $0.words.joined() }) == pages
+            else { throw ProjectFileIssue("Unbalanced or missing subtitle: " + pages.joined(separator:" / ")) }
+        }
+        for merged in [false,true] {
+            let split = render("大家先停一下再看",pause:6,merged:merged)
+            guard split.map({ $0.words.joined() }) == ["大家先停一下","再看"],
+                  split[1].start - split[0].end > 0.79 else { throw ProjectFileIssue("Caption bridged a pause") }
+        }
+        guard render("这是第一句。是的").map({ $0.words.joined() }) == ["这是第一句","是的"],
+              render("状态").map({ $0.words.joined() }) == ["状态"],
+              render("增长了3.5倍").map({ $0.words.joined() }) == ["增长了3.5倍"] else {
+            throw ProjectFileIssue("Independent answer or numeric expression lost")
+        }
+        print("PASS balanced screens, intact phrases, highlights, punctuation, pauses and retimed words")
+    }
+
     static func run(_ file: URL?) throws {
+        try pagination()
         func check(_ condition:Bool, _ message:String) throws {
             if !condition { throw ProjectFileIssue(message) }
         }
@@ -102,7 +148,9 @@ enum CaptionBoundarySelfTest {
         let heard = CaptionSpeechAudit.check(real,lines:lines) { _ in nil }
         for line in lines.prefix(3) + lines.suffix(3) { print(String(format:"%.3f–%.3f",line.start,line.end),line.text) }
         if let style = real.captions?.style {
-            let rendered = CaptionRenderer.layers(lines,style:style,output:CGSize(width:real.width,height:real.height))
+            let output = CGSize(width:real.width,height:real.height)
+            let classroom = real.firstFrameCover.map { $0.classroomPlate != nil } ?? (real.classroomBackground == true)
+            let rendered = CaptionRenderer.layers(lines,style:style,output:classroom ? ClassroomLayout.window(output).size : output)
             var previous = ""
             for layer in rendered {
                 let text = layer.words.joined()

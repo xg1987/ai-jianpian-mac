@@ -68,8 +68,8 @@ struct AudienceReviewView: View {
                 VStack(alignment:.leading,spacing:12) {
                     if let response = report.responses[viewer] {
                         Text(viewer.interest + " · " + (response.usedAI
-                            ? "本机 AI 抽读 \(report.samples.count)/\(report.lines.count) 条字幕"
-                            : (running ? "字幕初查，等待本机 AI" : "仅字幕初查，未取得有效 AI 判断")))
+                            ? "\(report.aiSource ?? "AI") 抽读 \(report.samples.count)/\(report.lines.count) 条字幕"
+                            : (running ? "字幕初查，等待语义复核" : "仅字幕初查，未取得有效 AI 判断")))
                             .font(.caption).foregroundStyle(.secondary)
                         card("可能划走", response.leaving, color:.orange, empty:"暂未找到明确的划走风险。")
                         card("愿意继续听", response.staying, color:.teal, empty:"没有找到明确的继续观看理由。")

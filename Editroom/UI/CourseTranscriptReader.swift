@@ -31,6 +31,7 @@ final class CourseReadingDocument {
         let byParagraph = Dictionary(grouping: recommendations, by: \.paragraph)
         var paragraphCharacters = 0
         var sentenceStart = 0
+        var sentenceCharacters = 0
         var previousCharacter: Character?
         let tokens = transcript.words.filter { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
         for (index, token) in tokens.enumerated() {
@@ -41,7 +42,7 @@ final class CourseReadingDocument {
                 if headings.count < topics.count, !topics[headings.count].isEmpty {
                     result.append("    " + topics[headings.count])
                 }
-                if let pick = byParagraph[headings.count]?.first {
+                for pick in byParagraph[headings.count] ?? [] {
                     result.append("    ")
                     let badge = result.length
                     result.append(pick.badge)
@@ -65,14 +66,33 @@ final class CourseReadingDocument {
                                  start: token.start, end: token.end))
             previousCharacter = value.last
             paragraphCharacters += value.count
+            sentenceCharacters += value.count
             let last = index + 1 == tokens.count
             let stop = value.last.map { "。！？.!?".contains($0) } ?? false
             let gap = last ? 0 : tokens[index + 1].start - token.end
             let softBreak = value.last.map { "，；,;".contains($0) } ?? false
-            let endParagraph = last || (stop && (paragraphCharacters >= 140 || (paragraphCharacters >= 85 && gap >= 1.1)))
+            var endParagraph = last || (stop && (paragraphCharacters >= 140 || (paragraphCharacters >= 85 && gap >= 1.1)))
                 || (paragraphCharacters >= 265 && softBreak) || (paragraphCharacters >= 300 && gap >= 0.8)
                 || paragraphCharacters >= 400
-            if stop || endParagraph {
+            var speechBreak = transcript.isWhisper && (gap >= 0.8 ||
+                (token.segmentEnd == true && (sentenceCharacters >= 16 || gap >= 0.35)))
+            // Whisper chunks can end in the middle of a word. A caption's
+            // protected boundary must not become a selectable half-word.
+            if transcript.isWhisper, !last, !stop, (speechBreak || endParagraph), gap < 0.35,
+               paragraphCharacters < 420, sentenceCharacters < 80,
+               value.last.map(ChineseCaptions.isHan) == true,
+               tokens[index+1].text.first.map(ChineseCaptions.isHan) == true {
+                let start = max(sentenceStart,index-9)
+                let context = tokens[start...min(tokens.count-1,index+10)].map {
+                    CaptionBlock.Word(start:$0.start,end:$0.end,text:$0.text,source:$0.start,covers:[$0.start])
+                }
+                if !ChineseCaptions.boundaries(context).contains(index-start) {
+                    endParagraph = false
+                    speechBreak = false
+                }
+            }
+            if stop || endParagraph || speechBreak {
+                sentenceCharacters = 0
                 let firstWord = words[sentenceStart]
                 let range = NSRange(location: firstWord.range.location, length: result.length - firstWord.range.location)
                 sentences.append(Passage(range: range, start: firstWord.start, end: token.end))
@@ -133,6 +153,7 @@ final class CourseReadingDocument {
     func excerpt(for pick: CourseRecommendation, asset: UUID) -> CourseExcerpt? {
         guard let range = range(for: pick), let (time, quote, _) = selection(range) else { return nil }
         return CourseExcerpt(assetID: asset, time: time, text: quote, topic: pick.title, selectionTheme: pick.audienceReview?.theme, selectionAngle: CourseSelectionScore.evaluate(pick,in:reviewSentences)?.angle,
+                             editorialIntent:pick.audienceReview.map { String((pick.reason + " " + $0.takeaway).prefix(145)) },
                              reviewIssue:pick.reviewIssue(in:reviewSentences))
     }
 
@@ -296,6 +317,11 @@ private struct CourseSourceReader: View {
     @ObservedObject private var transcripts = Transcripts.shared
     @ObservedObject private var topics = CourseTopics.shared
     @State private var document: CourseReadingDocument?
+    @State private var reviewingTerms = false
+    @State private var proofTask:Task<Void,Never>?
+    @State private var proofStatus:String?
+    @State private var proofID = UUID()
+    @State private var upgradingTranscript = false
     @State private var courseReading: CourseReadingArchive?
     @State private var selected: CourseExcerpt?
     @State private var mode = CourseReaderMode.fullText
@@ -385,6 +411,7 @@ private struct CourseSourceReader: View {
     }
 
     @AppStorage("magicEnabled") private var magicEnabled = true
+    @State private var exportAccepted = true
     @State private var exportFailure: String?
     @State private var offline = false
 
@@ -442,6 +469,10 @@ private struct CourseSourceReader: View {
                 Text("整课讲稿").font(.system(size: 19, weight: .semibold))
                 Spacer()
                 if let document, !document.words.isEmpty {
+                    if let script = courseReading?.transcript, script.language.hasPrefix("zh"), !offline {
+                        Button("校字与复核") { reviewingTerms = true }
+                            .help("本机复听疑似术语，可手动选择 GPT 核对少量文字。")
+                    }
                     Button { export(document) } label: { Image(systemName: "square.and.arrow.up") }
                         .accessibilityLabel("导出讲稿").help("导出带原片时间的文本")
                 }
@@ -476,6 +507,13 @@ private struct CourseSourceReader: View {
                 }.padding(.horizontal, 20).padding(.bottom, 8)
             }
             Hairline()
+            if let script = courseReading?.transcript, script.language.hasPrefix("zh"), !offline {
+                HStack {
+                    Text(script.recognizer ?? "已有讲稿 · 未用新版 Whisper 转写").lineLimit(1)
+                    Spacer()
+                    Button("Whisper 重识别…") { upgradingTranscript = true }
+                }.font(.caption).foregroundStyle(Theme.textDim).padding(.horizontal,16).padding(.vertical,5)
+            }
             if let document, !document.words.isEmpty {
                 HStack(spacing: 6) {
                     CourseReaderFilters(mode: mode, count: (allPicks == nil || (topics.isGenerating(asset.url) && list.pending.isEmpty)) ? nil : list.pending.count,
@@ -507,12 +545,11 @@ private struct CourseSourceReader: View {
                         }.labelsHidden().pickerStyle(.segmented).frame(maxWidth:215)
                         Spacer()
                         if mode == .pending, topics.recommendations[asset.url] != nil, !topics.isGenerating(asset.url),
-                           let start = document.reviewSentences.first?.start, let end = document.reviewSentences.last?.end,
-                           (allPicks?.count ?? 0) < CourseSelectionScore.target(seconds:end-start) {
+                           !document.reviewSentences.isEmpty, !offline {
                             Button("再找选题") {
                                 topics.generate(document.paragraphs, sentences:document.reviewSentences, source:asset.url, media:asset, fps:model.project.fps,
                                                 file:model.fileURL, reading:courseReading, supplement:true)
-                            }.font(.caption).help("保留已有选段，用当前模型从其余段落找有完整讲解的选题。")
+                            }.font(.caption).help("保留已有选题，重新核对其他不重叠的原话。")
                         }
                     }
                     .padding(.horizontal,16)
@@ -524,6 +561,10 @@ private struct CourseSourceReader: View {
                         Button("视频号数据") { reportsOpen = true }.font(.caption)
                     }.padding(.horizontal,16)
                     .sheet(isPresented:$reportsOpen) { ChannelReportPanel() }
+                    if mode == .pending, !displayed.isEmpty, let reason = topics.emptyReasons[asset.url],
+                       !topics.isGenerating(asset.url), topics.status[asset.url] == nil {
+                        Text(reason).font(.caption).foregroundStyle(Theme.textDim).padding(.horizontal,16)
+                    }
                     recommendationList(document, picks: displayed)
                         .task(id:ExpressionRequest(source:sourceKey,picks:topics.recommendations[asset.url],offline:offline)) {
                             await analyzeExpressions(document)
@@ -550,8 +591,12 @@ private struct CourseSourceReader: View {
                             guard let selected else { return }
                             model.audition(asset, from: selected.time.lowerBound, to: selected.time.upperBound)
                         } label: { Label("试听原声", systemImage: "play.fill") }
-                        .buttonStyle(CourseSelectionButtonStyle(primary: false)).trialTarget("试听原声")
-                        if magicEnabled && mode != .includingCompleted {
+                        .buttonStyle(CourseSelectionButtonStyle(primary: false)).disabled(selected == nil).trialTarget("试听原声")
+                        if magicEnabled, automatic, mode != .includingCompleted, selected != nil || !list.pending.isEmpty {
+                            Toggle("验收后导出",isOn:$exportAccepted).toggleStyle(.checkbox)
+                                .help("通过验收后加入本机导出队列，保存到影片/一宸国学文化/自动成片，每次使用新文件名。")
+                        }
+                        if magicEnabled && mode != .includingCompleted && (!automatic || selected != nil) {
                             Button {
                                 guard let selected, selected.assetID == asset.id else { return }
                                 if mode == .pending {
@@ -560,17 +605,45 @@ private struct CourseSourceReader: View {
                                 }
                                 model.prepareCourseEdit(selected)
                                 if automatic, model.courseExcerpt == selected {
-                                    ClassroomCut.startExcerpt(selected,request:"按选段剪成短片",model:model,approvedPick:true)
+                                    ClassroomCut.startExcerpt(selected,request:"按选段剪成短片",model:model,approvedPick:true,exportAccepted:exportAccepted)
                                 }
                             } label: {
                                 Label(automatic ? "一键智能剪辑" : "交给智能剪辑", systemImage:"wand.and.stars")
                             }
-                            .buttonStyle(CourseSelectionButtonStyle(primary:true)).trialTarget(automatic ? "一键智能剪辑" : "交给智能剪辑")
+                            .buttonStyle(CourseSelectionButtonStyle(primary:true)).disabled(selected == nil).trialTarget(automatic ? "一键智能剪辑" : "交给智能剪辑")
                         }
-                    }.disabled(selected == nil || offline)
+                        if magicEnabled, automatic, selected == nil, !offline, !list.pending.isEmpty {
+                            Button("自动选剪（最多 3 条选题）") {
+                                let picks = ordered(list.pending,doc:document,scores:preferenceScores(list.pending,doc:document,saved:history))
+                                let options = picks.filter { $0.isReady(in:document.reviewSentences) }
+                                    .compactMap { document.excerpt(for:$0,asset:asset.id) }
+                                guard let first = options.first else { return }
+                                model.prepareCourseEdit(first)
+                                if model.courseExcerpt == first {
+                                    ClassroomCut.startExcerpt(first,request:"按选段剪成短片",model:model,
+                                        approvedPick:true,alternatives:Array(options.dropFirst()),exportAccepted:exportAccepted)
+                                }
+                            }.buttonStyle(CourseSelectionButtonStyle(primary:true))
+                            .help("按当前排序依次尝试，首条合格即停止。手动选题只剪指定主题。")
+                        }
+                    }.disabled(offline)
                 }
                 .font(.system(size: 12)).foregroundStyle(Theme.textDim)
                 .padding(.horizontal, 14).padding(.vertical, 10)
+            } else if let proofStatus {
+                VStack(spacing:12) {
+                    if proofTask != nil { ProgressView() }
+                    Text(proofStatus).textSelection(.enabled)
+                    Text("Whisper 在本机复听，GPT 每批只接收最多 12 处术语和附近文字。完成后按当前设置分析讲稿。")
+                        .font(.caption).foregroundStyle(.secondary)
+                    if proofTask == nil {
+                        Button("继续校对") { loadTranscript() }
+                    }
+                    Button("跳过校对，用原稿选题") {
+                        stopProof()
+                        loadTranscript(skipProof:true)
+                    }
+                }.padding().frame(maxWidth:.infinity,maxHeight:.infinity)
             } else {
                 emptyState.frame(maxWidth: .infinity, maxHeight: .infinity)
             }
@@ -585,8 +658,10 @@ private struct CourseSourceReader: View {
             }
             loadTranscript()
         }
+        .onDisappear { stopProof() }
         .onChange(of: topics.status[asset.url]?.title) { _,_ in stepStarted = Date() }
         .onChange(of: route) { _,_ in
+            if proofStatus != nil { stopProof(); loadTranscript(); return }
             guard let document else { return }
             selected = nil
             topics.generate(document.paragraphs,sentences:document.reviewSentences,source:asset.url, media:asset, fps:model.project.fps,
@@ -618,15 +693,81 @@ private struct CourseSourceReader: View {
                 document = CourseReadingDocument(original, topics: topics.titles[asset.url] ?? [], recommendations: pending)
             }
         }
+        .sheet(isPresented:$upgradingTranscript) {
+            if let prior = courseReading?.transcript {
+                WhisperUpgrade(url:asset.url,prior:prior,duration:asset.duration) { fresh in
+                    guard courseReading?.transcript == prior else { throw MCPToolError("讲稿已改变，原稿已保留。") }
+                    try transcripts.promoteWhisper(fresh,replacing:prior,for:asset.url)
+                    reloadReviewed()
+                }
+            }
+        }
+        .sheet(isPresented:$reviewingTerms) {
+            if let script = courseReading?.transcript {
+                CourseSpeechPanel(url:asset.url,script:script) { start,end in
+                    model.audition(asset,from:start,to:end)
+                } save: { edited in
+                    guard courseReading?.transcript == script, model.media.soundURL(asset.id) == asset.url else {
+                        throw MCPToolError("素材或讲稿已改变，请关闭后重新复核。")
+                    }
+                    var confirmed = edited
+                    confirmed.courseProofread = true
+                    try transcripts.saveReviewed(confirmed,replacing:script,for:asset.url)
+                    reloadReviewed()
+                }
+            }
+        }
         .alert("讲稿导出失败", isPresented: Binding(get: { exportFailure != nil }, set: { if !$0 { exportFailure = nil } })) {
             Button("好") { exportFailure = nil }
         } message: { Text(exportFailure ?? "") }
     }
 
-    private func loadTranscript() {
-        guard document == nil else { return }
+    private func reloadReviewed() {
+        topics.transcriptChanged(asset.url)
+        selected = nil
+        courseReading = nil
+        document = nil
+        loadTranscript()
+    }
+
+    private func stopProof() {
+        proofID = UUID()
+        proofTask?.cancel()
+        proofTask = nil
+        proofStatus = nil
+    }
+
+    private func loadTranscript(skipProof:Bool = false) {
+        guard document == nil, proofTask == nil else { return }
         let saved = CourseReadingArchive.read(model.fileURL, assetID: asset.id)
         if let existing = transcripts.transcript(for: asset.url) ?? saved?.transcript {
+            // Never start remote work on an offline or archived transcript.
+            // The course route already authorizes text analysis, not media review.
+            if !skipProof, !offline, CourseTopicRoute.selected == .chatGPT, existing.isWhisper,
+               existing.courseProofread != true, !existing.hasConfirmedTerms,
+               saved?.transcript != existing, transcripts.transcript(for:asset.url) == existing {
+                let run = UUID()
+                proofID = run
+                proofStatus = "正在筛查术语"
+                proofTask = Task { @MainActor in
+                    do {
+                        let result = try await CourseSpeechReview.automatic(existing,url:asset.url,
+                            command:MagicAgent.shared.courseCodexCommand()) { text in
+                                if proofID == run { proofStatus = text }
+                            }
+                        try Task.checkCancellation()
+                        guard proofID == run else { return }
+                        try transcripts.saveReviewed(result,replacing:existing,for:asset.url)
+                        stopProof()
+                        reloadReviewed()
+                    } catch {
+                        guard proofID == run else { return }
+                        proofTask = nil
+                        proofStatus = "校对暂停，原稿已保留。" + error.localizedDescription
+                    }
+                }
+                return
+            }
             let archive = saved.flatMap { $0.transcript == existing ? $0 : nil }
                 ?? CourseReadingArchive(assetID: asset.id, transcript: existing, topics: [])
             let oldTitles = archive.topics
@@ -684,7 +825,10 @@ private struct CourseSourceReader: View {
                         analysisProgress(state).frame(maxWidth: 320).padding(.horizontal, 20)
                     }
                 } else if topics.recommendations[asset.url] != nil {
-                    Text(allPicks?.isEmpty == false ? "本轮通过的选题均已剪辑，可在「已剪辑」中查看。" : "本轮没有通过完整性检查的新选题，可点「再找选题」或从全文选段。")
+                    if allPicks?.isEmpty == true, let reason = topics.emptyReasons[asset.url], topics.status[asset.url] == nil {
+                        Text(reason).multilineTextAlignment(.center).padding(.horizontal,20)
+                    }
+                    Text(allPicks?.isEmpty == false ? "本轮通过的选题均已剪辑，可在「已剪辑」中查看。" : "本轮没有可直接剪辑的新选题，可点「再找选题」或从全文选段。")
                         .multilineTextAlignment(.center).padding(.horizontal,20)
                 } else {
                     Text("推荐尚未生成")
@@ -795,7 +939,7 @@ private struct CourseSourceReader: View {
                         let done = min(seconds, total)
                         let fraction = done / total
                         HStack {
-                            Text("正在本机转写原片")
+                            Text(transcripts.currentLanguage?.hasPrefix("zh") == true ? "Whisper 正在转写原片" : "正在本机转写原片")
                             Spacer()
                             Text("\(Int((fraction * 100).rounded(.down)))%").monospacedDigit()
                         }
@@ -803,7 +947,7 @@ private struct CourseSourceReader: View {
                         Text("已处理 \(CourseReadingDocument.clock(done)) / \(CourseReadingDocument.clock(total))")
                             .font(.caption).monospacedDigit()
                     } else {
-                        Text("正在本机转写原片")
+                        Text(transcripts.currentLanguage?.hasPrefix("zh") == true ? "Whisper 正在转写原片" : "正在本机转写原片")
                         Text("已处理 \(CourseReadingDocument.clock(seconds))").monospacedDigit()
                     }
                 case .waitingForPlayback: Label("等待当前播放结束后转写", systemImage: "pause.circle")

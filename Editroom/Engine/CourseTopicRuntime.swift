@@ -70,6 +70,9 @@ final class CourseTopicRuntime {
     }
 
     func endpoint() async throws -> URL {
+        guard CourseTopicRoute.selected == .local else {
+            throw MCPToolError("当前选用在线模型，禁止自动启动本机千问。")
+        }
         if let startup { return try await startup.value }
         if server?.isRunning == true { return base }
         let task = Task { try await start() }
@@ -95,6 +98,10 @@ final class CourseTopicRuntime {
             prepare.waitUntilExit()
             guard prepare.terminationStatus == 0 else { throw URLError(.cannotLoadFromNetwork) }
         }.value
+        try Task.checkCancellation()
+        guard CourseTopicRoute.selected == .local else {
+            throw MCPToolError("选题模型已切换，已取消启动本机千问。")
+        }
         let child = Process()
         child.executableURL = binary
         child.arguments = ["serve"]
@@ -123,6 +130,7 @@ final class CourseTopicRuntime {
     }
 
     func stop() {
+        startup?.cancel()
         if server?.isRunning == true { server?.terminate() }
         server = nil
     }

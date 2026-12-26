@@ -104,7 +104,7 @@ enum SelfTest {
                     model.mutate { $0 = p }
                     let before = model.project
                     let words = HeadlinePlan.transcript(CaptionLayout.blocks(before) { model.media.transcript($0.id) })
-                    let plan = try await HeadlinePlan.generate(words,seed:nil) { log($0) }
+                    let plan = try await HeadlinePlan.generate(words,seed:nil,route:CourseTopics.shared.editingRoute()) { log($0) }
                     guard let pick = plan.picks.first, plan.picks.allSatisfy({ HeadlinePlan.valid($0,source:words) }),
                           let cover = before.firstFrameCover?.replacingClassroomTitle(pick.title) else { exit(2) }
                     let sample = "大家都觉得这个餐饮属火，不对属水。因为火运嘛。"
@@ -794,7 +794,7 @@ enum SelfTest {
         #if HEADLINE_FIXTURE
         let route = try HeadlineFixture.route(for:asset, model:model)
         #else
-        let route:HeadlineRoute = useChatGPT ? MagicAgent.shared.headlineRoute(for:.chatgpt) : .local
+        let route = try CourseTopics.shared.editingRoute()
         #endif
         if useChatGPT {
             guard case .command(let command) = route, command.kind == .chatgpt else {
@@ -874,7 +874,8 @@ enum SelfTest {
         let pickedTitle = base.firstFrameCover?.title ?? base.clips.first(where: { $0.kind == .text })?.text.string.components(separatedBy: .newlines).joined() ?? "课堂观点"
         let request = "按选题完成这条课堂成片，音乐用《良宵引》，特效音用《按键轻响》，标题为“" + pickedTitle + "”。"
         try check(ClassroomCut.applies(base: base, draft: base, request: request), "Completion was skipped")
-        let result = try await ClassroomCut.finish(fresh, base: base, request: request, model: model) { log($0) }
+        let route = try CourseTopics.shared.editingRoute()
+        let result = try await ClassroomCut.finish(fresh, base: base, request: request, model: model, headlineRoute:route) { log($0) }
         let p = result.project
         try check(p.firstFrameCover?.classroomPlate != nil && p.firstFrameCover?.titleStyle?.fixedClassroomHeading == true, "Missing fixed title")
         try check(p.firstFrameCover?.title == pickedTitle, "Requested heading differs")
@@ -899,7 +900,7 @@ enum SelfTest {
             try check(abs(clip.sourceStart + clip.sourceLength - final.sourceStart - final.sourceLength) < 0.001 &&
                       abs(final.end - clip.end - lead) < 0.001, "Speech opening desynchronized timeline")
         }
-        let again = try await ClassroomCut.finish(p, base: p, request: request, model: model) { _ in }
+        let again = try await ClassroomCut.finish(p, base: p, request: request, model: model, headlineRoute:route) { _ in }
         try check(again.project == p, "Repeated finish changed the cut")
         let show = MCPDraft.resultPlan(base: base, edits: [.change(nil, "课堂成片") { $0 = p }])
         var played = show.base

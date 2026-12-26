@@ -158,6 +158,7 @@ enum ChineseCaptions {
         ("生弱(?=的|小|庚金|甲木|八字|命)", "身弱"),
         ("(?<=小)更金|(?<=身弱的)更金", "庚金"),
         ("地卖(?=导引)", "地脉"),
+        ("(?<=奇门遁甲的甲木)朵根金", "躲庚金"),
         ("(?<=地脉)倒引", "导引"),
         ("(?<=不)在(?=说|做|去|来|看|想|问|提|怕|管|理|纠结|内耗|焦虑)", "再"),
         ("(?<=不要)在(?=纠结|内耗|焦虑|害怕|犹豫|怀疑|等|拖|看|想|说|问)", "再"),
@@ -192,9 +193,20 @@ enum ChineseCaptions {
         let original = words.map(\.text).joined()
         let text = NSMutableString(string: original)
         let range = NSRange(location: 0, length: text.length)
+        var locked = IndexSet()
+        if !protected.isEmpty {
+            var offset = 0
+            for word in words {
+                let end = offset + word.text.utf16.count
+                if protected.contains(word.source) { locked.insert(integersIn:offset..<end) }
+                offset = end
+            }
+        }
         var changed = false
         for (regex, replacement) in rules {
             for m in regex.matches(in: original, range: range) {
+                guard replacement.utf16.count == m.range.length,
+                      !locked.intersects(integersIn:m.range.location..<NSMaxRange(m.range)) else { continue }
                 text.replaceCharacters(in: m.range, with: replacement)
                 changed = true
             }
@@ -206,6 +218,22 @@ enum ChineseCaptions {
             if !protected.contains(words[i].source) { words[i].text = text.substring(with: NSRange(location: offset, length: length)) }
             offset += length
         }
+    }
+
+    // A direct address after a classroom prompt can start a quotation even
+    // when the recognizer assigns the entire pause to its first character.
+    // Split only BETWEEN source words. Never invent punctuation or move audio.
+    static func dialogueBreak(before index: Int, in words: [CaptionBlock.Word]) -> Bool {
+        guard index > 0, words.indices.contains(index), words[index].source != words[index-1].source,
+              let first = words[index].text.first, "儿女孩妈爸老同小就".contains(first) else { return false }
+        let right = words[index...].prefix(10).map(\.text).joined()
+        let left = words[..<index].suffix(16).map(\.text).joined()
+        if right.hasPrefix("就这种") && ["爸妈","父母","我妈","我爸"].contains(where:left.hasSuffix) { return true }
+        if right.hasPrefix("妈") || right.hasPrefix("爸") {
+            if left.range(of:#"(?:儿子|女儿|孩子)[，,]?你(?:要)?好好(?:学|学习|读书)$"#,options:.regularExpression) != nil { return true }
+        }
+        guard right.range(of: #"^(?:儿子|女儿|孩子|妈妈|爸爸|老师|同学们|小朋友)[，,：:]?(?:你|您|咱们|我|别|请|要|好好)"#,options:.regularExpression) != nil else { return false }
+        return left.range(of: #"(?:大家|同学们|我们|你们|各位)(?:来|先)?(?:判断|想|听|看)(?:一下|一想|一听|一看)$|(?:他|她|我|妈妈|爸爸|家长|老师)(?:就|会|跟.{1,4})?说[：:]?$"#, options:.regularExpression) != nil
     }
 
     static func boundaries(_ words: [CaptionBlock.Word]) -> Set<Int> {
@@ -226,12 +254,51 @@ enum ChineseCaptions {
                 noSplit.add(in: NSRange(location: m.range.location + 1, length: m.range.length - 1))
             }
         }
+        // Keep productive complements and suffixes attached even when the
+        // tokenizer treats them as independent words. Only within one run.
+        let range = NSRange(location:0,length:text.utf16.count)
+        func bind(_ span:NSRange) {
+            if span.length > 1 { noSplit.add(in:NSRange(location:span.location+1,length:span.length-1)) }
+        }
+        for pattern in [#"\p{Han}不(?:了|到|动|起|完|懂|开|下|住|进|出)\p{Han}{1,3}?(?=的话)"#,
+                        #"\p{Han}(?:不[了到动起完懂开下住进出]|得[到动起完懂下住进出])"#,
+                        #"\p{Han}(?:类|型|式)的"#, #"不太(?:建议|适合|可能|愿意|清楚)"#] {
+            if let re = try? NSRegularExpression(pattern:pattern) {
+                for m in re.matches(in:text,range:range) { bind(m.range) }
+            }
+        }
+        // A determiner belongs with the following noun in the same speech
+        // run. Prevent a break immediately before or after its classifier.
+        if let det = try? NSRegularExpression(pattern:#"[这那](?:种|些|个|位|件|类|份|段|条|本|次)(?=\p{Han})"#) {
+            for m in det.matches(in:text,range:range) {
+                noSplit.add(in:NSRange(location:m.range.location+1,length:m.range.length))
+            }
+        }
+        // Discover adjacent parallel clauses with the same verb and noun.
+        // A list can wrap between entries, never at the repeated 的 + noun.
+        var joins = Set<Int>()
+        if let re = try? NSRegularExpression(pattern:#"(?=(\p{Han})\p{Han}{1,3}?(的\p{Han}{1,3}?)\1\p{Han}{1,3}?\2)"#) {
+            for m in re.matches(in:text,range:range) {
+                guard (m.range.location == 0 || ends.contains(m.range.location)),
+                      ends.contains(NSMaxRange(m.range(at:2))), !joins.contains(m.range.location) else { continue }
+                let verb = NSRegularExpression.escapedPattern(for:(text as NSString).substring(with:m.range(at:1)))
+                let noun = NSRegularExpression.escapedPattern(for:(text as NSString).substring(with:m.range(at:2)))
+                guard let entry = try? NSRegularExpression(pattern:verb + #"\p{Han}{1,3}?"# + noun) else { continue }
+                var at = m.range.location
+                while at < range.length, let hit = entry.firstMatch(in:text,options:.anchored,range:NSRange(location:at,length:range.length-at)) {
+                    guard ends.contains(NSMaxRange(hit.range)) else { break }
+                    bind(hit.range)
+                    at = NSMaxRange(hit.range)
+                    joins.insert(at)
+                }
+            }
+        }
         var offset = 0
         var allowed = Set<Int>()
         for i in words.indices.dropLast() {
             offset += words[i].text.utf16.count
             guard !noSplit.contains(offset), let next = words[i + 1].text.first, !next.isPunctuation else { continue }
-            if ends.contains(offset) || words[i].text.last?.isPunctuation == true { allowed.insert(i) }
+            if ends.contains(offset) || joins.contains(offset) || words[i].text.last?.isPunctuation == true { allowed.insert(i) }
         }
         return allowed
     }
@@ -597,7 +664,7 @@ enum CaptionLayout {
         let byChars = Int((Double(total) / Double(charLimit)).rounded(.up))
         // In a recovered phrase, a separate trailing comma can span a long silence.
         // Hold the subtitle through it without splitting a short spoken phrase in two.
-        let speechEnd = recovered ? run.last { word in
+        let speechEnd = (recovered || chinese) ? run.last { word in
             word.text.contains { !$0.isPunctuation && !$0.isWhitespace }
         }?.end ?? last.end : last.end
         let byTime = Int(((speechEnd - first.start) / maxSeconds).rounded(.up))
@@ -618,6 +685,11 @@ enum CaptionLayout {
                 if chinese {
                     let upcoming = run[(i+1)..<min(i+5, run.count)].map(\.text).joined()
                     if ["因为", "所以", "但是", "不过", "如果", "虽然", "而且", "其实", "就是", "那么", "第几", "真有吗", "大家", "接下来", "也就是说"].contains(where: upcoming.hasPrefix) { score -= 4 }
+                    // Prefer a balanced parallel phrase (e.g. 卖房卖地) on the same row.
+                    let pairs = Array(upcoming)
+                    if pairs.count == 4, pairs[0] == pairs[2], pairs[0] != pairs[1], pairs[1] != pairs[3] { score -= 3 }
+                    if ["就这种","就这样","就因为"].contains(where:upcoming.hasPrefix) { score -= 2 }
+                    if ["这种","那种","这些","那些"].contains(where:upcoming.hasPrefix) { score -= 3 }
                     score -= min(0.5, max(0, run[i+1].start - run[i].end)) * 8
                     if total - ends[i] <= 2 { score += 6 }
                 }
@@ -629,7 +701,9 @@ enum CaptionLayout {
                 let score = scoreAt(i)
                 if score < bestScore { bestScore = score; best = i }
             }
-            if best == nil {
+            // A duration target is soft. Do not split a protected Chinese
+            // unit just because there are fewer safe boundaries than screens.
+            if best == nil && !chinese {
                 for i in from...upper where run[i].source != run[i + 1].source {
                     if let next = run[i + 1].text.first, next.isPunctuation { continue }
                     let score = scoreAt(i)
@@ -746,21 +820,27 @@ enum CaptionLayout {
         // Runs of talking: broken by a pause or the end of a sentence. Each run is then cut into as few
         // even phrases as keep each one short, so no word is left on its own.
         var runs: [[CaptionBlock.Word]] = []
-        for w in heard {
+        for (index,w) in heard.enumerated() {
             if let current = runs.last, let last = current.last {
                 let isChinese = refine && (w.text.contains(where: ChineseCaptions.isHan) || current.contains { $0.text.contains(where: ChineseCaptions.isHan) })
                 let currentChars = current.reduce(0) { $0 + $1.text.count }
-                let pauseLimit = (isChinese && currentChars >= 4) ? chinesePause : pause
+                let pauseLimit = isChinese ? chinesePause : pause
                 let sentenceBreak = last.text.last.map { ".?!。！？".contains($0) } == true
                 let clauseBreak = isChinese && currentChars >= 5 && last.text.last.map { "，,；：".contains($0) } == true
-                if w.start - last.end < pauseLimit && !sentenceBreak && !clauseBreak {
+                // A delayed comma belongs to its preceding phrase, never a caption by itself.
+                if isChinese, w.text.allSatisfy({ "，。！？：；、".contains($0) }), w.start-last.end <= 1 {
+                    runs[runs.count-1].append(w)
+                    continue
+                }
+                if w.start - last.end < pauseLimit && !sentenceBreak && !clauseBreak &&
+                    !(isChinese && ChineseCaptions.dialogueBreak(before:index,in:heard)) {
                     runs[runs.count - 1].append(w)
                     continue
                 }
             }
             runs.append([w])
         }
-        let protected = Set(fixes.map(\.start))
+        let protected = Set(fixes.map(\.start)).union(words[range].compactMap { $0.originalSpelling == nil ? nil : $0.start })
         let groups = runs.flatMap { run -> [[CaptionBlock.Word]] in
             var run = run
             let chinese = refine && run.contains { $0.text.contains(where: ChineseCaptions.isHan) }

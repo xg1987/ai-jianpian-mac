@@ -293,7 +293,7 @@ enum ContinuityTests {
             var blank = baseline
             blank.clips = []
             blank.courseSelection = nil
-            let result = try await ClassroomCut.finish(baseline,base:blank,request:"严格按选段剪成短片。\n不要封面，只保留原声",model:model,excerpt:excerpt) { _ in }
+            let result = try await ClassroomCut.finish(baseline,base:blank,request:"严格按选段剪成短片。\n不要封面，只保留原声",model:model,excerpt:excerpt,headlineRoute:.local) { _ in }
             print("ClassroomCut.finish",result.summary)
             for video in result.project.clips.filter({ $0.kind == .video }).sorted(by:{ $0.start < $1.start }) {
                 print("EDL",video.start,video.sourceStart,video.duration)

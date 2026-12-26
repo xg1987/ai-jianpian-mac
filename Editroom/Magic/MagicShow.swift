@@ -332,7 +332,7 @@ final class MagicShow: NSObject {
                 if ClassroomCut.applies(base: model.project, draft: proposed, request: request) {
                     let snapshot = model.project
                     do {
-                        let finished = try await ClassroomCut.finish(proposed, base: snapshot, request: request, model: model, excerpt: snapshot.courseSelection) { state.status = $0 }
+                        let finished = try await ClassroomCut.finish(proposed, base: snapshot, request: request, model: model, excerpt: snapshot.courseSelection, headlineRoute: snapshot.courseSelection == nil ? .local : CourseTopics.shared.editingRoute()) { state.status = $0 }
                         guard run == runID else { return }
                         guard model.project == snapshot else {
                             state.busy = false; state.status = nil; MagicThinking.current?.end()

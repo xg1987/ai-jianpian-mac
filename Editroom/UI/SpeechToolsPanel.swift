@@ -15,7 +15,25 @@ struct SpeechToolsPanel: View {
     @State private var expandedLanguage: String?
     @State private var refine = true
     @State private var forceReread = false
+    @AppStorage(CourseTopicRoute.key) private var proofModel = CourseTopicRoute.selected.rawValue
     @State private var aiProofread = false
+    private struct Pending: Identifiable {
+        let asset: MediaAsset
+        let url: URL
+        let script: Transcript
+        var id: UUID { asset.id }
+    }
+    @State private var pending: Pending?
+    @State private var reviewResult: Transcript?
+    @State private var reviewContinuation: CheckedContinuation<Transcript?,Never>?
+    @State private var panelVisible = false
+
+    private func finishReview() {
+        let waiting = reviewContinuation
+        reviewContinuation = nil
+        waiting?.resume(returning:reviewResult)
+        reviewResult = nil
+    }
     @State private var replace = false
     @State private var editingWords = false
     @State private var draft = ""
@@ -54,8 +72,12 @@ struct SpeechToolsPanel: View {
                     Divider()
                     Toggle("智能去水词", isOn: $clean)
                     Toggle("字幕纠错与断句", isOn: $refine)
-                    Toggle("AI 语义精修错别字", isOn: $aiProofread)
-                    Toggle("重新识别原声（忽略缓存）", isOn: $forceReread)
+                    Toggle("Whisper 识别后校字 · 可选 GPT", isOn: $aiProofread)
+                        .onChange(of:proofModel) { _,_ in aiProofread = false }
+                    if aiProofread {
+                        Text("仅在复核窗口点击 GPT 校对时发送少量候选文字。需在选题中选择 ChatGPT。").font(.caption)
+                    }
+                    Toggle("重新识别原声（替换缓存及已确认术语）", isOn: $forceReread)
                     Toggle("自动剪停顿", isOn: $removePauses)
                     if targets.isEmpty { Text("请先将有声音的视频或音频加入时间线").foregroundStyle(Theme.textDim) }
                 }.padding(14).frame(maxWidth: .infinity, alignment: .leading)
@@ -75,14 +97,28 @@ struct SpeechToolsPanel: View {
         }
         .font(EditingLibrary.directoryFont).buttonStyle(LibraryActionButtonStyle())
         .toggleStyle(.checkbox).tint(Self.accent).disabled(running)
+        .onDisappear {
+            panelVisible = false
+            pending = nil
+            finishReview()
+        }
+        .sheet(item:$pending,onDismiss:finishReview) { request in
+            CourseSpeechPanel(url:request.url,script:request.script,captionName:request.asset.name) { start,end in
+                model.audition(request.asset,from:start,to:end)
+            } save: { result in
+                guard reviewContinuation != nil else { throw PanelError("字幕识别已结束。") }
+                reviewResult = result
+            }
+        }
         .onAppear {
+            panelVisible = true
             highlight = model.project.captions?.style.highlight ?? true
             refine = model.project.captions?.refineChinese ?? true
         }
         .sheet(isPresented: $editingWords) {
             VStack(alignment: .leading, spacing: 12) {
                 Text("自定义词汇识别")
-                Text("每行输入一个人名、地名或专业词。")
+                Text("每行一个人名、地名或术语。中文 Whisper 转写后按词库筛查，不自动替换。")
                 TextEditor(text: $draft).frame(width: 310, height: 125)
                 HStack { Spacer(); Button("取消") { editingWords = false }
                     Button("保存") { vocabulary = draft; editingWords = false }.keyboardShortcut(.defaultAction) }
@@ -133,6 +169,7 @@ struct SpeechToolsPanel: View {
         guard !running, Transcripts.available else { return }
         let base = model.project, document = model.fileURL, selected = targets
         guard !selected.isEmpty else { return }
+        let proof = aiProofread, selection = proofModel
         running = true
         message = "正在识别原声…"
         await Task.yield()
@@ -153,13 +190,27 @@ struct SpeechToolsPanel: View {
                 guard let supported = await Transcripts.supportedLocale(locale) else {
                     throw PanelError("本机不支持所选识别语言，请选择其他源语言。")
                 }
+                if supported.language.languageCode?.identifier == "zh" { message = "正在准备 Whisper 转写…" }
                 let expectedTag = Transcripts.vocabularyDigest(words, locale: supported)
-                if !forceReread, words.isEmpty, let cached = model.media.transcript(id),
-                   Locale(identifier: cached.language) == supported, cached.vocabularyTag == expectedTag {
+                let before = model.media.transcript(id)
+                if !forceReread, let cached = before,
+                   Locale(identifier: cached.language).language.languageCode == supported.language.languageCode,
+                   (cached.hasConfirmedTerms || (cached.isWhisper && Locale(identifier:cached.language).language.script == supported.language.script)
+                    || (supported.language.languageCode?.identifier != "zh" && Locale(identifier:cached.language) == supported && cached.vocabularyTag == expectedTag)) {
                     scripts[id] = cached
                 } else if let result = try await Transcripts.read(url, locale: supported, vocabulary: words) {
+                    guard model.fileURL == document, model.project == base,
+                          model.media.soundURL(id) == url, model.media.transcript(id) == before
+                    else { throw PanelError("转写期间素材、讲稿或工程发生了变化，未覆盖现有字幕。") }
                     scripts[id] = result
-                    Transcripts.shared.cache(result, for: url)
+                    if let before, result.isWhisper, before.language.hasPrefix("zh") {
+                        // The new track owns its transcript. Never silently replace a
+                        // pre-Whisper course or its manually edited shared text.
+                        if forceReread {
+                            try Transcripts.shared.promoteWhisper(result,replacing:before,for:url)
+                            CourseTopics.shared.transcriptChanged(url)
+                        }
+                    } else { Transcripts.shared.cache(result, for: url) }
                 } else { throw PanelError("无法读取原声，请检查素材后重试。") }
             }
             var next = base
@@ -198,13 +249,34 @@ struct SpeechToolsPanel: View {
             }
             var blocks = CaptionLayout.blocks(next) { model.media.transcript($0.id) }.filter { ids.contains($0.assetID) }
             guard !blocks.isEmpty else { throw PanelError("这段原声没有识别出字幕，请核对源语言和声音。") }
-            if aiProofread {
-                message = "正在 AI 精修错别字…"
-                let fixes = await CaptionProofreader.proofread(blocks: blocks)
-                for (block, fixed) in fixes { next.setCaptionText(block, to: fixed) }
-                if !fixes.isEmpty {
-                    blocks = CaptionLayout.blocks(next) { model.media.transcript($0.id) }.filter { ids.contains($0.assetID) }
+            if proof {
+                for id in ids {
+                    guard let asset = base.asset(id), let script = scripts[id], script.language.hasPrefix("zh"),
+                          let url = model.media.soundURL(id) else { continue }
+                    // A caption block can straddle a blade cut. Limit even its context to the selection.
+                    let ranges = base.clips.filter { $0.assetID == id && selected.contains($0.id) }
+                        .map { $0.sourceStart..<($0.sourceStart + max(0,$0.sourceLength)) }
+                    let visible = Set(blocks.filter { $0.assetID == id && !$0.clippedMerge && $0.pieceKey == nil }
+                        .flatMap { $0.words.map(\.source) }.filter { time in ranges.contains { $0.contains(time) } })
+                    let locked = Set((next.captionFixes?[id] ?? []).map(\.start))
+                    guard !visible.isEmpty else { continue }
+                    guard panelVisible, aiProofread, selection == CourseTopicRoute.selected.rawValue,
+                          model.project == base, model.fileURL == document else { throw PanelError("字幕或模型已变更。") }
+                    let scope = CaptionProofreader.scoped(script,visible:visible,locked:locked)
+                    message = "正在复核字幕术语…"
+                    let result = await withCheckedContinuation { continuation in
+                        reviewContinuation = continuation
+                        pending = Pending(asset:asset,url:url,script:scope)
+                    }
+                    guard panelVisible, model.project == base, model.fileURL == document,
+                          model.media.soundURL(id) == url else { throw PanelError("素材或工程已变更。") }
+                    if let result {
+                        let updated = try CaptionProofreader.merged(result,into:script)
+                        next.captions?.recognition?[id] = updated
+                        scripts[id] = updated
+                    }
                 }
+                blocks = CaptionLayout.blocks(next) { model.media.transcript($0.id) }.filter { ids.contains($0.assetID) }
             }
             var translated = next.captions?.translations ?? [:]
             for id in ids {
@@ -224,7 +296,8 @@ struct SpeechToolsPanel: View {
             next.captions?.translations = translated.isEmpty ? nil : translated
             guard model.fileURL == document, model.project == base else { throw PanelError("工程已更改，请在当前时间线上重新识别。") }
             model.mutate { $0 = next }
-            message = "识别完成，C\(next.captionRowCount) 共 \(blocks.count) 条字幕。" + cutResult
+            let sources = Set(scripts.values.map { $0.recognizer ?? "已有转写" }).sorted().joined(separator:" / ")
+            message = sources + " · 识别完成，C\(next.captionRowCount) 共 \(blocks.count) 条字幕。" + cutResult
         } catch { message = error.localizedDescription }
     }
 

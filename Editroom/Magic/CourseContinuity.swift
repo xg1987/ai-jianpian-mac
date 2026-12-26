@@ -153,14 +153,104 @@ enum CourseContinuity {
 }
 
 extension CourseContinuity {
-    /// Check every splice, including jumps hidden by a continuous caption layout.
-    static func inspect(_ project: Project, lines: [CaptionBlock], transcript: (UUID) -> Transcript?) -> [Finding] {
+    // A preview can veto a title, never certify it. Rebuild from the final
+    // audible timeline at inspection time, including reviewed Q&A evidence.
+    struct TitleContext {
+        let combined, tail, tailTranscript: String
+        let end: Double
+        var timelineWords:String?
+        private let spokenText:String
+        private let tailStart:Int
+        var timelineLead:String?
+        var proof:ReviewedQuestion?
+
+        // Rebuild after timeline changes. Never infer a verified exchange from a title.
+        @MainActor static func timeline(_ p:Project, lines:[CaptionBlock], script:Transcript?) throws -> Self {
+            let row = lines.map(\.row).min()
+            let spoken = lines.filter { $0.row == row }
+            guard let last = CourseContinuity.voices(p).last, !spoken.isEmpty else {
+                throw MCPToolError("缺少实际原声或字幕，无法核验标题。")
+            }
+            var context = Self(spoken:spoken,end:last.end)
+            context.timelineWords = HeadlinePlan.transcript(lines)
+            context.timelineLead = ClassroomDirector.speech(lines,until:8)
+            if let scope = p.courseSelection, let proof = scope.reviewedQuestion {
+                guard let script = p.captions?.recognition?[scope.assetID] ?? script,
+                      proof.matches(p,lines:lines,script:script) else {
+                    throw MCPToolError("问答原声或字幕发生变化，不能继承原题核验。")
+                }
+                context.proof = proof
+            }
+            return context
+        }
+
+        @MainActor func issue(_ title:String, audience:Bool, joint:HeadlinePlan.JointProof? = nil) -> String? {
+            if let words = timelineWords, let lead = timelineLead,
+               !ClassroomDirector.promise(title,source:words,lead:lead,retained:words) {
+                return "实际开场未兑现标题"
+            }
+            if let line = unanswered(title,verified:proof,audience:audience,joint:joint).first {
+                return "片尾回应不足「" + line + "」"
+            }
+            return nil
+        }
+
+        init(spoken:[CaptionBlock], end:Double) {
+            self.end = end
+            spokenText = HeadlinePlan.transcript(spoken)
+            combined = key(spoken.map(\.text).joined())
+            let closing = spoken.filter { $0.end >= end - min(30,max(10,end*0.3)) }
+            tailStart = spoken.count - closing.count
+            tailTranscript = HeadlinePlan.transcript(closing)
+            tail = key(tailTranscript)
+        }
+
+        func unanswered(_ title:String, verified:ReviewedQuestion? = nil, audience:Bool = false, joint:HeadlinePlan.JointProof? = nil) -> [String] {
+            guard !combined.isEmpty else { return [] }
+            let reviewedPayoff = joint.map {
+                audience && $0.payoff.first >= tailStart && $0.evidence(for:title,in:spokenText) != nil
+            } ?? false
+            var missing = [String]()
+            for line in title.split(whereSeparator:\.isNewline) {
+                let clause = key(String(line))
+                // An interrogative stays a promise when a generator omits
+                // punctuation or uses an ASCII question mark.
+                let question = line.contains("？") || line.contains("?") ||
+                    ["吗","是吧","对吧","对不对","行不行"].contains(where:clause.hasSuffix) ||
+                    ["为何","为什么","怎么","如何","还是","能否","能不能","可不可以","要不要"].contains(where:clause.contains)
+                guard question else { continue }
+                var topic = clause
+                for word in ["究竟","为什么","为何","怎么","如何","还是","到底","能否","是不是","我们","你们","什么","老师","真的"] {
+                    topic = topic.replacingOccurrences(of:word,with:"")
+                }
+                let pairs = zip(topic,topic.dropFirst()).map { String([$0,$1]) }
+                    .filter { !["一个","这个","就是","可以","没有","自己","应该","重要"].contains($0) }
+                guard !pairs.isEmpty else { continue }
+                let hits = pairs.filter { combined.contains($0) }
+                let explicitReply = verified.map { proof in
+                    audience && title == proof.title && clause == key(proof.question) && tail.contains(key(proof.answer))
+                } ?? false
+                if HeadlinePlan.unsupportedRelation(clause,evidence:combined) || hits.isEmpty ||
+                    (end > 30 && !hits.contains(where:tail.contains) && !explicitReply && !reviewedPayoff) {
+                    missing.append(String(line))
+                }
+            }
+            return missing
+        }
+    }
+
+    private static func voices(_ project:Project) -> [Clip] {
         let voice = project.defaultCaptionTargets
-        let clips = project.clips.filter { c in
+        return project.clips.filter { c in
             guard voice.contains(c.id), c.playsSource, !c.playsBackwards, let track = project.track(c.trackID)
             else { return false }
             return project.isAudible(track) && c.gainDB + track.gainDB > -60
         }.sorted { $0.start < $1.start }
+    }
+
+    /// Check every splice, including jumps hidden by a continuous caption layout.
+    static func inspect(_ project: Project, lines: [CaptionBlock], transcript: (UUID) -> Transcript?) -> [Finding] {
+        let clips = voices(project)
         guard let last = clips.last else { return [] }
         let row = lines.map(\.row).min()
         let spoken = lines.filter { $0.row == row }
@@ -169,6 +259,12 @@ extension CourseContinuity {
             if !findings.contains(where:{ $0.issue == issue && abs($0.time-t) < 5 && (issue != .payoff || $0.message == message) }) {
                 findings.append(Finding(issue:issue,time:t,message:message))
             }
+        }
+        let verified = project.courseSelection.flatMap { scope -> ReviewedQuestion? in
+            guard let proof = scope.reviewedQuestion,
+                  let script = project.captions?.recognition?[scope.assetID] ?? transcript(scope.assetID),
+                  proof.matches(project,lines:lines,script:script) else { return nil }
+            return proof
         }
         var previous: Clip?
         var scripts = [UUID: Transcript]()
@@ -219,7 +315,7 @@ extension CourseContinuity {
                     add(.context,c.start,"时间问题没有说明计时起点或事件，请核对前面提问的对象。")
                 }
                 if jump, abs(gap) > 2 || previous?.assetID != id {
-                    if abs(gap) > 30 || previous?.assetID != id {
+                    if (abs(gap) > 30 && verified == nil) || previous?.assetID != id {
                         let skipped = previous?.assetID != id ? "更换了原片" :
                             String(format:gap > 0 ? "向前跳过 %.1f 秒" : "回到此前 %.1f 秒",abs(gap))
                         add(.transition,c.start,skipped+"，请核对是否仍是同一人、同一问题，有没有跳过否定或修正。")
@@ -265,24 +361,13 @@ extension CourseContinuity {
             }
         }
         let title = project.firstFrameCover?.title ?? ""
-        let combined = key(spoken.map(\.text).joined())
-        let tail = key(spoken.filter { $0.end >= last.end - min(30, max(10,last.end*0.3)) }.map(\.text).joined())
-        if !combined.isEmpty {
-            for line in title.split(whereSeparator:\.isNewline) {
-                let clause = key(String(line))
-                guard ["为何","为什么","怎么","如何","还是","能否"].contains(where:clause.contains) || line.contains("？") else { continue }
-                var topic = clause
-                for word in ["究竟","为什么","为何","怎么","如何","还是","到底","能否","是不是","我们","你们","什么","老师","真的"] {
-                    topic = topic.replacingOccurrences(of:word,with:"")
-                }
-                let pairs = zip(topic,topic.dropFirst()).map { String([$0,$1]) }
-                    .filter { !["一个","这个","就是","可以","没有","自己","应该","重要"].contains($0) }
-                guard !pairs.isEmpty else { continue }
-                let hits = pairs.filter { combined.contains($0) }
-                if HeadlinePlan.unsupportedRelation(clause,evidence:combined) || hits.isEmpty || (last.end > 30 && !hits.contains(where:tail.contains)) {
-                    add(.payoff,max(0,last.end-4),"回听片尾，核对「\(line)」有没有得到回应。若片内依据不足，收窄标题。")
-                }
-            }
+        let context = TitleContext(spoken:spoken,end:last.end)
+        let selected = project.firstFrameCover?.headlinePlan?.checked().picks.first {
+            $0.title == title && $0.audienceVerified == true
+        }
+        let unsupported = context.unanswered(title,verified:verified,audience:selected != nil,joint:selected?.proof)
+        for line in unsupported {
+            add(.payoff,max(0,last.end-4),"回听片尾，核对「\(line)」有没有得到回应。若片内依据不足，收窄标题。")
         }
         return findings
     }

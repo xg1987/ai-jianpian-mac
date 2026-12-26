@@ -169,7 +169,7 @@ private struct GeneralSettings: View {
                 SettingsRow("联网理解选段与成片复审",detail:"通过 Codex 视频理解插件发送所选片段和剪后预览（含声音），最多 5 分钟。可能消耗额度，关闭后仍在本机检查剪口与混音。") {
                     Toggle("",isOn:$reviewVideo).labelsHidden().toggleStyle(.switch)
                 }
-                SettingsRow("整课选题模型", detail: "本机优先用 Apple 或千问。ChatGPT 使用 Codex 登录，云端 API 使用已配置的密钥。切换模型后会重新选题。") {
+                SettingsRow("整课选题模型", detail: "ChatGPT 使用 Codex 登录，负责课程选题、剪辑策划、拟题和字幕复审。连接失败会提示，不自动切换到本机。选择本机可用 Apple 或千问，云端 API 使用已配置的密钥。") {
                     CourseModelMenu()
                 }
             }
@@ -227,6 +227,7 @@ private struct SpeechLanguageRow: View {
 
     private var detail: String {
         var lines = [chosen.isEmpty ? "自动使用 Mac 的语言（\(macLanguage)）。" : "字幕识别和语音搜索使用此语言。"]
+        lines.append("中文课程和字幕使用 " + (LocalSpeechWitness.installed?.label ?? "Whisper（未找到本机模型）") + "。")
         if !unavailable.isEmpty {
             lines.append("本机暂不支持识别以下语言：\(unavailable.joined(separator: "、"))。")
         }
@@ -278,7 +279,7 @@ struct CourseModelMenu: View {
             Button("启用 " + choice.rawValue) { CourseTopics.shared.cancelAnalysis(); route = choice.rawValue }
         } message: { choice in
             let recipient = choice == .chatGPT ? "已登录的 ChatGPT（Codex）" : "配置了密钥的 API 服务商"
-            Text("当前和今后打开的整课讲稿将分段发送给\(recipient)，用于选题、标题和观众复评，可能消耗额度。含讲稿文字、选题依据、节奏信息，不传音视频和发布报表。切换回本机可停止后续发送。")
+            Text("当前和今后打开的整课讲稿将分段发送给\(recipient)，用于选题、剪辑策划、标题和观众复评，可能消耗额度。含讲稿文字、选题依据、节奏信息，不传音视频和发布报表。切换回本机可停止后续发送。")
         }
     }
 }

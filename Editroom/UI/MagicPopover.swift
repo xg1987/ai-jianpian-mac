@@ -1183,7 +1183,9 @@ struct MagicNoteView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 7) {
-                if let agent = note.agent {
+                if note.executionLabel != nil {
+                    Image(systemName:"film.stack").foregroundStyle(Theme.text)
+                } else if let agent = note.agent {
                     AppLogo(kind: agent, size: 18)
                 } else {
                     // Local runs on Apple Intelligence: Apple's mark, as on its Magic tab.
@@ -1191,7 +1193,7 @@ struct MagicNoteView: View {
                         .frame(width: 18, height: 18)
                         .offset(y: -1.5)
                 }
-                Text(note.agent?.name ?? "本机剪辑").font(EditorTypeface.ui(size: 12, weight: .semibold)).foregroundStyle(Theme.text)
+                Text(note.executionLabel ?? note.agent?.name ?? "本机剪辑").font(EditorTypeface.ui(size: 12, weight: .semibold)).foregroundStyle(Theme.text)
                 if !note.detail.isEmpty {
                     Text(note.detail).font(EditorTypeface.ui(size: 11)).foregroundStyle(Theme.textFaint)
                 }

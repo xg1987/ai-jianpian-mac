@@ -166,6 +166,12 @@ private struct ChineseCaptionDisplay {
                     piece.start = word.start + Double(start) * unit
                     piece.end = word.start + Double(end) * unit
                 }
+                // A manually merged cue can still contain a real pause in hanTimes.
+                // Never borrow text from the other side to make a screen longer.
+                if let prior = clause.last, piece.start - prior.end >= CaptionLayout.chinesePause {
+                    clauses.append(clause)
+                    clause.removeAll(keepingCapacity: true)
+                }
                 clause.append(piece)
             }
             for i in chars.indices {
@@ -192,7 +198,11 @@ private struct ChineseCaptionDisplay {
         var result: [CaptionLayer] = []
         for (i, line) in lines.enumerated() {
             let first = max(block.start, i == 0 ? block.start : line[0].start)
-            let last = min(block.end, i + 1 < lines.count ? lines[i+1][0].start : block.end)
+            var last = min(block.end, i + 1 < lines.count ? lines[i+1][0].start : block.end)
+            if i + 1 < lines.count, let spokenEnd = line.last?.end,
+               lines[i+1][0].start - spokenEnd >= CaptionLayout.chinesePause {
+                last = min(last, spokenEnd)
+            }
             let words = line.map(\.text) + (block.translation.map { ["\n" + $0] } ?? [])
             func append(_ start: Double, _ end: Double, _ lit: Int?) {
                 guard end > start else { return }
@@ -214,32 +224,64 @@ private struct ChineseCaptionDisplay {
         return result
     }
 
+    /// Paginate only this continuous clause. Measure once, then choose breaks
+    /// with the rest of the clause in view. A full first screen can otherwise
+    /// leave one brief word on the last screen, even for a single editable cue.
     private func paginate(_ words: [Word]) -> [[Word]] {
+        let count = words.count
+        guard count > 1 else { return words.isEmpty ? [] : [words] }
+        let attrs: [NSAttributedString.Key: Any] = [.font: font]
+        let space = (" " as NSString).size(withAttributes: attrs).width + font.pointSize * 0.06
+        let widths = words.map { ($0.text as NSString).size(withAttributes: attrs).width }
+        let gaps = words.indices.map { i in
+            i > 0 && ChineseCaptions.needsSpace(words[i-1].text, words[i].text) ? space : 0
+        }
+        guard widths.reduce(0,+) + gaps.reduce(0,+) > limit else { return [words] }
+
         let boundaries = ChineseCaptions.boundaries(words)
-        var result: [[Word]] = []
-        var start = 0
-        while start < words.count {
+        var next = Array(repeating: count, count: count)
+        var cost = Array(repeating: Double.infinity, count: count + 1)
+        cost[count] = 0
+        for start in words.indices.reversed() {
             var width: CGFloat = 0
-            var end = start
-            var naturalEnd = start
-            var clauseEnd: Int?
-            while end < words.count {
-                let w = words[end].text
-                let space = end > start && ChineseCaptions.needsSpace(words[end-1].text, w)
-                let advance = ((space ? " " + w : w) as NSString).size(withAttributes: [.font: font]).width
-                    + (space ? font.pointSize * 0.06 : 0)
-                if end > start && width + advance > limit { break }
-                width += advance
-                if boundaries.contains(end) {
-                    naturalEnd = end + 1
-                    if width >= limit * 0.55 && naturalEnd < words.count {
-                        let next = words[naturalEnd..<min(naturalEnd + 3, words.count)].map(\.text).joined()
-                        if ["是", "因为", "但是", "所以", "而且", "如果", "虽然", "不过", "其实", "就是", "那么"].contains(where: next.hasPrefix) { clauseEnd = naturalEnd }
+            var characters = 0
+            var fit = start
+            for i in start..<count {
+                width += widths[i] + (i == start ? 0 : gaps[i])
+                if i > start && width > limit { break }
+                characters += words[i].text.count
+                fit = i + 1
+                guard fit == count || boundaries.contains(i) else { continue }
+
+                // Prefer a small number of similarly sized screens at token
+                // boundaries. Penalize flashes and breaks after a linking word.
+                let unused = Double(1 - width / limit)
+                var score = cost[fit] + 3 + unused * unused
+                if characters <= 2 { score += 2 }
+                if words[i].end - words[start].start < 0.45 { score += 1 }
+                if fit < count {
+                    let left = words[max(start,i-1)...i].map(\.text).joined()
+                    let right = words[fit..<min(fit+3,count)].map(\.text).joined()
+                    if ["让","把","被","对","从","在","的","因为","所以","如果","一直","处于"].contains(where:left.hasSuffix) {
+                        score += 0.5
+                    }
+                    if ["因为","但是","所以","而且","如果","虽然","不过","其实","就是","那么"].contains(where:right.hasPrefix) {
+                        score -= 0.25
                     }
                 }
-                end += 1
+                if score < cost[start] { next[start] = fit; cost[start] = score }
             }
-            if end < words.count && naturalEnd > start { end = clauseEnd ?? naturalEnd }
+            // Even a single over-wide, unsegmented token must advance, without
+            // dropping a character or creating an empty page.
+            if !cost[start].isFinite {
+                next[start] = fit
+                cost[start] = cost[fit] + 8
+            }
+        }
+        var result: [[Word]] = []
+        var start = 0
+        while start < count {
+            let end = next[start]
             result.append(Array(words[start..<end]))
             start = end
         }

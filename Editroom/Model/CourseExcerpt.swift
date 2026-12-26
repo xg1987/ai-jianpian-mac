@@ -8,12 +8,15 @@ struct CourseExcerpt: Codable, Equatable {
     var topic: String? = nil
     var selectionTheme:String? = nil
     var selectionAngle: String? = nil
+    // Orientation only. The reviewer receives the actual cut without this hint.
+    var editorialIntent:String? = nil
     // Carry the review across the transcript → editor boundary. Old projects omit these keys.
     var reviewIssue: String? = nil
     var originalWindow: ClosedRange<Double>? = nil
     var reviewPassed: Bool? = nil
     var sections:[ClosedRange<Double>]? = nil
     var reviewMode: ReviewMode? = nil
+    var reviewedQuestion: ReviewedQuestion? = nil
     enum ReviewMode: String, Codable { case transcript, audiovisual, manual, pending }
 
     mutating func markReview(_ mode:ReviewMode, issue:String? = nil) {

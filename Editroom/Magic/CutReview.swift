@@ -53,6 +53,14 @@ final class CutReview: ObservableObject {
             stage = "需要视频片段"
             return
         }
+        // The course opt-in covers the selected lesson's text, never an
+        // unrelated project's captions. Keep local frame and audio checks.
+        let route = CourseTopicRoute.selected
+        let semanticRoute: HeadlineRoute?
+        if route == .local { semanticRoute = .local }
+        else if p.courseSelection != nil, route == .chatGPT {
+            semanticRoute = .command(MagicAgent.shared.courseCodexCommand())
+        } else { semanticRoute = nil }
         initialCut = initial
         applied = changes
         stage = round == 1 ? "准备审片" : "复核第 \(round) 轮"
@@ -76,10 +84,13 @@ final class CutReview: ObservableObject {
             guard !Task.isCancelled else { return }
             guard p == model.project else { return }
             // Keep the revision that was actually watched. Further changes require explicit review.
-            if automatic, p.courseSelection?.reviewMode != .audiovisual, p.courseSelection?.reviewPassed != false,
+            if automatic, p.firstFrameCover?.headlinePlan?.focus?.story == nil,
+               p.courseSelection?.reviewMode != .audiovisual, p.courseSelection?.reviewPassed != false,
                round < 2, applyVerifiedFixes(p, lines: lines, model: model, round: round) { return }
             // Review the final revision once, after any verified technical fixes.
-            await semantics(lines)
+            if let semanticRoute, route == CourseTopicRoute.selected {
+                await semantics(lines,route:semanticRoute)
+            }
             guard !Task.isCancelled, p == model.project else { return }
             checked = p
             job = nil
@@ -287,25 +298,35 @@ final class CutReview: ObservableObject {
         coverage[.qa] = "预览抽检 \(sampled) 帧，读取失败 \(failed) 帧 · 核对关联音画切点"
     }
 
-    private func semantics(_ lines: [CaptionBlock]) async {
+    private func semantics(_ lines: [CaptionBlock], route:HeadlineRoute) async {
         guard !lines.isEmpty, !Task.isCancelled else { return }
         let runtime = CourseTopicRuntime()
         defer { runtime.stop() }
-        let path = "manifests/registry.ollama.ai/library/qwen3.5/9b"
-        guard [runtime.store,runtime.seed].contains(where:{ FileManager.default.fileExists(atPath:$0.appendingPathComponent(path).path) }) else { return }
-        stage = "本机 AI · 复核开头、结尾和原话"
-        guard let endpoint = try? await runtime.endpoint(), !Task.isCancelled else { return }
+        if route.isLocal {
+            let path = "manifests/registry.ollama.ai/library/qwen3.5/9b"
+            guard [runtime.store,runtime.seed].contains(where:{ FileManager.default.fileExists(atPath:$0.appendingPathComponent(path).path) }) else { return }
+        }
+        func current() -> Bool {
+            !Task.isCancelled && (try? CourseTopics.shared.editingRoute()) == route
+        }
+        let label = route.name
+        stage = label + " · 复核开头、结尾和原话"
+        guard current(), let provider = try? await route.provider(runtime:runtime), current() else {
+            if !Task.isCancelled { coverage[.director] = label + " 不可用或已切换 · 语义待核" }
+            return
+        }
         let topics = CourseTopics(runtime:runtime)
         if var review = audience, !review.lines.isEmpty {
-            stage = "陌生观众 · 模拟四种视角"
+            stage = label + " · 模拟四种观众视角"
             if let data = try? await topics.reply(instruction:AudienceReview.instruction, prompt:review.prompt,
-                                                  schema:review.schema, with:.qwen(endpoint), temperature:0, outputTokens:1250) {
-                guard !Task.isCancelled else { return }
+                                                  schema:review.schema, with:provider, temperature:0, outputTokens:1250) {
+                guard current() else { return }
                 review.apply(data)
+                review.aiSource = label
                 audience = review
             }
-            guard !Task.isCancelled else { return }
-            stage = "本机 AI · 复核开头、结尾和原话"
+            guard current() else { return }
+            stage = label + " · 复核开头、结尾和原话"
         }
         var selection = Set(lines.indices.prefix(12) + lines.indices.suffix(10))
         if lines.count <= 24 || lines.count <= 100 && lines.reduce(0, { $0 + $1.text.count }) <= 1600 {
@@ -340,11 +361,14 @@ final class CutReview: ObservableObject {
         每个角色最多报一处，line填原行号，quote逐字摘取该行有问题的连续原文，校对员只摘出疑似错误的词。没有明确证据填-1、无、空字符串。行号不连续是节选，不视为问题。
         """
         struct Finding: Decodable { let line: Int; let reason: String; let quote: String }
-        guard let data = try? await topics.reply(instruction:instruction,prompt:input,schema:schema,with:.qwen(endpoint),temperature:0,outputTokens:650),
-              !Task.isCancelled, let result = try? JSONDecoder().decode([String:Finding].self,from:data) else { return }
+        guard let data = try? await topics.reply(instruction:instruction,prompt:input,schema:schema,with:provider,temperature:0,outputTokens:650),
+              current(), let result = try? JSONDecoder().decode([String:Finding].self,from:data) else {
+            if !Task.isCancelled { coverage[.director] = label + " 复审未完成 · 语义待核" }
+            return
+        }
         for role in [Role.director,.editor,.viewer,.proof] {
             guard let f = result[role.rawValue], f.line == -1 || indexes.contains(f.line) else { continue }
-            let label = "本机 AI 抽读 \(indexes.count)/\(lines.count) 句"
+            let label = route.name + " 抽读 \(indexes.count)/\(lines.count) 句"
             coverage[role] = role == .director || role == .viewer ? label : (coverage[role] ?? "") + " · " + label
             if f.line >= 0, options[role]?.contains(f.reason) == true, !f.quote.isEmpty,
                lines[f.line].text.contains(f.quote) {
@@ -396,7 +420,7 @@ struct CutReviewPanel: View {
                 Text("陌生观众").tag(true)
             }.labelsHidden().pickerStyle(.segmented)
             if audiencePage, review.ready, let report = review.audience, !report.lines.isEmpty {
-                Text("本机 AI 已模拟 \(report.aiCount)/4 种视角 · 剪辑复核 \(report.checks.count) 处")
+                Text((report.aiCount == 0 ? "仅字幕初查" : "\(report.aiSource ?? "AI") 已模拟 \(report.aiCount)/4 种视角") + " · 剪辑复核 \(report.checks.count) 处")
                     .foregroundStyle(.secondary)
             } else {
                 Text(review.stage).foregroundStyle(.secondary)

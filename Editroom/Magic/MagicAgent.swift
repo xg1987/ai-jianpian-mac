@@ -59,6 +59,7 @@ final class MagicAgent: ObservableObject {
         let changed: Bool
         /// "Opus 5.5 · Low · 54s"
         var detail = ""
+        var executionLabel: String? = nil
     }
 
     @Published private(set) var running = false
@@ -248,28 +249,29 @@ final class MagicAgent: ObservableObject {
         }
     }
 
+    // UI, course planning and Codex plug-ins must resolve the same choice.
+    // Only use a model's default when the stored level is absent or unsupported.
+    private func selectedOption(for kind:Kind, in options:[ModelOption]) -> (model:String, effort:String) {
+        let defaults = UserDefaults.standard
+        let saved = defaults.string(forKey:"magicModel.\(kind.rawValue)")
+        guard let option = options.first(where:{ $0.id == saved }) ?? options.first else { return ("","") }
+        let effort = defaults.string(forKey:"magicEffort.\(kind.rawValue)") ?? ""
+        return (option.id, option.efforts.contains(effort) ? effort : option.defaultEffort)
+    }
+
     /// The course picker explicitly selects Codex independently of the clipping API preference.
     func courseCodexCommand() -> HeadlineCommand {
         refreshCodexCatalog()
-        let saved = UserDefaults.standard.string(forKey:"magicModel.chatgpt")
-        let option = codexOptions.first { $0.id == saved } ?? codexOptions.first
-        let effort = UserDefaults.standard.string(forKey:"magicEffort.chatgpt") ?? ""
-        let level = option?.efforts.contains(effort) == true ? effort : (option?.defaultEffort ?? "")
-        return HeadlineCommand(kind:.chatgpt,executable:AgentConnect.shared.codexCLI,model:option?.id ?? "",effort:level)
+        let option = selectedOption(for:.chatgpt,in:codexOptions)
+        return HeadlineCommand(kind:.chatgpt,executable:AgentConnect.shared.codexCLI,model:option.model,effort:option.effort)
     }
 
-    /// The chosen model: the one picked last time if it's still offered, or the first.
     func model(for kind: Kind) -> String {
-        let options = models(for: kind)
-        let saved = UserDefaults.standard.string(forKey: "magicModel.\(kind.rawValue)") ?? ""
-        return options.contains { $0.id == saved } ? saved : options.first?.id ?? ""
+        selectedOption(for:kind,in:models(for:kind)).model
     }
 
     func effort(for kind: Kind) -> String {
-        let option = models(for: kind).first { $0.id == model(for: kind) }
-        let saved = UserDefaults.standard.string(forKey: "magicEffort.\(kind.rawValue)") ?? ""
-        if let option, option.efforts.contains(saved) { return saved }
-        return option?.defaultEffort ?? ""
+        selectedOption(for:kind,in:models(for:kind)).effort
     }
 
     func modelName(for kind: Kind) -> String {
@@ -795,8 +797,7 @@ final class MagicAgent: ObservableObject {
                 "-c", "mcp_servers.editroom.startup_timeout_sec=30",
                 "-c", "approval_policy=\"never\"",
             ]
-            if !command.model.isEmpty { p.arguments! += ["-m", command.model] }
-            if !command.effort.isEmpty { p.arguments! += ["-c", "model_reasoning_effort=\"\(command.effort)\""] }
+            p.arguments! += command.codexSelectionArguments
             p.arguments! += ["-"]
         case .gemini:
             let geminiDir = folder.appendingPathComponent(".gemini", isDirectory: true)
