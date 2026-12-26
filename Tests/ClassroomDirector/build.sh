@@ -25,7 +25,9 @@ sed '/^    static let blankPlate: CIImage? = {$/,/^    }()$/c\
     static let blankPlate = Bundle.main.url(forResource:"ClassroomGold",withExtension:"png").flatMap { CIImage(contentsOf:$0) }
 ' Editroom/UI/CoverDesigner.swift | sed 's/let sourceSpace = image.cgImage(forProposedRect: nil, context: nil, hints: nil)?.colorSpace/let sourceSpace = (image.representations.first as? NSBitmapImageRep)?.cgImage?.colorSpace/' > "$out/CoverDesigner.swift"
 tests=(Tests/ClassroomDirector/Tests.swift Tests/CloudAudio/Client.swift)
-if [[ "${2:-}" == "--work" ]]; then tests=(Tests/ClassroomDirector/WorkPlans.swift); fi
+if [[ "${2:-}" == "--work" ]]; then
+    tests=(Tests/ClassroomDirector/{WorkPlans,FrameGrid,Ordering,QueueRecovery}.swift)
+fi
 files=()
 while IFS= read -r -d '' path; do files+=("$path"); done < <(find Editroom -name '*.swift' ! -name EditroomApp.swift ! -name AudioScrubber.swift ! -name AudioStream.swift ! -name CoverDesigner.swift -print0)
 xcrun swiftc -swift-version 5 -D PERSONAL_SDK26 -F "$app/Contents/Frameworks" -framework Sparkle \

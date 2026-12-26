@@ -27,14 +27,16 @@ extension CourseWorkPlan {
               joins.allSatisfy({ !$0.isEmpty }), captions == lines.map(\.text),
               firstThreeSeconds == nil || firstThreeSeconds == ClassroomDirector.speech(lines,until:3),
               sourceStamp == CourseTopics.sourceStamp(media.url),
-              (try? Self.key(script)) == transcriptKey else { return false }
+              (try? Self.key(script)) == transcriptKey, parts.allSatisfy({ $0.start < $0.end }),
+              let windows = CourseAssembly.mediaWindows(parts.map(\.span),fps:fps,duration:media.duration,
+                                                        leads:parts.map { $0.leadFrames ?? 0 },gpt:jointReview == true)
+              else { return false }
         for kind in [ClipKind.video, .audio] {
             let clips = project.clips.filter { $0.kind == kind && $0.assetID == scope.assetID }.sorted { $0.start < $1.start }
             guard clips.count == parts.count else { return false }
             var cursor = 0.0
-            for (c,p) in zip(clips,parts) {
-                let start = p.mediaStart(fps)
-                let end = min(floor(media.duration*fps),ceil(p.end*fps))/fps
+            for (c,window) in zip(clips,windows) {
+                let start = window.lowerBound, end = window.upperBound
                 guard abs(c.start-cursor) < 0.0001, abs(c.sourceStart-start) < 0.0001,
                       abs(c.duration-(end-start)) < 0.0001, c.speed == 1,
                       !c.isReversed, !c.isRamped, !c.isFreeze else { return false }
@@ -134,16 +136,20 @@ struct CourseWorkPlanner {
         var supplemented:Bool? = nil
         var interrupted:Attempt? = nil
         var scan:Scan? = nil
+        var jobs:[Job]? = nil
 
         var summary:String {
             if ideas.isEmpty { return "全课未找到可独立成片的主题。" }
+            if let jobs, jobs.contains(where:{ $0.state == .failed }) {
+                return "部分模型请求未完成，可单独重试失败任务。"
+            }
             let causes = attempts?.compactMap(\.failure) ?? []
             var reported = Set<String>()
             let sample = (causes.isEmpty ? failures : causes).filter { reported.insert($0).inserted }.prefix(3)
             return "已核验\(ideas.count)个方向，暂无合格方案。"+sample.map { String($0.prefix(86)) }.joined(separator:"；")
         }
     }
-    typealias Ask = (String,String,[String:Any],Int) async throws -> Data
+    typealias Ask = @MainActor (String,String,[String:Any],Int) async throws -> Data
     let rows:[CourseReviewSentence]
     let labels:[String]
     let media:MediaAsset
@@ -870,8 +876,15 @@ extension CourseWorkPlanner {
 
     func run(topics:CourseTopics, retained:[CourseRecommendation], resume:Checkpoint?,
              excluding:[String] = [],
-             save:(Checkpoint) throws -> Void,
-             progress:(CourseAnalysisProgress,[CourseRecommendation]) throws -> Void) async throws -> [CourseRecommendation] {
+             retryFailed:Bool = false, policy:QueuePolicy = .init(),
+             queueStatus:@escaping (CourseQueueStatus) -> Void = { _ in },
+             save:@escaping (Checkpoint) throws -> Void,
+             progress:@escaping (CourseAnalysisProgress,[CourseRecommendation]) throws -> Void) async throws -> [CourseRecommendation] {
+        if route.isGPT {
+            let queue = try CoursePlanQueue(self,topics:topics,retained:retained,resume:resume,
+                retryFailed:retryFailed,policy:policy,save:save,status:queueStatus,progress:progress)
+            return try await queue.run(excluding:retained.map(\.title)+excluding)
+        }
         var result = resume?.ready ?? retained
         var failures = resume?.failures ?? []
         try progress(.init(resume == nil ? "正在从全课寻找可独立成片的主题" : "正在从已保存的整课策划继续"),result)
@@ -883,39 +896,12 @@ extension CourseWorkPlanner {
         func snapshot() -> Checkpoint {
             .init(ideas:ideas,completed:i,ready:result,failures:failures,attempts:attempts,supplemented:supplemented)
         }
-        func readCourse(_ scan:Scan) async throws {
-            let known = retained.map(\.title)+excluding
-            ideas = try await scanGPT(excluding:known,initial:ideas,from:scan,checkpoint:{ fresh,cursor in
-                try save(.init(ideas:fresh,completed:i,ready:result,failures:failures,attempts:attempts,
-                               supplemented:supplemented,scan:cursor))
-            },report:{ stage,done,total in
-                try progress(.init(stage,done,of:total,unit:"批"),result)
-            })
-            try save(snapshot())
-        }
-        if route.isGPT {
-            if resume == nil || resume?.scan != nil { try await readCourse(resume?.scan ?? Scan()) }
-        } else if resume == nil {
+        if resume == nil {
             ideas = try await discover(excluding:retained.map(\.title)+excluding)
             try save(snapshot())
         }
         while true {
             if i == ideas.count {
-                if route.isGPT {
-                    // One finite sweep for omissions after the first pass.
-                    // Skip tiny samples whose entire source was already reviewed.
-                    guard !supplemented, labels.count > 1 else { break }
-                    let hasChapters = try readingRanges(chapters:true).count > 1
-                    guard hasChapters || result.count == retained.count || !failures.isEmpty else { break }
-                    supplemented = true
-                    let scan = Scan(supplement:true,firstIdea:i)
-                    var start = snapshot()
-                    start.scan = scan
-                    try save(start)
-                    try await readCourse(scan)
-                    if i == ideas.count { break }
-                    continue
-                }
                 guard !supplemented, labels.count > 12, result.count < retained.count+3,
                       !ideas.isEmpty, ideas.count < 18 else { break }
                 try progress(.init("回读全课，补找其他独立主题"),result)
@@ -958,7 +944,7 @@ extension CourseWorkPlanner {
                             try? progress(.init(message,i,of:ideas.count,unit:"条"),result)
                         }
                     }
-                    guard !result.contains(where:{ $0.first == pick.first || (route.isGPT ? $0.title == pick.title : HeadlinePlan.ideaKey($0.title) == HeadlinePlan.ideaKey(pick.title)) }) else {
+                    guard !result.contains(where:{ $0.first == pick.first || HeadlinePlan.ideaKey($0.title) == HeadlinePlan.ideaKey(pick.title) }) else {
                         throw Self.reject("重复开场或标题")
                     }
                     attempts.append(.init(index:i,round:pass,proposal:proposal,events:events,failure:nil))
@@ -982,7 +968,7 @@ extension CourseWorkPlanner {
                 try Task.checkCancellation()
                 let entry = Attempt(index:i,round:pass,proposal:proposal,events:events,failure:feedback,cutIssues:issues)
                 attempts.append(entry)
-                if repairing != nil || !entry.mayRetry || (route.isGPT && proposal?.parts.isEmpty == true) {
+                if repairing != nil || !entry.mayRetry {
                     failures.append(feedback)
                     break
                 }

@@ -18,7 +18,7 @@ enum CaptionBoundarySelfTest {
             let end = words.last!.end
             if merged {
                 words = [.init(start:0,end:end,text:text,source:0,covers:words.map(\.source),
-                               hanTimes:words.map { $0.start..<$0.end })]
+                               hanTimes:text.allSatisfy(ChineseCaptions.isHan) ? words.map { $0.start..<$0.end } : nil)]
             }
             let block = CaptionBlock(clipID:UUID(),assetID:UUID(),start:0,end:end,words:words,translation:nil)
             return CaptionRenderer.layers([block],style:style,output:output ?? canvas)
@@ -45,6 +45,26 @@ enum CaptionBoundarySelfTest {
               render("增长了3.5倍").map({ $0.words.joined() }) == ["增长了3.5倍"] else {
             throw ProjectFileIssue("Independent answer or numeric expression lost")
         }
+        // Recognition may return a clock as one word or as separate tokens.
+        for clock in ["11:00","０９：４５","1:23:45","3:2"] {
+            let text = "这趟列车将在"+clock+"之前开出"
+            for merged in [false,true] {
+                let pages = render(text,merged:merged).map { $0.words.joined() }
+                let lit = render(text,merged:merged,highlight:true)
+                guard pages.joined() == text, pages.contains(where: { $0.contains(clock) }),
+                      lit.compactMap({ layer in layer.lit.map { layer.words[$0] } }).joined() == text else {
+                    throw ProjectFileIssue("Numeric separator lost or split: " + pages.joined(separator:" / "))
+                }
+            }
+        }
+        for line in ["第一：一个人","提醒:11点","第2题：怎么回答"] {
+            guard render(line).map({ $0.words.joined() }) == line.split(whereSeparator:{ ":：".contains($0) }).map(String.init)
+            else { throw ProjectFileIssue("Clause colon merged: "+line) }
+        }
+        let paused = render("现在11:00之前",pause:5)
+        guard paused.map({ $0.words.joined() }) == ["现在11","00之前"],
+              paused[1].start-paused[0].end >= CaptionLayout.chinesePause
+        else { throw ProjectFileIssue("Numeric colon crossed a pause") }
         print("PASS balanced screens, intact phrases, highlights, punctuation, pauses and retimed words")
     }
 
@@ -63,6 +83,21 @@ enum CaptionBoundarySelfTest {
             var clip = Clip(trackID:track,kind:.audio,assetID:a.id,start:start,duration:duration,sourceStart:source)
             clip.captioned = true
             return clip
+        }
+        for separator in ["：",":"] {
+            var timed = p
+            timed.clips = [sound(0,0,1.5)]
+            let parts = ["这","趟","车","将","在","11",separator,"00","开","出","了"]
+            let speech = parts.enumerated().map { i,token -> Transcript.Word in
+                let t = Double(i)*0.12
+                return .init(start:t,end:t+0.12,text:token)
+            }
+            var track = CaptionTrack()
+            track.recognition = [a.id:Transcript(words:speech,language:"zh")]
+            timed.captions = track
+            let blocks = layout(timed)
+            try check(blocks.contains { $0.words.map(\.text).joined().contains("11"+separator+"00") },
+                      "Timed number divided at the punctuation token")
         }
         let words = Array("拿不到结果光有梦想").enumerated().map { i,c -> Transcript.Word in
             let start = 1 + Double(i) * 0.2

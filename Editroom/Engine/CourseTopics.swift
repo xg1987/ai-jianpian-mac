@@ -317,6 +317,8 @@ final class CourseTopics: ObservableObject {
         return key
     }
     @Published private(set) var titles: [URL: [String]] = [:]
+    @Published private(set) var queueStatus: [URL:CourseQueueStatus] = [:]
+    private var pausable = Set<URL>()
     @Published private(set) var recommendations: [URL: [CourseRecommendation]] = [:]
     @Published private(set) var provisional: [URL: [CourseRecommendation]] = [:]
     @Published private(set) var emptyReasons: [URL:String] = [:]
@@ -356,7 +358,39 @@ final class CourseTopics: ObservableObject {
         return labels.indices.filter { labels[$0].isEmpty }
     }
 
-    func generate(_ paragraphs: [String], sentences: [CourseReviewSentence] = [], source: URL, media:MediaAsset? = nil, fps:Double = 30, file: URL? = nil, reading: CourseReadingArchive? = nil, supplement: Bool = false) {
+    func canPause(_ source:URL) -> Bool { jobs[source] != nil && pausable.contains(source) }
+
+    private func markPaused(_ source:URL, key:String, reason:String) {
+        do {
+            try FileManager.default.createDirectory(at:cacheDirectory,withIntermediateDirectories:true)
+            try Data(reason.utf8).write(to:cacheDirectory.appendingPathComponent(key+"-course-paused"),options:.atomic)
+        } catch {
+            showPaused(source, reason:reason+" 未能保存暂停标记。")
+            return
+        }
+        showPaused(source, reason:reason)
+    }
+
+    private func showPaused(_ source:URL, reason:String) {
+        if var summary = queueStatus[source] {
+            summary.waiting += summary.active
+            summary.active = 0
+            summary.paused = true
+            summary.canRetry = false
+            summary.message = reason
+            queueStatus[source] = summary
+        }
+        status[source] = .init(reason)
+    }
+
+    func pauseQueue(_ source:URL) {
+        guard canPause(source), let key = jobs.removeValue(forKey:source) else { return }
+        tasks.removeValue(forKey:source)?.cancel()
+        companions[source] = nil
+        markPaused(source,key:key,reason:"已暂停，继续时保留已完成选题和策划。")
+    }
+
+    func generate(_ paragraphs: [String], sentences: [CourseReviewSentence] = [], source: URL, media:MediaAsset? = nil, fps:Double = 30, file: URL? = nil, reading: CourseReadingArchive? = nil, supplement: Bool = false, retryFailed:Bool = false, automatic:Bool = false) {
         guard !paragraphs.isEmpty else { return }
         let textKey = Self.digest(paragraphs.joined(separator: "\u{1f}"))
         let timingKey = Self.digest(sentences.map { sentence in
@@ -368,6 +402,7 @@ final class CourseTopics: ObservableObject {
             tasks[source]?.cancel()
             tasks[source] = nil
             jobs[source] = nil
+            queueStatus[source] = nil
             modelLabels[source] = CourseTopicRoute.selected.rawValue
             status[source] = .init("所选模型未连接，请检查配置。未切换至本机。")
             return
@@ -419,6 +454,8 @@ final class CourseTopics: ObservableObject {
         tasks[source]?.cancel()
         tasks[source] = nil
         jobs[source] = key
+        queueStatus[source] = nil
+        if workRoute?.isGPT == true { pausable.insert(source) } else { pausable.remove(source) }
         let folder = cacheDirectory
         let file = folder.appendingPathComponent(key + "-titles-v2.json")
         let picksFile = folder.appendingPathComponent(key + "-picks-v\(CourseRecommendation.revision).json")
@@ -469,7 +506,13 @@ final class CourseTopics: ObservableObject {
             try? JSONDecoder().decode(CourseWorkPlanner.Checkpoint.self,from:$0)
         }
         let interrupted = status[source] != nil && unchanged
-        let continuing = supplement || interrupted || (workRoute != nil && FileManager.default.fileExists(atPath:checkpoint.path))
+        let hasCheckpoint = workRoute != nil && FileManager.default.fileExists(atPath:checkpoint.path)
+        let saved = hasCheckpoint ? (try? Data(contentsOf:checkpoint)).flatMap {
+            try? JSONDecoder().decode(CourseWorkPlanner.Checkpoint.self,from:$0)
+        } : nil
+        let marker = folder.appendingPathComponent(key+"-course-paused")
+        let pauseReason = workRoute?.isGPT == true ? try? String(contentsOf:marker,encoding:.utf8) : nil
+        let continuing = supplement || retryFailed || interrupted || hasCheckpoint || pauseReason != nil
         let retained = continuing && unchanged ? recommendations[source].flatMap { valid($0) ? verified($0) : nil } ?? picks : nil
         // Recompute after a model, timing or review policy change.
         provisional[source] = nil
@@ -484,6 +527,20 @@ final class CourseTopics: ObservableObject {
             titles[source] = labels
         }
         saveCompanions(source, labels)
+        if workRoute?.isGPT == true {
+            if let saved, valid(saved.ready) {
+                provisional[source] = saved.ready
+                queueStatus[source] = saved.counts()
+            } else if !continuing {
+                queueStatus[source] = reportState?.counts(finished:true)
+            }
+            if automatic, let reason = pauseReason ?? (hasCheckpoint ? "上次分析中断，可从已保存的进度继续。" : nil) {
+                showPaused(source,reason:reason)
+                jobs[source] = nil
+                companions[source] = nil
+                return
+            }
+        }
         let missing = Self.headingsToGenerate(labels,route:workRoute,hasTranscript:!sentences.isEmpty)
         guard !missing.isEmpty || (!sentences.isEmpty && (picks == nil || retained != nil || continuing)) else {
             status[source] = nil; jobs[source] = nil; companions[source] = nil; return
@@ -532,7 +589,7 @@ final class CourseTopics: ObservableObject {
                     try JSONEncoder().encode(labels).write(to: file, options: .atomic)
                     status[source] = .init("正在整理段落主题（\(titled + start + batch.count)/\(paragraphs.count)）")
                 }
-                if !sentences.isEmpty, picks == nil || retained != nil {
+                if !sentences.isEmpty, picks == nil || retained != nil || continuing {
                     var emptyReason:String?
                     let candidates:[CourseRecommendation]
                     if let workRoute {
@@ -546,18 +603,27 @@ final class CourseTopics: ObservableObject {
                             return try await self.reply(instruction:instruction,prompt:prompt,schema:format,
                                                         with:provider,temperature:0,outputTokens:tokens,headline:true)
                         }
-                        let resume = (try? Data(contentsOf:checkpoint)).flatMap {
-                            try? JSONDecoder().decode(CourseWorkPlanner.Checkpoint.self,from:$0)
-                        }.flatMap { state -> CourseWorkPlanner.Checkpoint? in
+                        let resume = (retryFailed && !hasCheckpoint ? reportState : saved).flatMap { state -> CourseWorkPlanner.Checkpoint? in
                             guard (0...state.ideas.count).contains(state.completed), workRoute.isGPT || state.ideas.count <= 18,
                                   state.ideas.allSatisfy({ $0.paragraphs.allSatisfy(labels.indices.contains) }),
                                   valid(state.ready), (retained ?? []).allSatisfy(state.ready.contains) else { return nil }
                             return state
                         }
+                        if workRoute.isGPT {
+                            if hasCheckpoint || retryFailed {
+                                guard let resume, (try? resume.restoredJobs()) != nil else {
+                                    throw CourseWorkPlanner.Pause(reason:"断点与当前讲稿或已保存选题不匹配，未重新请求整课。")
+                                }
+                            }
+                            if pauseReason != nil { try FileManager.default.removeItem(at:marker) }
+                        }
                         let previous = continuing ? reportState : nil
                         var latest:CourseWorkPlanner.Checkpoint?
                         candidates = try await planner.run(topics:self,retained:retained ?? (continuing ? picks : nil) ?? [],resume:resume,
-                            excluding:previous?.ideas.map(\.value) ?? [],save:{ state in
+                            excluding:previous?.ideas.map(\.value) ?? [],retryFailed:retryFailed,queueStatus:{ summary in
+                            guard !Task.isCancelled, self.jobs[source] == key else { return }
+                            self.queueStatus[source] = summary
+                        },save:{ state in
                             latest = state
                             guard !Task.isCancelled, self.jobs[source] == key else { throw CancellationError() }
                             try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
@@ -611,7 +677,11 @@ final class CourseTopics: ObservableObject {
                 } else {
                     detail = (error as? TopicError)?.errorDescription ?? "分析中断，请检查登录、额度和连接后继续。"
                 }
-                status[source] = .init(label+" · "+stage+" · "+detail)
+                if workRoute?.isGPT == true {
+                    markPaused(source,key:key,reason:(error as? CourseWorkPlanner.Pause)?.reason ?? detail)
+                } else {
+                    status[source] = .init(label+" · "+stage+" · "+detail)
+                }
             }
         }
     }
@@ -621,6 +691,8 @@ final class CourseTopics: ObservableObject {
         tasks.removeValue(forKey:source)?.cancel()
         jobs[source] = nil
         contexts[source] = nil
+        queueStatus[source] = nil
+        pausable.remove(source)
         emptyReasons[source] = nil
         companions[source] = nil
         titles[source] = nil
@@ -641,6 +713,8 @@ final class CourseTopics: ObservableObject {
         }
         tasks.removeAll()
         jobs.removeAll()
+        pausable.removeAll()
+        queueStatus.removeAll()
         companions.removeAll()
     }
 
@@ -884,7 +958,11 @@ final class CourseTopics: ObservableObject {
                     switch code {
                     case 401,403: throw MCPToolError("认证失败，请检查 API Key 和模型权限。")
                     case 408,504: throw URLError(.timedOut)
-                    case 429: throw MCPToolError("请求过于频繁或额度不足，请稍后重试。")
+                    case 429:
+                        if String(decoding:data,as:UTF8.self).contains("insufficient_quota") {
+                            throw MCPToolError("模型调用额度已用完。")
+                        }
+                        throw MCPToolError("请求过于频繁或额度不足，请稍后重试。")
                     default: throw MCPToolError("模型服务返回 HTTP \(code)，请检查配置。")
                     }
                 }

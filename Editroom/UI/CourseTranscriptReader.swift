@@ -422,7 +422,50 @@ private struct CourseSourceReader: View {
     @State private var offline = false
 
     @State private var sourceKey = ""
-    private var allPicks: [CourseRecommendation]? { topics.provisional[asset.url] ?? topics.recommendations[asset.url] }
+    @State private var archivedPicks: [CourseRecommendation]?
+    private var allPicks: [CourseRecommendation]? {
+        if offline { return archivedPicks }
+        return topics.provisional[asset.url] ?? topics.recommendations[asset.url]
+    }
+
+    private var canSupplement: Bool {
+        guard !offline, !topics.isGenerating(asset.url), topics.status[asset.url] == nil,
+              topics.recommendations[asset.url] != nil else { return false }
+        guard let queue = topics.queueStatus[asset.url] else { return true }
+        return !queue.paused && queue.failed == 0 && queue.completed == queue.total
+    }
+
+    private func resumeAnalysis(retryFailed:Bool = false) {
+        guard !offline, let document, !topics.isGenerating(asset.url),
+              !retryFailed || topics.queueStatus[asset.url]?.canRetry == true else { return }
+        topics.generate(document.paragraphs, sentences:document.reviewSentences, source:asset.url,
+                        media:asset, fps:model.project.fps, file:model.fileURL,
+                        reading:courseReading, retryFailed:retryFailed)
+    }
+
+    // Queue counts describe the current analysis. The two tabs instead count
+    // available picks and historical edits, possibly from earlier analyses.
+    @ViewBuilder private var analysisHeader: some View {
+        let url = asset.url
+        let state = topics.status[url]
+        let running = topics.isGenerating(url)
+        if !offline, document != nil {
+            if let queue = topics.queueStatus[url], queue.total > 0 {
+                CourseQueueProgress(queue:queue, state:state, running:running, canPause:topics.canPause(url),
+                    pause:{ topics.pauseQueue(url) }, resume:{ resumeAnalysis() },
+                    retry:{ resumeAnalysis(retryFailed:true) })
+            } else if let state {
+                HStack {
+                    analysisProgress(state)
+                    if running && topics.canPause(url) {
+                        Button("暂停分析") { topics.pauseQueue(url) }.controlSize(.small)
+                    } else if !running {
+                        Button("继续生成") { resumeAnalysis() }.controlSize(.small)
+                    }
+                }
+            }
+        }
+    }
     // Completion markers belong to the source, independent of model, score and cache revision.
     private var otherCuts: [String] {
         var keys = topics.completed[sourceKey] ?? []
@@ -499,19 +542,7 @@ private struct CourseSourceReader: View {
             }
             .foregroundStyle(Theme.textDim).font(.system(size: 12))
             .padding(.horizontal, 20).padding(.top, 7).padding(.bottom, 14)
-            if let state = topics.status[asset.url],
-               !(recommendedOnly && displayed.isEmpty && topics.isGenerating(asset.url)) {
-                HStack {
-                    analysisProgress(state)
-                    if !topics.isGenerating(asset.url), let document {
-                        Button("继续生成") {
-                            topics.generate(document.paragraphs, sentences: document.reviewSentences, source: asset.url, media:asset, fps:model.project.fps,
-                                            file: model.fileURL, reading: courseReading)
-                        }
-                            .font(.system(size: 11))
-                    }
-                }.padding(.horizontal, 20).padding(.bottom, 8)
-            }
+            analysisHeader.padding(.horizontal, 16).padding(.bottom, 8)
             Hairline()
             if let script = courseReading?.transcript, script.language.hasPrefix("zh"), !offline {
                 HStack {
@@ -524,11 +555,14 @@ private struct CourseSourceReader: View {
                 HStack(spacing: 6) {
                     CourseReaderFilters(mode: mode, count: (allPicks == nil || (topics.isGenerating(asset.url) && list.pending.isEmpty)) ? nil : list.pending.count,
                                         completedCount: topics.completed[sourceKey]?.count ?? 0) { next in
+                        if next == .fullText, let original = courseReading?.transcript {
+                            self.document = CourseReadingDocument(original, topics: document.topics, recommendations: list.pending)
+                        }
                         mode = next
                         selected = nil
                     }
                     Spacer(minLength: 2)
-                    if topics.recommendations[asset.url] != nil, topics.status[asset.url] == nil {
+                    if !offline, topics.recommendations[asset.url] != nil, topics.status[asset.url] == nil {
                         Text("已通读 \(document.headings.count) 段")
                             .font(.system(size: 11)).foregroundStyle(Theme.textDim).lineLimit(1)
                     }
@@ -537,9 +571,13 @@ private struct CourseSourceReader: View {
                 Hairline()
                 if recommendedOnly {
                     HStack {
-                        CourseModelMenu()
-                        Text(topics.modelLabels[asset.url] ?? "正在准备模型").lineLimit(1)
-                            .foregroundStyle(Theme.textDim)
+                        if offline {
+                            Text("原片离线 · 仅显示已保存的选题").foregroundStyle(Theme.textDim)
+                        } else {
+                            CourseModelMenu()
+                            Text(topics.modelLabels[asset.url] ?? "正在准备模型").lineLimit(1)
+                                .foregroundStyle(Theme.textDim)
+                        }
                         Spacer(minLength:0)
                     }.font(.caption).padding(.horizontal,16).padding(.vertical,6)
                     HStack {
@@ -550,9 +588,9 @@ private struct CourseSourceReader: View {
                             Text("规则").tag(3)
                         }.labelsHidden().pickerStyle(.segmented).frame(maxWidth:215)
                         Spacer()
-                        if mode == .pending, topics.recommendations[asset.url] != nil, !topics.isGenerating(asset.url),
-                           !document.reviewSentences.isEmpty, !offline {
+                        if mode == .pending, canSupplement, !document.reviewSentences.isEmpty {
                             Button("再找选题") {
+                                guard canSupplement else { return }
                                 topics.generate(document.paragraphs, sentences:document.reviewSentences, source:asset.url, media:asset, fps:model.project.fps,
                                                 file:model.fileURL, reading:courseReading, supplement:true)
                             }.font(.caption).help("保留已有选题，重新核对其他不重叠的原话。")
@@ -567,7 +605,7 @@ private struct CourseSourceReader: View {
                         Button("视频号数据") { reportsOpen = true }.font(.caption)
                     }.padding(.horizontal,16)
                     .sheet(isPresented:$reportsOpen) { ChannelReportPanel() }
-                    if mode == .pending, !displayed.isEmpty, let reason = topics.emptyReasons[asset.url],
+                    if !offline, mode == .pending, !displayed.isEmpty, let reason = topics.emptyReasons[asset.url],
                        !topics.isGenerating(asset.url), topics.status[asset.url] == nil {
                         Text(reason).font(.caption).foregroundStyle(Theme.textDim).padding(.horizontal,16)
                     }
@@ -673,10 +711,10 @@ private struct CourseSourceReader: View {
         .onChange(of: topics.status[asset.url]?.title) { _,_ in stepStarted = Date() }
         .onChange(of: route) { _,_ in
             if proofStatus != nil { stopProof(); loadTranscript(); return }
-            guard let document else { return }
+            guard !offline, let document else { return }
             selected = nil
             topics.generate(document.paragraphs,sentences:document.reviewSentences,source:asset.url, media:asset, fps:model.project.fps,
-                            file:model.fileURL,reading:courseReading)
+                            file:model.fileURL,reading:courseReading,automatic:true)
         }
         .onChange(of: transcripts.state(for: asset.url)) { _, state in
             if state == .ready { loadTranscript() }
@@ -689,7 +727,7 @@ private struct CourseSourceReader: View {
             if model.project.courseSelection != nil { topics.recordCut(model.project,reopened:true) }
         }
         .onChange(of: topics.titles[asset.url]) { _, titles in
-            if let titles, let original = courseReading?.transcript {
+            if !offline, let titles, let original = courseReading?.transcript {
                 document = CourseReadingDocument(original, topics: titles, recommendations: list.pending)
             }
         }
@@ -700,8 +738,10 @@ private struct CourseSourceReader: View {
             }
         }
         .onChange(of: list.pending) { _, pending in
-            if let original = courseReading?.transcript {
-                document = CourseReadingDocument(original, topics: topics.titles[asset.url] ?? [], recommendations: pending)
+            // While browsing cards, defer the full transcript rebuild until
+            // the reader switches back. Cards use only the source sentences.
+            if !mode.showsRecommendations, let original = courseReading?.transcript {
+                document = CourseReadingDocument(original, topics: document?.topics ?? [], recommendations: pending)
             }
         }
         .sheet(isPresented:$upgradingTranscript) {
@@ -785,9 +825,20 @@ private struct CourseSourceReader: View {
             courseReading = archive
             let reading = CourseReadingDocument(existing, topics: oldTitles, recommendations: [])
             document = reading
-            topics.generate(reading.paragraphs, sentences: reading.reviewSentences, source: asset.url, media:asset, fps:model.project.fps, file: model.fileURL, reading: archive)
+            // Returning to a tab restores the queue without manually resuming
+            // a paused request or spending another retry on a failed task.
+            if offline {
+                var seen = Set<Int>()
+                archivedPicks = archive.currentRecommendations?.filter {
+                    $0.isReady(in:reading.reviewSentences) && seen.insert($0.id).inserted
+                }
+            } else {
+                topics.generate(reading.paragraphs, sentences:reading.reviewSentences, source:asset.url,
+                                media:asset, fps:model.project.fps, file:model.fileURL, reading:archive, automatic:true)
+            }
             let picks = pickList.pending
-            if let labels = topics.titles[asset.url], labels != oldTitles || !picks.isEmpty {
+            let labels = offline ? oldTitles : topics.titles[asset.url] ?? oldTitles
+            if labels != oldTitles || !picks.isEmpty {
                 document = CourseReadingDocument(existing, topics: labels, recommendations: picks)
             }
         } else if !offline && transcripts.state(for: asset.url) == nil {
@@ -830,12 +881,14 @@ private struct CourseSourceReader: View {
             VStack(spacing: 9) {
                 if mode == .includingCompleted {
                     Text("暂无已剪辑的选题")
+                } else if offline {
+                    Text("请重新连接原片后再分析选题。")
                 } else if topics.isGenerating(asset.url) {
                     Text("正在分析整课讲稿").font(.headline).foregroundStyle(Theme.text)
-                    if let state = topics.status[asset.url] {
-                        analysisProgress(state).frame(maxWidth: 320).padding(.horizontal, 20)
-                    }
-                } else if topics.status[asset.url] != nil {
+                    Text("通过审核的选题会陆续出现在这里。")
+                } else if topics.queueStatus[asset.url]?.canRetry == true {
+                    Text("尚有失败任务，可在上方单独重试。")
+                } else if topics.status[asset.url] != nil || topics.queueStatus[asset.url]?.paused == true {
                     Text("本次分析尚未完成。请按上方提示继续生成。")
                 } else if topics.recommendations[asset.url] != nil {
                     if allPicks?.isEmpty == true, let reason = topics.emptyReasons[asset.url], topics.status[asset.url] == nil {
@@ -851,7 +904,7 @@ private struct CourseSourceReader: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             ScrollView {
-                VStack(alignment: .leading, spacing: 8) {
+                LazyVStack(alignment: .leading, spacing: 8) {
                     ForEach(previous,id:\.self) { historyRow($0) }
                     ForEach(visible) { pick in
                         if let time = pick.time(in: doc.reviewSentences) {
@@ -866,7 +919,7 @@ private struct CourseSourceReader: View {
                                     HStack(spacing: 7) {
                                         Text(CourseReadingDocument.clock(time.lowerBound) + " – " + CourseReadingDocument.clock(time.upperBound))
                                             .monospacedDigit()
-                                        Text(completed.contains(key) ? (files?.export == nil ? "已剪辑" : "已导出") : "可剪辑")
+                                        Text(completed.contains(key) ? (files?.export == nil ? "已剪辑" : "已导出") : (offline ? "已存档" : "可剪辑"))
                                             .foregroundStyle(Theme.accent)
                                         if !completed.contains(key), CourseTopics.overlapsCut(time, ranges: completed) {
                                             Text("与已剪片段重叠")
@@ -1006,6 +1059,60 @@ private struct CourseSourceReader: View {
         let text = courseReading.map { CourseReadingDocument($0.transcript, topics: doc.topics).text } ?? doc.text
         do { try text.write(to: url, atomically: true, encoding: .utf8) }
         catch { exportFailure = error.localizedDescription }
+    }
+}
+
+private struct CourseQueueProgress: View {
+    let queue: CourseQueueStatus
+    let state: CourseAnalysisProgress?
+    let running, canPause: Bool
+    let pause, resume, retry: () -> Void
+
+    private var detail: String? {
+        if !running { return queue.message ?? state?.title }
+        if let state, !state.detail.isEmpty { return state.title + " · " + state.detail }
+        return state?.title ?? queue.message
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 4) {
+                Text("本批候选 \(queue.total)　已处理 \(queue.completed)")
+                    .font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.text)
+                    .help("已处理包括通过和未保留的选题。推荐选题列表还会排除已剪辑的作品。")
+                Spacer(minLength: 0)
+                if running {
+                    if canPause {
+                        Button("暂停分析", action:pause).help("保留已有进度，可稍后继续。")
+                    }
+                } else if queue.canRetry {
+                    Button("重试失败任务", action:retry).help("只重试技术失败的任务，已通过的方案保持不变。")
+                } else if queue.paused || state != nil || queue.waiting > 0 || queue.retrying > 0 {
+                    Button("继续生成", action:resume).help("从保存的进度继续。")
+                }
+            }.controlSize(.small)
+            if queue.completed < queue.total {
+                ProgressView(value: Double(queue.completed), total: Double(queue.total)).tint(Theme.accent)
+            }
+            HStack {
+                Text("通过 \(queue.passed)").foregroundStyle(Theme.text)
+                Text("未保留 \(queue.rejected)")
+                if queue.failed > 0 {
+                    Text("失败 \(queue.failed)").foregroundStyle(Theme.accent)
+                }
+                if queue.paused { Text("已暂停").foregroundStyle(Theme.accent) }
+            }
+            .foregroundStyle(Theme.textDim)
+            if running || queue.active + queue.waiting + queue.retrying > 0 {
+                Text("处理中 \(queue.active)　待处理 \(queue.waiting)　待重试 \(queue.retrying)")
+                    .foregroundStyle(Theme.textDim)
+            }
+            if let detail, !detail.isEmpty {
+                Text(detail).lineLimit(2).help(detail).textSelection(.enabled)
+                    .foregroundStyle(running ? Theme.textDim : Theme.text)
+            }
+        }
+        .font(.system(size: 12)).monospacedDigit()
     }
 }
 

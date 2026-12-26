@@ -141,6 +141,11 @@ enum ChineseCaptions {
         c.unicodeScalars.contains { (0x3400...0x9FFF).contains($0.value) || (0x20000...0x323AF).contains($0.value) }
     }
 
+    static func numericSeparator(_ before:Character?, _ after:Character?) -> Bool {
+        guard let before, let after else { return false }
+        return before.isNumber && after.isNumber && !isHan(before) && !isHan(after)
+    }
+
     static func needsSpace(_ left: String, _ right: String) -> Bool {
         guard let l = left.last, let r = right.first else { return false }
         return !isHan(l) && !isHan(r) && !"，。！？、；：”）》".contains(r) && !"“（《".contains(l)
@@ -260,7 +265,8 @@ enum ChineseCaptions {
         func bind(_ span:NSRange) {
             if span.length > 1 { noSplit.add(in:NSRange(location:span.location+1,length:span.length-1)) }
         }
-        for pattern in [#"\p{Han}不(?:了|到|动|起|完|懂|开|下|住|进|出)\p{Han}{1,3}?(?=的话)"#,
+        for pattern in [#"[0-9０-９]+(?:[:：][0-9０-９]+)+"#,
+                        #"\p{Han}不(?:了|到|动|起|完|懂|开|下|住|进|出)\p{Han}{1,3}?(?=的话)"#,
                         #"\p{Han}(?:不[了到动起完懂开下住进出]|得[到动起完懂下住进出])"#,
                         #"\p{Han}(?:类|型|式)的"#, #"不太(?:建议|适合|可能|愿意|清楚)"#] {
             if let re = try? NSRegularExpression(pattern:pattern) {
@@ -833,7 +839,11 @@ enum CaptionLayout {
                 let currentChars = current.reduce(0) { $0 + $1.text.count }
                 let pauseLimit = isChinese ? chinesePause : pause
                 let sentenceBreak = last.text.last.map { ".?!。！？".contains($0) } == true
-                let clauseBreak = isChinese && currentChars >= 5 && last.text.last.map { "，,；：".contains($0) } == true
+                // A full-width colon can be a separate timed ASR token.
+                let clock = last.text.last == "：" &&
+                    ChineseCaptions.numericSeparator(last.text.dropLast().last ?? current.dropLast().last?.text.last, w.text.first) &&
+                    (last.text.count > 1 || last.start - (current.dropLast().last?.end ?? -.infinity) < pauseLimit)
+                let clauseBreak = isChinese && currentChars >= 5 && last.text.last.map { "，,；：".contains($0) } == true && !clock
                 // A delayed comma belongs to its preceding phrase, never a caption by itself.
                 if isChinese, w.text.allSatisfy({ "，。！？：；、".contains($0) }), w.start-last.end <= 1 {
                     runs[runs.count-1].append(w)

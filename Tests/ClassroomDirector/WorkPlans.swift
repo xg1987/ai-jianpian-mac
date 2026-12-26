@@ -16,6 +16,9 @@ enum WorkTests {
     }
 
     static func run() async throws {
+        try FrameGridTests.run()
+        try CourseOrderingTests.run()
+        try await QueueRecoveryTests.run()
         if let path = ProcessInfo.processInfo.environment["QA_ARCHIVE_COPY"] {
             let archive = try JSONDecoder().decode(CourseReadingArchive.self,from:Data(contentsOf:URL(fileURLWithPath:path)))
             let reading = CourseReadingDocument(archive.transcript)
@@ -321,18 +324,18 @@ enum WorkTests {
             }
             return try await ask(instruction,prompt,format,tokens)
         }
-        do {
-            _ = try await recovery.run(topics:CourseTopics.shared,retained:[],resume:nil,
-                save:{ savedProgress = $0; writes += 1 },progress:{ _,_ in })
-            throw MCPToolError("timeout treated as success")
-        } catch let e as URLError where e.code == .timedOut {}
-        try check(writes >= 2 && savedProgress?.completed == 0 && savedProgress?.failures.isEmpty == true &&
-                  savedProgress?.interrupted?.proposal?.body == plan.body,"interruption consumed a candidate")
+        let interrupted = try await recovery.run(topics:CourseTopics.shared,retained:[],resume:nil,
+            policy:.init(delays:[0,0],cooldown:0),save:{ savedProgress = $0; writes += 1 },progress:{ _,_ in })
+        let failed = savedProgress?.jobs?.first
+        try check(interrupted.isEmpty && writes >= 2 && savedProgress?.completed == 0 && savedProgress?.failures.isEmpty == true &&
+                  failed?.state == .failed && failed?.errors == 3 && failed?.reason?.contains("超时") == true &&
+                  failed?.pending?.proposal?.body == plan.body,"interruption consumed a candidate")
         broken = false
-        let recovered = try await recovery.run(topics:CourseTopics.shared,retained:[],resume:savedProgress,
+        let recovered = try await recovery.run(topics:CourseTopics.shared,retained:[],resume:savedProgress,retryFailed:true,
             save:{ savedProgress = $0 },progress:{ _,_ in })
         try check(captures == 1 && repairs == 1 && recovered.count == 1 && recovered.first?.title == proposal.title &&
-                  savedProgress?.interrupted == nil && savedProgress?.completed == 1,"did not resume reviewed plan")
+                  savedProgress?.jobs?.first?.state == .approved && savedProgress?.jobs?.first?.pending == nil &&
+                  savedProgress?.completed == 1,"did not resume reviewed plan")
         print("PASS service timeout recovery, retained proposal and independent joint review")
         // Simulate a second-round four-part edit. All three rejected
         // transitions must survive persistence, even after collapsing to one take.
@@ -384,20 +387,19 @@ enum WorkTests {
         let prior = Planner.Checkpoint(ideas:state.ideas,completed:0,ready:[],failures:[],attempts:[rejected],supplemented:true)
         let resume = try JSONDecoder().decode(Planner.Checkpoint.self,from:encode(prior))
         var pending:Planner.Checkpoint?
-        do {
-            _ = try await repair.run(topics:CourseTopics.shared,retained:[],resume:resume,
-                                     save:{ pending = $0 },progress:{ _,_ in })
-            throw MCPToolError("missing resolution passed")
-        } catch CourseTopics.TopicError.badResponse {}
-        try check(pending?.interrupted?.round == 3 && pending?.ready.isEmpty == true &&
-                  pending?.interrupted?.proposal?.parts == plan.parts,"partial review lost repair")
+        let partialReview = try await repair.run(topics:CourseTopics.shared,retained:[],resume:resume,
+            policy:.init(delays:[]),save:{ pending = $0 },progress:{ _,_ in })
+        let incomplete = pending?.jobs?.first
+        try check(partialReview.isEmpty && incomplete?.state == .failed && incomplete?.reason?.contains("格式") == true &&
+                  incomplete?.pending?.round == 3 && pending?.ready.isEmpty == true &&
+                  incomplete?.pending?.proposal?.parts == plan.parts,"partial review lost repair")
         resolutionMode = "unresolved"
-        let blocked = try await repair.run(topics:CourseTopics.shared,retained:[],resume:pending,
+        let blocked = try await repair.run(topics:CourseTopics.shared,retained:[],resume:pending,retryFailed:true,
                                             save:{ history = $0 },progress:{ _,_ in })
         try check(blocked.isEmpty && history?.failures.last?.contains("原剪口3仍未解决") == true &&
                   history?.completed == 1 && changedPlans == 1,"negative review or retry bound ignored")
         resolutionMode = "complete"
-        let repaired = try await repair.run(topics:CourseTopics.shared,retained:[],resume:pending,
+        let repaired = try await repair.run(topics:CourseTopics.shared,retained:[],resume:pending,retryFailed:true,
                                             save:{ history = $0 },progress:{ _,_ in })
         try check(repaired.count == 1 && changedPlans == 1 && history?.attempts?.last?.round == 3 &&
                   repaired.first?.work?.parts.count == 1,"missed independent review after third-round repair")
@@ -502,28 +504,32 @@ enum WorkTests {
                 if sweeps == 1 { return try encode(Planner.Browse(ideas:[
                     .init(value:"未回答的问题",paragraphs:[0],anchors:[0,1,2])])) }
                 try check(prompt.contains("未回答的问题") && sweeps == 2,"supplement missed previous idea or looped")
-                return try encode(Planner.Browse(ideas:[.init(value:"重新包装同段",paragraphs:[0],anchors:[0,1,2]),
+                return try encode(Planner.Browse(ideas:[.init(value:"未回答的问题",paragraphs:[0],anchors:[0,1,2]),
+                    .init(value:"同一段中的另一个问题",paragraphs:[0],anchors:[0,1,2]),
                     .init(value:"茶叶和天气",paragraphs:[0],anchors:[0,5,7])]))
             }
             if fields["parts"] != nil {
                 offered += 1
-                if offered == 1 { return try encode(Planner.Proposal(parts:[],body:0,closing:0,proposals:[],rationale:"未回答")) }
+                if !prompt.contains("方向：茶叶和天气") {
+                    return try encode(Planner.Proposal(parts:[],body:0,closing:0,proposals:[],rationale:"未回答"))
+                }
                 return try encode(plan)
             }
             return try await ask(instruction,prompt,format,tokens)
         }
         let found = try await findAnother.run(topics:CourseTopics.shared,retained:[],resume:nil,
                     save:{history = $0},progress:{_,_ in})
-        try check(found.count == 1 && sweeps == 2 && offered == 2 && history?.completed == 2 &&
-                  history?.failures.count == 1,"a refusal starved the next eligible topic")
-        print("PASS GPT supplement after refusal, repeated evidence excluded, new candidate independently reviewed")
+        try check(found.count == 1 && sweeps == 2 && offered == 3 && history?.completed == 3 &&
+                  history?.ideas.map(\.value) == ["未回答的问题","同一段中的另一个问题","茶叶和天气"] &&
+                  history?.failures.count == 2,"duplicate re-admitted or a distinct question lost")
+        print("PASS GPT supplement after refusal, exact duplicate skipped, distinct topic on same evidence preserved")
         let repeated = String(repeating:"甲",count:395)
         let oversized = (0..<185).map { i in
             CourseReviewSentence(paragraph:i,start:Double(i),end:Double(i+1),text:"序号\(i)"+repeated,wordEnds:[])
         }
-        var seenRows = [String](), scanned = 0, lookup = 0, timedOut = false
+        var seenRows = [String](), scanned = 0, lookup = 0, timeouts = 0, lookupTimeout = false
         var control:Planner.Checkpoint?
-        var extra = 0, allPlans = 0
+        var extra = 0, allPlans = 0, sawRemote = false
         let long = Planner(rows:oversized,labels:oversized.map { String($0.paragraph) },media:media,script:script,
                            fps:30,route:route,stamp:stamp,key:key) { instruction,prompt,format,_ in
             let fields = format["properties"] as! [String:Any]
@@ -535,7 +541,7 @@ enum WorkTests {
                     try check(prompt.contains("不同选题0"),"supplement lost prior attempts")
                     return try encode(Planner.Browse(ideas:[]))
                 }
-                if scanned == 2 && !timedOut { timedOut = true; throw URLError(.timedOut) }
+                if scanned == 2 && timeouts < 3 { timeouts += 1; throw URLError(.timedOut) }
                 let start = seenRows.count
                 scanned += 1
                 seenRows += raw
@@ -547,6 +553,7 @@ enum WorkTests {
                 return try encode(Planner.Browse(ideas:results))
             }
             if fields["references"] != nil {
+                if !lookupTimeout { lookupTimeout = true; throw URLError(.networkConnectionLost) }
                 lookup += 1
                 let refs = (0..<22).map { id in
                     ["id":id,"paragraphs":raw.last?.contains("序号184") == true && id == 0 ? [184] : []] as [String:Any]
@@ -554,7 +561,7 @@ enum WorkTests {
                 return try json(["references":refs])
             }
             try check(fields["parts"] != nil,"unexpected request")
-            if allPlans == 0 { try check(prompt.contains("[184]"),"remote evidence unavailable") }
+            if prompt.contains("方向：不同选题0\n") { sawRemote = prompt.contains("[184]") }
             allPlans += 1
             return try encode(Planner.Proposal(parts:[],body:0,closing:0,proposals:[],rationale:"没有依据"))
         }
@@ -564,15 +571,15 @@ enum WorkTests {
         print("PASS long playback windows cover all words without artificial video cuts")
 
         do {
-            _ = try await long.run(topics:CourseTopics.shared,retained:[],resume:nil,save:{control = $0},progress:{_,_ in})
+            _ = try await long.run(topics:CourseTopics.shared,retained:[],resume:nil,policy:.init(delays:[0,0]),save:{control = $0},progress:{_,_ in})
             throw MCPToolError("lost chapter timeout")
         } catch let error as URLError where error.code == .timedOut {}
-        try check(control?.scan?.nextSection == 2 && (control?.ideas.count ?? 0) > 18,"checkpoint after 18 ideas")
+        try check(timeouts == 3 && control?.scan?.nextSection == 2 && (control?.ideas.count ?? 0) > 18,"checkpoint after 18 ideas")
         let resumeLong = try JSONDecoder().decode(Planner.Checkpoint.self,from:encode(control!))
-        let nothing = try await long.run(topics:CourseTopics.shared,retained:[],resume:resumeLong,
+        let nothing = try await long.run(topics:CourseTopics.shared,retained:[],resume:resumeLong,policy:.init(delays:[0,0]),
                                          save:{control = $0},progress:{_,_ in})
         try check(seenRows.count == oversized.count && zip(seenRows,oversized).allSatisfy { $0.hasSuffix($1.text) } &&
-                  lookup == 2 && extra == 2 && control?.supplemented == true && control?.completed == 22 &&
+                  lookupTimeout && lookup == 2 && sawRemote && extra == 2 && control?.supplemented == true && control?.completed == 22 &&
                   allPlans == 22 && nothing.isEmpty, "truncated, duplicated or fabricated plan")
         print("PASS full coverage, 22 distinct ideas, resume, shared cross-chapter lookup and one supplement")
         let five = Planner.Proposal(parts:[0,2,4,6,8].map { .init(first:$0,last:$0) },body:4,closing:8,proposals:[proposal])

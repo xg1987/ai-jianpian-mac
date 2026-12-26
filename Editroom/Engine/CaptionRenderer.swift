@@ -178,7 +178,12 @@ private struct ChineseCaptionDisplay {
                 let c = chars[i]
                 let before = i > 0 ? chars[i-1] : (index > 0 ? block.words[index-1].text.last : nil)
                 let after = i+1 < chars.count ? chars[i+1] : (index+1 < block.words.count ? block.words[index+1].text.first : nil)
-                let numeric = (c == "." || c == ",") && before?.isNumber == true && after?.isNumber == true
+                // Keep times and ratios intact. isNumber includes Han numerals
+                // such as 一 in “第一：一个人”, where the colon is a real stop.
+                let numericColon = (c == ":" || c == "：") && ChineseCaptions.numericSeparator(before,after) &&
+                    (i > 0 || word.start - block.words[index-1].end < CaptionLayout.chinesePause) &&
+                    (i+1 < chars.count || block.words[index+1].start - word.end < CaptionLayout.chinesePause)
+                let numeric = numericColon || ((c == "." || c == ",") && before?.isNumber == true && after?.isNumber == true)
                 let stop = !numeric && ("，。！？、；：…,.!?;:".contains(c) || c.isNewline)
                 let quote = "“”‘’「」『』《》".contains(c)
                 if stop || quote || c.isWhitespace {

@@ -98,26 +98,54 @@ enum CourseAssembly {
         }
     }
 
+    // Resolve source neighbours before placing the clips in the requested playback
+    // order. At a shared word boundary, floor(start) and ceil(end) can claim the
+    // same frame even though no source time was reused. The compositor supports
+    // subframe edits, so both linked tracks can keep the exact timed words.
+    static func mediaWindows(_ spans:[ClosedRange<Double>], fps:Double, duration:Double,
+                             leads:[Int]?, gpt:Bool) -> [ClosedRange<Double>]? {
+        guard !spans.isEmpty, fps.isFinite, fps > 0, duration.isFinite, duration > 0,
+              leads == nil || leads?.count == spans.count else { return nil }
+        var windows = [ClosedRange<Double>]()
+        for (i,span) in spans.enumerated() {
+            let frames = leads?[i] ?? 0
+            let start = (floor(span.lowerBound*fps)-Double(frames))/fps
+            let end = min(floor(duration*fps),ceil(span.upperBound*fps))/fps
+            guard frames >= 0, Double(frames)/fps <= 0.24, start.isFinite, end.isFinite, start >= 0, end > start,
+                  span.upperBound > span.lowerBound, span.upperBound <= duration+0.001 else { return nil }
+            windows.append(start...end)
+        }
+        let order = spans.indices.sorted { spans[$0].lowerBound < spans[$1].lowerBound }
+        for (left,right) in zip(order,order.dropFirst()) {
+            let stop = spans[left].upperBound, start = spans[right].lowerBound
+            guard stop <= start else { return nil } // Real overlap is never repaired.
+            guard windows[left].upperBound > windows[right].lowerBound else { continue }
+            // Never silently shorten a requested lead or split a word at the
+            // nearest frame. A real gap inside a shared frame stays omitted.
+            guard gpt, (leads?[right] ?? 0) == 0,
+                  (stop - windows[left].lowerBound) * fps >= 0.99999,
+                  (windows[right].upperBound - start) * fps >= 0.99999 else { return nil }
+            windows[left] = windows[left].lowerBound...stop
+            windows[right] = start...windows[right].upperBound
+        }
+        return windows
+    }
+
     @MainActor static func assemble(base:Project, anchor:CourseExcerpt, parts:[CourseExcerpt], script:Transcript,
                                     leads:[Int]? = nil, gpt:Bool = false) -> Project? {
-        if let leads, leads.count != parts.count { return nil }
-        guard base.clips.isEmpty, !parts.isEmpty, gpt || parts.count <= 4, base.fps.isFinite, base.fps > 0,
+        guard base.clips.isEmpty, gpt || parts.count <= 4,
               let asset = base.asset(anchor.assetID), asset.kind == .video, asset.hasAudio,
               let video = base.videoTracks.first, let audio = base.audioTracks.first,
-              !video.locked, !audio.locked, !video.hidden, base.isAudible(audio) else { return nil }
+              !video.locked, !audio.locked, !video.hidden, base.isAudible(audio),
+              let windows = mediaWindows(parts.map(\.time),fps:base.fps,duration:asset.duration,leads:leads,gpt:gpt)
+              else { return nil }
         var cursor = 0.0
         var clips = [Clip]()
-        var windows = [ClosedRange<Double>]()
         for (i,part) in parts.enumerated() {
             let frames = leads?[i] ?? 0
-            guard frames >= 0, Double(frames)/base.fps <= 0.24 else { return nil }
-            let boundary = floor(part.time.lowerBound*base.fps)/base.fps
-            let start = (floor(part.time.lowerBound*base.fps)-Double(frames))/base.fps
-            guard frames == 0 || safeLead(script,from:start,to:part.time.lowerBound) else { return nil }
-            let end = min(floor(asset.duration*base.fps),ceil(part.time.upperBound*base.fps))/base.fps
-            guard part.assetID == asset.id, start >= 0, end > start,
-                  !clips.contains(where:{ $0.sourceStart < end-0.00001 && $0.sourceStart+$0.duration > start+0.00001 }),
-                  part.time.upperBound <= asset.duration + 0.001 else { return nil }
+            let start = windows[i].lowerBound, end = windows[i].upperBound
+            let boundary = frames == 0 ? start : floor(part.time.lowerBound*base.fps)/base.fps
+            guard part.assetID == asset.id, frames == 0 || safeLead(script,from:start,to:part.time.lowerBound) else { return nil }
             let words = script.words.filter { $0.start >= boundary-0.001 && $0.end <= end+0.001 }
             guard let first = words.first, let last = words.last,
                   abs(first.start-part.time.lowerBound) < 0.01, abs(last.end-part.time.upperBound) < 0.01,
@@ -127,7 +155,6 @@ enum CourseAssembly {
                 let kind:ClipKind = track.id == video.id ? .video : .audio
                 clips.append(Clip(trackID:track.id,kind:kind,assetID:asset.id,start:cursor,duration:end-start,sourceStart:start,linkID:link))
             }
-            windows.append(start...end)
             cursor += end-start
         }
         guard LessonLength.accepts(cursor,gpt:gpt) else { return nil }
