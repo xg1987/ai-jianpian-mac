@@ -186,6 +186,15 @@ struct ExportSheet: View {
                         Button("Web") { settings.quality = .web }
                     }
                 }
+                if settings.supportsClassroomKeywords(model.project) {
+                    row("课堂末帧") {
+                        Toggle("添加 331 项关键词", isOn: $settings.includeClassroomKeywords)
+                            .toggleStyle(.checkbox)
+                            .font(EditorTypeface.ui(size: 11.5))
+                            .foregroundStyle(SheetStyle.text)
+                            .help("仅在导出视频最后一帧的上下金色背景显示，不透明度为 5%。")
+                    }
+                }
             }
             // Whether there's sound, and how loud: one menu ("No audio" only for video; a WAV is its sound).
             if !isXML {

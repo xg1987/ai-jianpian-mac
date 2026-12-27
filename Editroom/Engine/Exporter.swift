@@ -22,6 +22,13 @@ struct ExportSettings: Equatable {
     var reframe = CGPoint(x: 0.5, y: 0.5)
     /// Export just the in/out range, when the timeline has one.
     var rangeOnly = false
+    /// Enabled for finished classroom movies, never for model input or playback.
+    var includeClassroomKeywords = true
+
+    func supportsClassroomKeywords(_ project: Project) -> Bool {
+        let paper = project.firstFrameCover.map { $0.classroomPlate != nil } ?? (project.classroomBackground == true)
+        return format == .mp4 && paper && !crops(project) && ClassroomEndKeywords.fits(renderSize(for: project))
+    }
 
     /// What gets exported: the whole timeline, or just its in/out range moved to start at zero.
     func output(_ project: Project) -> Project {
@@ -234,7 +241,8 @@ final class Exporter: ObservableObject {
                                                    includeVideo: !wav, includeAudio: wav || settings.includeAudio,
                                                    reframe: settings.crops(project) ? settings.reframe : nil,
                                                    // Video drawn bigger than its pixels (a 1080p sequence at 4K) is upscaled, not stretched.
-                                                   upscale: true) else {
+                                                   upscale: true,
+                                                   includeClassroomKeywords: settings.includeClassroomKeywords && settings.supportsClassroomKeywords(project)) else {
             state = .failed("The timeline is empty.")
             return
         }

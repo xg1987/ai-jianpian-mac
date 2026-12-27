@@ -146,6 +146,7 @@ final class TimelineInstruction: NSObject, AVVideoCompositionInstructionProtocol
     /// (the same as the output, unless exporting to a different shape).
     let canvas: CGSize
     let offset: CGPoint
+    let endKeywords: ClassroomEndKeywords?
     /// Captions, drawn over everything in the output's own frame.
     let classroomPlate: CIImage?
     let whiteMatte: Bool
@@ -158,12 +159,14 @@ final class TimelineInstruction: NSObject, AVVideoCompositionInstructionProtocol
     let hdr: Bool
 
     init(timeRange: CMTimeRange, layers: [RenderLayer], trackIDs: [CMPersistentTrackID], canvas: CGSize, offset: CGPoint = .zero,
+         endKeywords: ClassroomEndKeywords? = nil,
          classroomPlate: CIImage? = nil, whiteMatte: Bool = false, captions: [CaptionLayer] = [], cover: CIImage? = nil, coverEnd: Double = 0, upscale: Bool = false, hdr: Bool = false) {
         self.upscale = upscale
         self.hdr = hdr
         self.timeRange = timeRange
         self.canvas = canvas
         self.offset = offset
+        self.endKeywords = endKeywords
         self.layers = layers
         self.classroomPlate = classroomPlate
         self.whiteMatte = whiteMatte
@@ -260,7 +263,10 @@ class TimelineCompositor: NSObject, AVVideoCompositing {
                 request.finish(with: NSError(domain: "Editroom", code: 1))
                 return
             }
-            let image = Self.compose(instruction, request: request)
+            var image = Self.compose(instruction, request: request)
+            if let keywords = instruction.endKeywords, keywords.includes(request.compositionTime) {
+                image = keywords.applying(to: image)
+            }
             let size = request.renderContext.size
             Self.render(image, to: output, size: size, hdr: instruction.hdr)
             request.finish(withComposedVideoFrame: output)

@@ -204,6 +204,17 @@ private struct CoverLettering {
 }
 
 extension FirstFrameCover {
+    /// Same top-left layout as the saved artwork. Leave room for outlines
+    /// when an editor moves or enlarges the heading.
+    @MainActor var classroomHeadingBounds: CGRect? {
+        guard classroomPlate != nil, !title.isEmpty else { return nil }
+        let style = titleStyle ?? .classroomDefault
+        let layout = CoverLettering(title, style: style, template: template,
+                                    canvas: CGSize(width: 1080, height: 1920), classroom: true)
+        let margin = ceil(style.size * 0.19) + 2
+        return layout.box.insetBy(dx: -margin, dy: -margin)
+    }
+
     /// Retitle the saved frame in place, including the plate used after frame zero.
     @MainActor func replacingClassroomTitle(_ newTitle: String) -> FirstFrameCover? {
         guard classroomPlate != nil else { return nil }

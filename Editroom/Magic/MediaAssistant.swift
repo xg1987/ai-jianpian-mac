@@ -176,6 +176,7 @@ import Foundation
         defer { try? FileManager.default.removeItem(at:folder) }
         let exporter = Exporter()
         var settings = ExportSettings()
+        settings.includeClassroomKeywords = false
         settings.height = 540
         settings.quality = .web
         let file = folder.appendingPathComponent("preview.mp4")
