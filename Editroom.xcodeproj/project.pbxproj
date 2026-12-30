@@ -93,6 +93,17 @@
             shellPath = /bin/bash;
             shellScript = "\"$SRCROOT/scripts/bundle-picture-runtime.sh\" \"$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/VisionRuntime\"";
         };
+        CA0000000000000000000311 /* Bundle Chinese ASR */ = {
+            isa = PBXShellScriptBuildPhase;
+            buildActionMask = 2147483647;
+            files = ();
+            inputPaths = ("$(SRCROOT)/build/TinyASR", "$(SRCROOT)/scripts/bundle-tinyasr.sh");
+            name = "Bundle Chinese ASR";
+            outputPaths = ("$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/TinyASR");
+            runOnlyForDeploymentPostprocessing = 0;
+            shellPath = /bin/bash;
+            shellScript = "\"$SRCROOT/scripts/bundle-tinyasr.sh\" \"$SRCROOT/build/TinyASR\" \"$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/TinyASR\"";
+        };
 /* End PBXShellScriptBuildPhase section */
 
 /* Begin PBXNativeTarget section */
@@ -106,6 +117,7 @@
 				CA0000000000000000000103 /* Copy ffmpeg */,
 				CA0000000000000000000310 /* Build waveform decoder */,
 				CA0000000000000000000305 /* Bundle picture runtime */,
+				CA0000000000000000000311 /* Bundle Chinese ASR */,
 			);
 			buildRules = (
 			);
@@ -243,7 +255,7 @@
 				CODE_SIGN_IDENTITY = "-";
 				PROVISIONING_PROFILE_SPECIFIER = "";
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 111;
+				CURRENT_PROJECT_VERSION = 112;
 				DEVELOPMENT_TEAM = "";
 				ENABLE_APP_SANDBOX = NO;
 				ENABLE_HARDENED_RUNTIME = YES;
@@ -257,7 +269,7 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 1.4.62;
+				MARKETING_VERSION = 1.4.63;
 				PRODUCT_BUNDLE_IDENTIFIER = cn.yishangyuan.aijianpian.mac;
 				PRODUCT_MODULE_NAME = Editroom;
 				PRODUCT_NAME = "一宸国学文化";
@@ -276,7 +288,7 @@
 				CODE_SIGN_IDENTITY = "-";
 				PROVISIONING_PROFILE_SPECIFIER = "";
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 111;
+				CURRENT_PROJECT_VERSION = 112;
 				DEVELOPMENT_TEAM = "";
 				ENABLE_APP_SANDBOX = NO;
 				ENABLE_HARDENED_RUNTIME = YES;
@@ -290,7 +302,7 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 1.4.62;
+				MARKETING_VERSION = 1.4.63;
 				PRODUCT_BUNDLE_IDENTIFIER = cn.yishangyuan.aijianpian.mac;
 				PRODUCT_MODULE_NAME = Editroom;
 				PRODUCT_NAME = "一宸国学文化";

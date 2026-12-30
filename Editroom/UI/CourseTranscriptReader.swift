@@ -74,11 +74,11 @@ final class CourseReadingDocument {
             var endParagraph = last || (stop && (paragraphCharacters >= 140 || (paragraphCharacters >= 85 && gap >= 1.1)))
                 || (paragraphCharacters >= 265 && softBreak) || (paragraphCharacters >= 300 && gap >= 0.8)
                 || paragraphCharacters >= 400
-            var speechBreak = transcript.isWhisper && (gap >= 0.8 ||
+            var speechBreak = transcript.isTimedChineseASR && (gap >= 0.8 ||
                 (token.segmentEnd == true && (sentenceCharacters >= 16 || gap >= 0.35)))
-            // Whisper chunks can end in the middle of a word. A caption's
+            // Recognizer chunks can end in the middle of a word. A caption's
             // protected boundary must not become a selectable half-word.
-            if transcript.isWhisper, !last, !stop, (speechBreak || endParagraph), gap < 0.35,
+            if transcript.isTimedChineseASR, !last, !stop, (speechBreak || endParagraph), gap < 0.35,
                paragraphCharacters < 420, sentenceCharacters < 80,
                value.last.map(ChineseCaptions.isHan) == true,
                tokens[index+1].text.first.map(ChineseCaptions.isHan) == true {
@@ -546,9 +546,11 @@ private struct CourseSourceReader: View {
             Hairline()
             if let script = courseReading?.transcript, script.language.hasPrefix("zh"), !offline {
                 HStack {
-                    Text(script.recognizer ?? "已有讲稿 · 未用新版 Whisper 转写").lineLimit(1)
+                    Text(script.recognizer ?? "已有讲稿 · 识别来源未记录").lineLimit(1)
+                        .help(script.recognizer ?? "已有讲稿未记录识别引擎")
                     Spacer()
-                    Button("Whisper 重识别…") { upgradingTranscript = true }
+                    Button("重新识别…") { upgradingTranscript = true }
+                        .help("按设置中的中文语音识别引擎生成预览，确认后才替换原稿。")
                 }.font(.caption).foregroundStyle(Theme.textDim).padding(.horizontal,16).padding(.vertical,5)
             }
             if let document, !document.words.isEmpty {
@@ -747,7 +749,9 @@ private struct CourseSourceReader: View {
         .sheet(isPresented:$upgradingTranscript) {
             if let prior = courseReading?.transcript {
                 WhisperUpgrade(url:asset.url,prior:prior,duration:asset.duration) { fresh in
-                    guard courseReading?.transcript == prior else { throw MCPToolError("讲稿已改变，原稿已保留。") }
+                    guard courseReading?.transcript == prior, model.project.asset(asset.id)?.url == asset.url else {
+                        throw MCPToolError("素材或讲稿已改变，原稿已保留。")
+                    }
                     try transcripts.promoteWhisper(fresh,replacing:prior,for:asset.url)
                     reloadReviewed()
                 }
@@ -794,7 +798,8 @@ private struct CourseSourceReader: View {
         if let existing = transcripts.transcript(for: asset.url) ?? saved?.transcript {
             // Never start remote work on an offline or archived transcript.
             // The course route already authorizes text analysis, not media review.
-            if !skipProof, !offline, CourseTopicRoute.selected == .chatGPT, existing.isWhisper,
+            if !skipProof, !offline, CourseTopicRoute.selected == .chatGPT, existing.isTimedChineseASR,
+               (!existing.isTinyASR || LocalSpeechWitness.installed != nil),
                existing.courseProofread != true, !existing.hasConfirmedTerms,
                saved?.transcript != existing, transcripts.transcript(for:asset.url) == existing {
                 let run = UUID()
@@ -1020,7 +1025,7 @@ private struct CourseSourceReader: View {
                         let done = min(seconds, total)
                         let fraction = done / total
                         HStack {
-                            Text(transcripts.currentLanguage?.hasPrefix("zh") == true ? "Whisper 正在转写原片" : "正在本机转写原片")
+                            Text("正在本机转写原片")
                             Spacer()
                             Text("\(Int((fraction * 100).rounded(.down)))%").monospacedDigit()
                         }
@@ -1028,7 +1033,7 @@ private struct CourseSourceReader: View {
                         Text("已处理 \(CourseReadingDocument.clock(done)) / \(CourseReadingDocument.clock(total))")
                             .font(.caption).monospacedDigit()
                     } else {
-                        Text(transcripts.currentLanguage?.hasPrefix("zh") == true ? "Whisper 正在转写原片" : "正在本机转写原片")
+                        Text("正在本机转写原片")
                         Text("已处理 \(CourseReadingDocument.clock(seconds))").monospacedDigit()
                     }
                 case .waitingForPlayback: Label("等待当前播放结束后转写", systemImage: "pause.circle")

@@ -7,6 +7,7 @@ struct SpeechToolsPanel: View {
     @ObservedObject var model: EditorModel
     @AppStorage("captionPanel.source") private var source = ""
     @AppStorage("captionPanel.vocabulary") private var vocabulary = ""
+    @AppStorage(ChineseASR.preferenceKey) private var recognitionEngine = "auto"
     @AppStorage("captionPanel.target") private var target = "en"
     @State private var translate = false
     @State private var highlight = true
@@ -72,12 +73,16 @@ struct SpeechToolsPanel: View {
                     Divider()
                     Toggle("智能去水词", isOn: $clean)
                     Toggle("字幕纠错与断句", isOn: $refine)
-                    Toggle("Whisper 识别后校字 · 可选 GPT", isOn: $aiProofread)
+                    Toggle("识别后校字 · 可选 GPT", isOn: $aiProofread)
                         .onChange(of:proofModel) { _,_ in aiProofread = false }
                     if aiProofread {
                         Text("仅在复核窗口点击 GPT 校对时发送少量候选文字。需在选题中选择 ChatGPT。").font(.caption)
                     }
-                    Toggle("重新识别原声（替换缓存及已确认术语）", isOn: $forceReread)
+                    Toggle("重新识别原声（仅用于本次字幕）", isOn: $forceReread)
+                    if source.isEmpty || source.hasPrefix("zh") {
+                        Text("中文转写首选 \(ChineseASR.preferredLabel)。默认保留已校字的讲稿。")
+                            .font(.caption).foregroundStyle(Theme.textDim)
+                    }
                     Toggle("自动剪停顿", isOn: $removePauses)
                     if targets.isEmpty { Text("请先将有声音的视频或音频加入时间线").foregroundStyle(Theme.textDim) }
                 }.padding(14).frame(maxWidth: .infinity, alignment: .leading)
@@ -118,7 +123,7 @@ struct SpeechToolsPanel: View {
         .sheet(isPresented: $editingWords) {
             VStack(alignment: .leading, spacing: 12) {
                 Text("自定义词汇识别")
-                Text("每行一个人名、地名或术语。中文 Whisper 转写后按词库筛查，不自动替换。")
+                Text("每行一个人名、地名或术语。中文转写后可按词库筛查，保存词库不会直接改写字幕。")
                 TextEditor(text: $draft).frame(width: 310, height: 125)
                 HStack { Spacer(); Button("取消") { editingWords = false }
                     Button("保存") { vocabulary = draft; editingWords = false }.keyboardShortcut(.defaultAction) }
@@ -165,11 +170,28 @@ struct SpeechToolsPanel: View {
         }
     }
 
+    // Changing engines must never silently undo a user's corrections. A forced
+    // reread is an explicit one-shot action and skips cache lookup entirely.
+    static func canReuse(_ cached: Transcript, locale: Locale, tag: String, engine: String) -> Bool {
+        let original = Locale(identifier: cached.language)
+        guard original.language.languageCode == locale.language.languageCode else { return false }
+        if cached.hasConfirmedTerms { return true }
+        guard locale.language.languageCode?.identifier == "zh" else {
+            return original == locale && cached.vocabularyTag == tag
+        }
+        guard cached.isTimedChineseASR, original.language.script == locale.language.script else { return false }
+        if engine == "tinyasr" && !cached.isTinyASR { return false }
+        if engine == "whisper" && !cached.isWhisper { return false }
+        return !cached.isTinyASR || cached.vocabularyTag == tag
+    }
+
     @MainActor private func recognize() async {
         guard !running, Transcripts.available else { return }
         let base = model.project, document = model.fileURL, selected = targets
         guard !selected.isEmpty else { return }
         let proof = aiProofread, selection = proofModel
+        let engine = recognitionEngine, reread = forceReread
+        forceReread = false
         running = true
         message = "正在识别原声…"
         await Task.yield()
@@ -178,6 +200,7 @@ struct SpeechToolsPanel: View {
             let ids = Set(base.clips.filter { selected.contains($0.id) }.compactMap(\.assetID))
             let words = vocabulary.components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
             var scripts: [UUID: Transcript] = [:]
+            var reusedCorrections = false
             for id in ids {
                 guard let url = model.media.soundURL(id) else { throw PanelError("找不到原声素材，请重新关联文件。") }
                 var code = source
@@ -190,27 +213,23 @@ struct SpeechToolsPanel: View {
                 guard let supported = await Transcripts.supportedLocale(locale) else {
                     throw PanelError("本机不支持所选识别语言，请选择其他源语言。")
                 }
-                if supported.language.languageCode?.identifier == "zh" { message = "正在准备 Whisper 转写…" }
+                if supported.language.languageCode?.identifier == "zh" {
+                    guard engine == recognitionEngine else { throw PanelError("中文识别引擎已变更，请重新识别。") }
+                    message = "正在准备 \(ChineseASR.preferredLabel) 转写…"
+                }
                 let expectedTag = Transcripts.vocabularyDigest(words, locale: supported)
                 let before = model.media.transcript(id)
-                if !forceReread, let cached = before,
-                   Locale(identifier: cached.language).language.languageCode == supported.language.languageCode,
-                   (cached.hasConfirmedTerms || (cached.isWhisper && Locale(identifier:cached.language).language.script == supported.language.script)
-                    || (supported.language.languageCode?.identifier != "zh" && Locale(identifier:cached.language) == supported && cached.vocabularyTag == expectedTag)) {
+                if !reread, let cached = before, Self.canReuse(cached, locale: supported, tag: expectedTag, engine: engine) {
                     scripts[id] = cached
+                    reusedCorrections = reusedCorrections || cached.hasConfirmedTerms
                 } else if let result = try await Transcripts.read(url, locale: supported, vocabulary: words) {
-                    guard model.fileURL == document, model.project == base,
+                    guard model.fileURL == document, model.project == base, !result.isTimedChineseASR || engine == recognitionEngine,
                           model.media.soundURL(id) == url, model.media.transcript(id) == before
                     else { throw PanelError("转写期间素材、讲稿或工程发生了变化，未覆盖现有字幕。") }
                     scripts[id] = result
-                    if let before, result.isWhisper, before.language.hasPrefix("zh") {
-                        // The new track owns its transcript. Never silently replace a
-                        // pre-Whisper course or its manually edited shared text.
-                        if forceReread {
-                            try Transcripts.shared.promoteWhisper(result,replacing:before,for:url)
-                            CourseTopics.shared.transcriptChanged(url)
-                        }
-                    } else { Transcripts.shared.cache(result, for: url) }
+                    // Re-recognition here belongs only to the new caption track.
+                    // Changing the course transcript requires its preview and confirmation.
+                    if !reread && before == nil { Transcripts.shared.cache(result, for: url) }
                 } else { throw PanelError("无法读取原声，请检查素材后重试。") }
             }
             var next = base
@@ -298,6 +317,7 @@ struct SpeechToolsPanel: View {
             model.mutate { $0 = next }
             let sources = Set(scripts.values.map { $0.recognizer ?? "已有转写" }).sorted().joined(separator:" / ")
             message = sources + " · 识别完成，C\(next.captionRowCount) 共 \(blocks.count) 条字幕。" + cutResult
+            if reusedCorrections { message += "已沿用校字稿。可勾选「重新识别原声」改用当前引擎。" }
         } catch { message = error.localizedDescription }
     }
 

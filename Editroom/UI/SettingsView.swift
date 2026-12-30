@@ -153,6 +153,8 @@ private struct GeneralSettings: View {
             SettingsSection("Transcription") {
                 SpeechLanguageRow()
                 Divider().overlay(Theme.stroke)
+                ChineseRecognitionRow()
+                Divider().overlay(Theme.stroke)
                 SettingsRow("持续学习课堂剪辑偏好",detail:"已有作品仅参考导出选题。按最近 60 个不同选段的成功导出学习字幕、配乐、时长、选题和标题类型。仅本机，关闭清除学习记录。") {
                     Toggle("",isOn:$learnExports).labelsHidden().toggleStyle(.switch)
                         .onChange(of:learnExports) { _,enabled in
@@ -227,7 +229,6 @@ private struct SpeechLanguageRow: View {
 
     private var detail: String {
         var lines = [chosen.isEmpty ? "自动使用 Mac 的语言（\(macLanguage)）。" : "字幕识别和语音搜索使用此语言。"]
-        lines.append("中文课程和字幕使用 " + (LocalSpeechWitness.installed?.label ?? "Whisper（未找到本机模型）") + "。")
         if !unavailable.isEmpty {
             lines.append("本机暂不支持识别以下语言：\(unavailable.joined(separator: "、"))。")
         }
@@ -257,6 +258,34 @@ private struct SpeechLanguageRow: View {
             }
         }
         .onChange(of: chosen) { _, _ in Transcripts.shared.languageChanged() }
+    }
+}
+
+private struct ChineseRecognitionRow: View {
+    @AppStorage(ChineseASR.preferenceKey) private var engine = "auto"
+
+    private var detail: String {
+        let choice: String
+        switch engine {
+        case "tinyasr":
+            choice = ChineseASR.tinyAvailable ? "仅用 TinyASR 转写。" : "缺少 TinyASR 资源，请切换引擎。"
+        case "whisper":
+            choice = LocalSpeechWitness.installed == nil ? "缺少 Whisper 资源，请切换引擎。" : "仅用 \(ChineseASR.preferredLabel) 转写。"
+        default:
+            choice = "自动模式首选 \(ChineseASR.preferredLabel)，失败时尝试另一可用引擎。"
+        }
+        return choice + "转写在本机完成，GPT 校字与选题另按选题设置执行。更换引擎会保留已有讲稿，可在整课讲稿中点「重新识别」。"
+    }
+
+    var body: some View {
+        SettingsRow("中文语音识别", detail: detail) {
+            Picker("中文语音识别", selection: $engine) {
+                Text("自动").tag("auto")
+                Text("仅 TinyASR").tag("tinyasr")
+                Text("仅 Whisper").tag("whisper")
+            }
+            .pickerStyle(.menu).labelsHidden().fixedSize()
+        }
     }
 }
 

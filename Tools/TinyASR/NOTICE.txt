@@ -1,0 +1,7 @@
+TinyASR Chinese model and Rust inference library
+https://github.com/dkaraush/tinyasr (c2e03f26442ab2e4b9e14c3919a85eede2f86d84)
+Apache License 2.0, see LICENSE. Editroom appends a C entry point to src/ffi.rs
+for explicit phrase hints and adjusts the boundary of Han phrases in
+src/context.rs. Model weights are unchanged.
+Training data information: https://huggingface.co/datasets/espnet/yodas3
+Silero VAD, https://github.com/snakers4/silero-vad (MIT, see Silero-LICENSE).

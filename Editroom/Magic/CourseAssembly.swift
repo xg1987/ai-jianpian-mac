@@ -7,7 +7,7 @@ enum CourseAssembly {
     // end AND a following quiet interval agree. Never infer an ending at EOF.
     static func suggestions(for anchor:CourseExcerpt, in lines:[CourseReviewSentence],
                             forwardScript:Transcript? = nil) -> [CourseExcerpt] {
-        let ends = Set((forwardScript?.isWhisper == true ? forwardScript?.words : nil)?.compactMap {
+        let ends = Set((forwardScript?.isTimedChineseASR == true ? forwardScript?.words : nil)?.compactMap {
             $0.segmentEnd == true && $0.end.isFinite ? $0.end : nil
         } ?? [])
         func hasEnd(_ i:Int) -> Bool {

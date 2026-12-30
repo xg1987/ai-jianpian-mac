@@ -92,6 +92,8 @@ with tempfile.TemporaryDirectory(dir=folder) as work:
     if version == "0.1.36":
         ET.SubElement(item, "description").text = "智能剪辑沿用课堂人物调色、固定封面和已保存的字幕字体，自动铺配乐与提示音。片头保留发音前的自然间隙，播放器会预读原声再起播。"
 
+    if version == "1.4.63":
+        ET.SubElement(item, "description").text = "新增内置 TinyASR 中文离线识别和课堂术语提示。新转写在自动模式下优先使用 TinyASR，识别失败时尝试可用的本机 Whisper，也可在设置中手选引擎。既有讲稿保留，可在整课讲稿中重新识别、预览后确认替换。GPT 校字与选题仍按原设置执行。同音字、专有名词及剪口请对照原声复核。"
     if version == "1.4.62":
         ET.SubElement(item, "description").text = "使用 9∶16 金色课堂模板导出 MP4 时，单条和批量导出默认在最后一帧的金色背景加入 331 项关键词，不透明度为 5%。自动避让标题、人物和姓名底栏。手动导出时可在「课堂末帧」取消勾选。预览、原工程和历史导出保持不变。平台是否识别或收录由各平台决定。"
     if version == "1.4.61":

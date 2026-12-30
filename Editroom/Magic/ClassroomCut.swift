@@ -634,7 +634,7 @@ enum ClassroomCut {
         return nil
     }
 
-    // A Whisper token timestamp can fall inside the first voiced syllable
+    // A recognizer timestamp can fall inside the first voiced syllable
     // after a connector. Require a quiet frame, the full connector in context
     // and a matching, independently decoded right edge before changing it.
     static func pauseBeforeSyllable(_ levels:[Float],edge:Int) -> Int? {
@@ -688,7 +688,7 @@ enum ClassroomCut {
     }
 
     static func alignConnector(_ script:Transcript,excerpt:CourseExcerpt,url:URL,status:(String)->Void) async throws -> Transcript {
-        guard script.isWhisper, let (link,j) = openingConnector(script,excerpt:excerpt),
+        guard script.isTimedChineseASR, let (link,j) = openingConnector(script,excerpt:excerpt),
               let engine = LocalSpeechWitness.witness(for:script) else { return script }
         let edge = script.words[j].start, base = edge-0.5
         guard base > 0, edge-script.words[j-1].end < 0.15 else { return script }

@@ -5,7 +5,7 @@ import Speech
 #endif
 
 /// What's said in a file: each word with its time in the file. Made once per file on this Mac
-/// (Whisper for Chinese), in the background after import, and kept on disk, so Magic and Media
+/// (local speech engines for Chinese), in the background after import, and kept on disk, so Magic and Media
 /// search can use it at once and nothing is sent anywhere.
 struct Transcript: Codable, Hashable {
     struct Word: Codable, Hashable {
@@ -24,6 +24,8 @@ struct Transcript: Codable, Hashable {
     var recognizer: String?
     var courseProofread: Bool?
     var isWhisper: Bool { recognizer?.hasPrefix("Whisper ") == true }
+    var isTinyASR: Bool { recognizer == "TinyASR 中文" }
+    var isTimedChineseASR: Bool { language.hasPrefix("zh") && (isWhisper || isTinyASR) }
     var hasConfirmedTerms: Bool { words.contains { $0.originalSpelling != nil } }
     var uncorrected: Transcript {
         var raw = self
@@ -201,6 +203,7 @@ final class Transcripts: ObservableObject {
     private var made: [String: Transcript] = [:]
     private var queue: [URL] = []
     private var working: URL?
+    private var lastChineseAdvance: ContinuousClock.Instant?
     private var waiters: [String: [UUID:CheckedContinuation<Transcript?, Never>]] = [:]
     /// Being heard from a file that has since changed: thrown away when done, and heard again.
     private var stale = Set<String>()
@@ -269,22 +272,22 @@ final class Transcripts: ObservableObject {
 
     nonisolated static func mergedVocabulary(_ custom: [String], locale: Locale) -> [String] {
         guard locale.language.languageCode?.identifier == "zh" else { return custom }
-        let saved = (UserDefaults.standard.string(forKey: "captionPanel.vocabulary") ?? "")
+        var seen = Set<String>()
+        return (custom + savedVocabulary + defaultChineseVocabulary).filter { seen.insert($0).inserted }
+    }
+
+    private nonisolated static var savedVocabulary: [String] {
+        (UserDefaults.standard.string(forKey: "captionPanel.vocabulary") ?? "")
             .components(separatedBy: .newlines)
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
-        var seen = Set<String>()
-        return (custom + saved + defaultChineseVocabulary).filter { seen.insert($0).inserted }
     }
 
     nonisolated static func read(_ url: URL, locale: Locale, vocabulary: [String] = [],
                                  report: (@Sendable (TranscriptionStep) -> Void)? = nil) async throws -> Transcript? {
         let tag = vocabularyDigest(vocabulary, locale: locale)
         if locale.language.languageCode?.identifier == "zh" {
-            guard let engine = LocalSpeechWitness.installed else {
-                throw MCPToolError("找不到 Whisper Large V3 或识别程序。请检查本机模型，未切换到其他服务。")
-            }
-            var result = try await engine.timed(url,language:locale.identifier,report:report)
+            var result = try await ChineseASR.read(url,locale:locale,hints:vocabulary + savedVocabulary,report:report)
             result.vocabularyTag = tag
             return result
         }
@@ -326,20 +329,43 @@ final class Transcripts: ObservableObject {
         next()
     }
 
-    /// The transcript, made now if it isn't yet (waiting up to `limit` seconds).
+    private func stopWaiting(_ path: String, id: UUID) {
+        let waiter = waiters[path]?.removeValue(forKey: id)
+        if waiters[path]?.isEmpty == true { waiters[path] = nil }
+        waiter?.resume(returning: nil)
+    }
+
+    /// For a Chinese lecture, `limit` measures idle time while its audio is being read.
+    /// Queued files, playback waits, and other languages keep the original deadline.
     func ready(_ url: URL, limit: Double = 90) async -> Transcript? {
         if let t = transcript(for: url) { return t }
-        guard Self.available else { return nil }
-        if states[url.path] == .failed { return nil }
+        guard Self.available, !Task.isCancelled, limit.isFinite, limit > 0,
+              states[url.path] != .failed else { return nil }
         make(url, soon: true)
-        return await withCheckedContinuation { cont in
-            let id = UUID()
-            waiters[url.path, default: [:]][id] = cont
-            Task { @MainActor in
-                try? await Task.sleep(nanoseconds: UInt64(limit * 1e9))
-                self.waiters[url.path]?.removeValue(forKey:id)?.resume(returning:nil)
+        let id = UUID(), started = ContinuousClock.now
+        let timer = Task { @MainActor in
+            var since = started
+            while true {
+                do { try await Task.sleep(until: since.advanced(by: .seconds(limit)), clock: .continuous) }
+                catch { return }
+                guard self.waiters[url.path]?[id] != nil else { return }
+                guard self.working == url, self.states[url.path] == .working,
+                      let advanced = self.lastChineseAdvance, advanced > since else { break }
+                since = advanced
             }
+            self.stopWaiting(url.path, id: id)
         }
+        defer { timer.cancel() }
+        let result: Transcript? = await withTaskCancellationHandler {
+            await withCheckedContinuation { cont in
+                guard !Task.isCancelled else { cont.resume(returning: nil); return }
+                waiters[url.path, default: [:]][id] = cont
+            }
+        } onCancel: {
+            // Other callers may still be waiting for this same background job.
+            Task { @MainActor in self.stopWaiting(url.path, id: id) }
+        }
+        return Task.isCancelled ? nil : result
     }
 
     private func next() {
@@ -349,28 +375,34 @@ final class Transcripts: ObservableObject {
         states[url.path] = .working
         activeProgress = ProgressSnapshot(step: .preparing, updated: Date())
         let urgent = !(waiters[url.path]?.isEmpty ?? true)
-        let (events, reporter) = AsyncStream<TranscriptionStep>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        let (events, reporter) = AsyncStream<(TranscriptionStep, Bool)>.makeStream(bufferingPolicy: .bufferingNewest(1))
         let observer = Task { @MainActor in
-            for await step in events {
+            for await (step, chinese) in events {
                 guard self.states[url.path] == .working, self.activeProgress?.step != step else { continue }
-                if case .recognizing(let current) = step,
-                   case .recognizing(let last) = self.activeProgress?.step, current <= last { continue }
+                if case .recognizing(let current) = step {
+                    guard current.isFinite else { continue }
+                    if case .recognizing(let last) = self.activeProgress?.step, current <= last { continue }
+                    if chinese && current > 0 { self.lastChineseAdvance = .now }
+                }
                 self.activeProgress = ProgressSnapshot(step: step, updated: Date())
             }
         }
         Task.detached(priority: urgent ? .utility : .background) {
             if !urgent && PlaybackGate.isPlaying {
-                reporter.yield(.waitingForPlayback)
+                reporter.yield((.waitingForPlayback, false))
                 await PlaybackGate.waitUntilIdle()
             }
-            reporter.yield(.preparing)
-            let heard = await Self.transcribe(url) { reporter.yield($0) }
+            reporter.yield((.preparing, false))
+            let language = await Self.resolve()
+            let chinese = language.locale?.language.languageCode?.identifier == "zh"
+            let heard = await Self.transcribe(url, language: language) { reporter.yield(($0, chinese)) }
             reporter.finish()
             await observer.value
             await MainActor.run {
                 let t = Transcripts.shared
                 t.working = nil
                 t.activeProgress = nil
+                t.lastChineseAdvance = nil
                 var result: Transcript?
                 switch heard {
                 case .heard(let transcript): result = transcript
@@ -427,7 +459,7 @@ final class Transcripts: ObservableObject {
 
     func promoteWhisper(_ fresh:Transcript, replacing prior:Transcript, for url:URL) throws {
         let current = transcript(for:url)
-        guard (current == nil || current == prior), !fresh.isEmpty, fresh.isWhisper, working != url,
+        guard (current == nil || current == prior), !fresh.isEmpty, fresh.isTimedChineseASR, working != url,
               !queue.contains(url), prior.language.hasPrefix("zh"), fresh.language.hasPrefix("zh") else {
             throw MCPToolError("讲稿已变更或正在使用，未替换。")
         }
@@ -466,7 +498,11 @@ final class Transcripts: ObservableObject {
 
     /// Every word in the file's sound, with its time, in the speech language. Empty if nothing's said.
     nonisolated static func transcribe(_ url: URL, report: (@Sendable (TranscriptionStep) -> Void)? = nil) async -> Heard {
-        let language = await resolve()
+        await transcribe(url, language: resolve(), report: report)
+    }
+
+    private nonisolated static func transcribe(_ url: URL, language: (locale: Locale?, name: String),
+                                              report: (@Sendable (TranscriptionStep) -> Void)?) async -> Heard {
         guard let locale = language.locale else { return .unsupported(language.name) }
         do {
             guard let transcript = try await read(url, locale: locale, report: report) else {

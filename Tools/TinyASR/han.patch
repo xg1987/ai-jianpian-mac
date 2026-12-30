@@ -1,0 +1,16 @@
+--- a/src/context.rs
++++ b/src/context.rs
+@@ -254,7 +254,12 @@
+             return None;
+         }
+         let mut s = String::with_capacity(word.len() + 3);
+-        s.push('▁');
++        // Editroom: within continuous Chinese the acoustic decoder does not
++        // emit a whitespace marker before the name. Keep the normal path for
++        // non-Han words and never force an out-of-vocabulary replacement.
++        if !word.chars().all(|c| ('㐀'..='鿿').contains(&c)) {
++            s.push('▁');
++        }
+         s.push_str(word);
+         let n = s.len();
+         // dp[i] = (piece_count, piece_id_sum, prev_byte_pos, prev_piece_id)

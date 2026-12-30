@@ -235,7 +235,7 @@ enum CourseSpeechReview {
 
     @MainActor static func automatic(_ script:Transcript,url:URL,command:HeadlineCommand,
                                      status:(String)->Void) async throws -> Transcript {
-        guard script.isWhisper, script.language.hasPrefix("zh"), script.courseProofread != true,
+        guard script.isTimedChineseASR, script.language.hasPrefix("zh"), script.courseProofread != true,
               command.kind == .chatgpt else { return script }
         let stamp = CourseTopics.sourceStamp(url)
         let terms = Transcripts.reviewVocabulary(locale:Locale(identifier:script.language))
