@@ -8,6 +8,9 @@ struct ReleaseArchive {
     let size: Int
     let signature: Data
 
+    static let cacheDirectory = URL.cachesDirectory.appending(path: "AIJianpianMac/ReleaseArchives")
+    static let cacheBudget = 512 * 1024 * 1024
+
     var cacheName: String {
         let fingerprint = SHA256.hash(data: signature).map { String(format: "%02x", $0) }.joined()
         return "\(id)-\(size)-\(fingerprint).partial"
@@ -16,13 +19,21 @@ struct ReleaseArchive {
     func download(in directory: URL, publicKey: Data, transport: ArchiveTransport) async throws -> Data {
         let manager = FileManager.default
         try manager.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        guard Self.isPrivateDirectory(directory) else { throw UpdateAccessError.invalidRelease }
         let file = directory.appendingPathComponent(cacheName)
-        let fd = open(file.path, O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0o600)
+        let fd = open(file.path, O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0o600)
         guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
         let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         defer { try? handle.close() }
         guard flock(fd, LOCK_EX | LOCK_NB) == 0 else { throw URLError(.resourceUnavailable) }
-        Self.pruneOldFiles(in: directory, keeping: file)
+        var info = stat()
+        guard fstat(fd, &info) == 0, Self.ownedFile(info) else { throw UpdateAccessError.invalidRelease }
+        Self.prune(in: directory, keeping: file, budget: max(0, Self.cacheBudget - size))
+        let remaining = size - (info.st_size > size ? 0 : Int(info.st_size))
+        if remaining > 0, let free = try? directory.resourceValues(forKeys: [.volumeAvailableCapacityKey]).volumeAvailableCapacity,
+           free - remaining < 1_000_000_000 {
+            throw UpdateAccessError.insufficientSpace
+        }
 
         if try handle.seekToEnd() > UInt64(size) { try handle.truncate(atOffset: 0) }
         var retries = 0, restarted = false
@@ -61,17 +72,50 @@ struct ReleaseArchive {
         return false
     }
 
-    private static func pruneOldFiles(in directory: URL, keeping current: URL) {
-        let manager = FileManager.default
-        let files = (try? manager.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
-        let cutoff = Date().addingTimeInterval(-7 * 86400)
-        for file in files where file.pathExtension == "partial" && file != current {
-            guard let date = try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
-                  date < cutoff else { continue }
-            let fd = open(file.path, O_RDWR | O_CLOEXEC | O_NOFOLLOW)
+    private static func isPrivateDirectory(_ directory: URL) -> Bool {
+        var info = stat()
+        return lstat(directory.path, &info) == 0 && (info.st_mode & S_IFMT) == S_IFDIR &&
+            info.st_uid == geteuid() && info.st_mode & 0o022 == 0
+    }
+
+    private static func ownedFile(_ info: stat) -> Bool {
+        (info.st_mode & S_IFMT) == S_IFREG && info.st_uid == geteuid() && info.st_nlink == 1
+    }
+
+    // Only our signed-asset cache names. A verified download remains usable in this
+    // session. On next launch Sparkle owns its own copy. Keep recent resume points.
+    static func prune(in directory: URL, keeping current: URL? = nil, budget: Int = cacheBudget,
+                      now: Date = Date()) {
+        guard isPrivateDirectory(directory),
+              let files = try? FileManager.default.contentsOfDirectory(at: directory,
+                  includingPropertiesForKeys: [.contentModificationDateKey]) else { return }
+        let newestFirst = files.compactMap { url -> (URL, Int64, Date)? in
+            let name = url.lastPathComponent
+            guard name != current?.lastPathComponent,
+                  name.range(of: #"^[1-9][0-9]*-[1-9][0-9]*-[a-f0-9]{64}\.partial\z"#,
+                             options: .regularExpression) != nil,
+                  let expected = Int64(name.split(separator: "-")[1]),
+                  let date = try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+            else { return nil }
+            return (url, expected, date)
+        }.sorted { $0.2 > $1.2 }
+        var left = budget
+        for (file, expected, _) in newestFirst {
+            var before = stat()
+            guard lstat(file.path, &before) == 0, ownedFile(before) else { continue }
+            let fd = open(file.path, O_RDWR | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)
             guard fd >= 0 else { continue }
-            if flock(fd, LOCK_EX | LOCK_NB) == 0 { try? manager.removeItem(at: file) }
-            close(fd)
+            defer { close(fd) }
+            var info = stat()
+            guard flock(fd, LOCK_EX | LOCK_NB) == 0, fstat(fd, &info) == 0,
+                  ownedFile(info), info.st_dev == before.st_dev, info.st_ino == before.st_ino else { continue }
+            let age = now.timeIntervalSince1970 - Double(info.st_mtimespec.tv_sec)
+            if info.st_size > 0, info.st_size < expected, age < 7 * 86400, info.st_size <= left {
+                left -= Int(info.st_size)
+                continue
+            }
+            // Never recursively delete a directory or follow a link.
+            unlink(file.path)
         }
     }
 }

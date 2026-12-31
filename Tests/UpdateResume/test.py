@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Run macOS archive transfers through real GitHub CLI and URLSession against a local fixture."""
+import fcntl
 import http.server
 import os
 from pathlib import Path
@@ -88,6 +89,42 @@ with tempfile.TemporaryDirectory(prefix="yichen-update-resume-") as folder:
     subprocess.run(["swiftc", "-O", str(root / "Editroom/App/ReleaseArchive.swift"),
                     str(root / "Editroom/App/PrivateReleaseSource.swift"), str(tests / "Driver.swift"), "-o", binary], check=True)
     subprocess.run([binary, "generate", work], check=True)
+    cache_root = work / "archive-cache"
+    cache_root.mkdir(mode=0o700)
+
+    def entry(index, size, age=0):
+        path = cache_root / f"{index}-100-{'a'*64}.partial"
+        path.write_bytes(bytes(size))
+        os.utime(path, (time.time(), time.time() - age))
+        return path
+
+    full = entry(1, 100)
+    resume = entry(2, 70)
+    over_budget = entry(3, 60, 180)
+    old = entry(4, 10, 8 * 86400)
+    locked = entry(5, 100)
+    linked = entry(6, 100)
+    linked.unlink()
+    linked.symlink_to(work / "fixture.zip")
+    hardlink = entry(7, 100)
+    os.link(hardlink, work / "original")
+    foreign = cache_root / "export.partial"
+    foreign.write_bytes(b"untouched")
+    os.utime(foreign, (1, 1))
+    folder_link = work / "redirect"
+    folder_link.symlink_to(cache_root)
+    subprocess.run([binary, "prune", folder_link], check=True)
+    assert full.exists()
+    with locked.open("rb") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        subprocess.run([binary, "prune", cache_root], check=True)
+        assert locked.exists()
+    assert not any(p.exists() for p in [full, over_budget, old])
+    assert resume.read_bytes() == bytes(70) and foreign.read_bytes() == b"untouched"
+    assert linked.is_symlink() and hardlink.samefile(work / "original")
+    subprocess.run([binary, "prune", cache_root], check=True)
+    assert not locked.exists() and resume.exists()
+    print("PASS update cache cleanup, quota, live lock, resume, foreign files and links", flush=True)
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Fixture)
     server.data = (work / "fixture.zip").read_bytes()
     server.requests = []
@@ -99,6 +136,14 @@ with tempfile.TemporaryDirectory(prefix="yichen-update-resume-") as folder:
     for transport in ("token", "gh"):
         def args(cache, asset_id):
             return [binary, "download", work, transport, url, f"{transport}-{cache}", str(asset_id), gh]
+
+        huge = args("no-space", 201)
+        huge[1] = "oversize"
+        server.requests.clear()
+        server.mode = "normal"
+        probe = subprocess.run(huge, capture_output=True, text=True, env=env, timeout=10, check=True)
+        assert probe.stdout.strip() == "low disk" and not server.requests
+        print("PASS", transport, "low space blocked before transfer", flush=True)
 
         def run(mode, cache, asset_id=101):
             server.mode = mode

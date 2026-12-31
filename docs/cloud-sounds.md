@@ -57,8 +57,7 @@
 
 ```sh
 out="$(mktemp -d)"
-bash Tests/ClassroomDirector/build.sh "$out"
-QA_RENDER="$out/narration-library.png" python3 Tests/CloudAudio/run.py "$out/Review.app/Contents/MacOS/Editroom"
+QA_RENDER="$out/narration-library.png" bash Tests/ClassroomDirector/build.sh "$out" --then python3 Tests/CloudAudio/run.py
 ```
 
 正式服务的离线回归使用 Wrangler 4 所带的 Miniflare。将其所在的 node_modules 目录加入 NODE_PATH 后执行 `node Tests/CloudAudio/worker.cjs`。脚本使用临时令牌和本地存储，覆盖同账号并发上传、账号隔离、改名、收藏、跨分类冲突、回执失效和 R2 清理。

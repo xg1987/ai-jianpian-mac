@@ -1,6 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
+python3 scripts/qa_workspace.py --check
 app="build/一宸国学文化.app"
 contents="$app/Contents"
 resources="$contents/Resources"

@@ -1,11 +1,14 @@
 #!/bin/bash
 # Run from an Apple silicon build host with the usual Sparkle dependency installed.
 set -euo pipefail
+if [[ -z "${QA_SCRATCH:-}" ]]; then
+    exec python3 "$(dirname "$0")/../../scripts/qa_workspace.py" bash "$0" "$@"
+fi
 cd "$(dirname "$0")/../.."
-out=$(mktemp -d)
-echo "Test outputs: $out"
+out=$(mktemp -d "$QA_SCRATCH/headline.XXXXXXXX")
+# Keep reviewable results only when explicitly requested, outside the scratch area.
 cp Editroom/Resources/{Base.mp4,ClassroomGold.png} "$out/"
-ditto Editroom/Resources/AudioLibrary "$out/AudioLibrary"
+ln -s "$PWD/Editroom/Resources/AudioLibrary" "$out/AudioLibrary"
 sed '/^@main$/d' Editroom/App/EditroomApp.swift > "$out/EditroomApp.swift"
 # Disable live playback and the spare audio renderer pool in this headless video fixture. No audio
 # device or microphone is needed to render a silent video.
@@ -46,3 +49,9 @@ fi
 for label in provisional corrected; do
     ffmpeg -v error -y -i "$out/$label.mp4" -vf "select='eq(n,0)+eq(n,30)',crop=iw:ih*0.2625:0:0,scale=450:-2,tile=2x1" -frames:v 1 "$out/$label-check.png"
 done
+if [[ -n "${QA_EXPORT_DIR:-}" ]]; then
+    mkdir -p "$QA_EXPORT_DIR"
+    results=$(mktemp -d "$QA_EXPORT_DIR/headline.XXXXXXXX")
+    cp "$out"/{provisional,corrected}.{jpg,mp4} "$out"/*-check.png "$results/"
+    echo "Test outputs: $results"
+fi

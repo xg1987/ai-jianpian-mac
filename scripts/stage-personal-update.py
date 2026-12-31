@@ -92,6 +92,8 @@ with tempfile.TemporaryDirectory(dir=folder) as work:
     if version == "0.1.36":
         ET.SubElement(item, "description").text = "智能剪辑沿用课堂人物调色、固定封面和已保存的字幕字体，自动铺配乐与提示音。片头保留发音前的自然间隙，播放器会预读原声再起播。"
 
+    if version == "1.4.64":
+        ET.SubElement(item, "description").text = "优化更新缓存管理。启动时回收已下载完成的临时安装包，优先保留近期可续传的下载进度。下载前检查磁盘可用空间，空间不足时提前提示。开发测试改用独立临时目录并自动回收，不清理课程原片、工程、已导出作品或在用模型。"
     if version == "1.4.63":
         ET.SubElement(item, "description").text = "新增内置 TinyASR 中文离线识别和课堂术语提示。新转写在自动模式下优先使用 TinyASR，识别失败时尝试可用的本机 Whisper，也可在设置中手选引擎。既有讲稿保留，可在整课讲稿中重新识别、预览后确认替换。GPT 校字与选题仍按原设置执行。同音字、专有名词及剪口请对照原声复核。"
     if version == "1.4.62":

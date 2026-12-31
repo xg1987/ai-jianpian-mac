@@ -3,10 +3,11 @@ import Security
 
 /// GitHub handles access to this private repository. Only the signed release assets are delivered to Sparkle.
 enum UpdateAccessError: LocalizedError {
-    case authorization, invalidRelease, github(Int), keychain(OSStatus)
+    case authorization, invalidRelease, insufficientSpace, github(Int), keychain(OSStatus)
     var errorDescription: String? {
         switch self {
         case .authorization: return "这台 Mac 需要访问私有更新库。请在“设置 → 更新”中配置 GitHub 访问权限。"
+        case .insufficientSpace: return "磁盘空间不足，请清理后再下载更新。已下载的部分可继续使用。"
         case .invalidRelease: return "在线发布缺少完整的更新清单或签名安装包。"
         case .github(let status): return "无法读取 GitHub 更新（\(status)），请检查网络后重试。"
         case .keychain(let status): return "无法访问更新凭据的钥匙串项目（\(status)）。"
@@ -169,7 +170,7 @@ actor PrivateReleaseSource {
         } else if let cli = UpdateAccess.cli {
             transport = .cli(executable: cli, endpoint: path)
         } else { throw UpdateAccessError.authorization }
-        let directory = URL.cachesDirectory.appending(path: "AIJianpianMac/ReleaseArchives")
+        let directory = ReleaseArchive.cacheDirectory
         let download = Task.detached(priority: .utility) {
             try await asset.download(in: directory, publicKey: key, transport: transport)
         }

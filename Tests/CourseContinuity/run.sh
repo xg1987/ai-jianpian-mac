@@ -1,6 +1,9 @@
 #!/bin/bash
 # macOS, Apple Silicon. An installed personal build supplies only resources and frameworks.
 set -euo pipefail
+if [[ -z "${QA_SCRATCH:-}" ]]; then
+    exec python3 "$(dirname "$0")/../../scripts/qa_workspace.py" bash "$0" "$@"
+fi
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 sourceApp="${EDITROOM_APP:-$HOME/Applications/一宸国学文化.app}"
 if ! test -d "$sourceApp"; then sourceApp="$root/build/一宸国学文化.app"; fi

@@ -1,6 +1,9 @@
 #!/bin/bash
 # Run with a copy of a captioned .room. Use --require-ai after it to test local Qwen.
 set -euo pipefail
+if [[ -z "${QA_SCRATCH:-}" ]]; then
+    exec python3 "$(dirname "$0")/../../scripts/qa_workspace.py" bash "$0" "$@"
+fi
 cd "$(dirname "$0")/../.."
 : "${1:?provide a captioned .room path}"
 : "${REVIEW_OUTPUT:?set REVIEW_OUTPUT to a folder for panel snapshots}"

@@ -13,7 +13,13 @@ struct LocalSpeechWitness {
     static func find(turbo:Bool) -> Self? {
         let fm = FileManager.default
         let home = fm.homeDirectoryForCurrentUser
+        #if EDITROOM_QA
+        // Only the test binary may read the installed weights from outside its isolated home.
+        let root = ProcessInfo.processInfo.environment["QA_WHISPER_ROOT"].map { URL(fileURLWithPath:$0) }
+            ?? home.appendingPathComponent("Library/Application Support/AIJianpianMac")
+        #else
         let root = home.appendingPathComponent("Library/Application Support/AIJianpianMac")
+        #endif
         let binaries = [root.appendingPathComponent("Whisper/1.9.6/whisper-cli"),
                         URL(fileURLWithPath:"/opt/homebrew/bin/whisper-cli"),URL(fileURLWithPath:"/usr/local/bin/whisper-cli")]
         let name = turbo ? "ggml-large-v3-turbo.bin" : "ggml-large-v3.bin"

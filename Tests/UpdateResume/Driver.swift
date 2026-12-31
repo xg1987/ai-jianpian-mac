@@ -6,6 +6,10 @@ struct UpdateResumeTestDriver {
     static func main() async throws {
         let arguments = CommandLine.arguments
         let root = URL(fileURLWithPath: arguments[2])
+        if arguments[1] == "prune" {
+            ReleaseArchive.prune(in: root, budget: 120)
+            return
+        }
         if arguments[1] == "generate" {
             let data = Data((0..<(1024 * 1024 + 137)).map { UInt8(truncatingIfNeeded: ($0 * 79) ^ ($0 >> 8)) })
             let key = Curve25519.Signing.PrivateKey()
@@ -17,7 +21,9 @@ struct UpdateResumeTestDriver {
         let zip = try Data(contentsOf: root.appending(path: "fixture.zip"), options: .alwaysMapped)
         let key = try Data(contentsOf: root.appending(path: "public"))
         let signature = try Data(contentsOf: root.appending(path: "signature"))
-        let asset = ReleaseArchive(id: Int(arguments[6])!, size: zip.count, signature: signature)
+        // Advertise an impossible size to exercise preflight without filling the disk.
+        let size = arguments[1] == "oversize" ? 1 << 50 : zip.count
+        let asset = ReleaseArchive(id: Int(arguments[6])!, size: size, signature: signature)
         let cache = root.appending(path: arguments[5])
         let transport: ArchiveTransport
         if arguments[3] == "gh" {
@@ -32,6 +38,7 @@ struct UpdateResumeTestDriver {
             guard actual == zip else { fatalError("byte mismatch") }
             print("verified")
         } catch UpdateAccessError.authorization { print("authorization") }
+        catch UpdateAccessError.insufficientSpace { print("low disk") }
         catch UpdateAccessError.invalidRelease { print("invalid") }
         catch UpdateAccessError.github(let status) { print("http", status) }
         catch let error as URLError { print("network", error.code.rawValue) }

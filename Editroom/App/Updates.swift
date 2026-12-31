@@ -189,6 +189,9 @@ final class Updates: ObservableObject {
     func start() {
         guard !started, !CommandLine.arguments.dropFirst().contains(where: { $0.hasPrefix("--") }) else { return }
         started = true
+        Task.detached(priority: .utility) {
+            ReleaseArchive.prune(in: ReleaseArchive.cacheDirectory)
+        }
         UserDefaults.standard.removeObject(forKey: "SUAutomaticallyUpdate")
         delegate.allowScheduled = { [weak self] in self?.allowsPrompt($0) ?? false }
         delegate.onUpdateFound = { [weak self] build, display in
